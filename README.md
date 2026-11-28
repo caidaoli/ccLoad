@@ -259,12 +259,12 @@ Most turns of a coding agent read files, run commands or make small edits and ne
 
 - **Transparent to clients**: Claude Code, Codex and other clients need no changes. The chosen level is written into the thinking parameters of the protocol actually sent upstream (Anthropic `thinking`, OpenAI/Codex `reasoning.effort`, Gemini `thinkingLevel`) and clamped to the levels the model supports; `max` is offered only when the model's catalog lists it.
 - **Several decision providers**: System One (Jev, vllm-sr), Alibaba Cloud, Gemini Decisions and OpenAI Decisions. Built-in prompts are tuned per provider and matched automatically, and the instructions and five-level criteria can be edited in Settings.
-- **Decision channels fail over too**: Configure one decision model on several decision channels; they are routed by priority, health and cooldown and retried within the shared decision timeout (2 s by default, 0.1–10 s).
+- **Decision channels fail over too**: Configure one decision model on several decision channels, even across providers: the decision channel presets map `decision-auto` to each provider's model, so setting `decision_model` to `decision-auto` fails over between them; they are routed by priority, health and cooldown and retried within the shared decision timeout (2 s by default, 0.1–10 s).
 - **Failures never hold up the request**: On a timeout, error or low-confidence answer, the session keeps its previous level, or the request is sent as is. Explicit client levels such as `model(high)`, `(none)` or a numeric budget skip the judge.
 - **Observable**: Request logs show each decision's suggested level, confidence, the difference from the client's level, and the cost of the decision call.
 - **Opt-in per model**: Pick the covered request models in Settings; changes apply immediately without a restart.
 
-Decision models are recognized by name prefix, which selects the native API and built-in prompt:
+Decision models are recognized by the name prefix of the actual upstream model after channel redirects, which selects the native API and built-in prompt:
 
 | Decision model | Provider | Upstream API |
 | --- | --- | --- |
