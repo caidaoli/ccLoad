@@ -15,7 +15,7 @@ function createClassList() {
   };
 }
 
-function installTestChannelGlobals(defaultContent = 'hello') {
+function installTestChannelGlobals(defaultContent = 'hello', apiKeys = []) {
   const requests = [];
   const updates = [];
   const elements = new Map();
@@ -25,8 +25,11 @@ function installTestChannelGlobals(defaultContent = 'hello') {
     innerHTML: '',
     checked: false,
     disabled: false,
+    options: [],
+    style: {},
     classList: createClassList(),
     appendChild(child) {
+      this.options.push(child);
       if (!this.value && !child.disabled) this.value = String(child.value);
     }
   });
@@ -50,7 +53,7 @@ function installTestChannelGlobals(defaultContent = 'hello') {
     defaultTestContent: 'hello',
     fetchDataWithAuth: async (url, options) => {
       if (url === '/admin/settings/channel_test_content') return { value: defaultContent };
-      if (!options) return [];
+      if (!options) return apiKeys;
       requests.push({ url, body: JSON.parse(options.body) });
       return { success: true, status_code: 200, duration_ms: 1 };
     },
@@ -78,7 +81,7 @@ function installTestChannelGlobals(defaultContent = 'hello') {
 }
 
 test('渠道测试无需渠道列表即可预选模型、提交请求并刷新当前页面', async () => {
-  const fixture = installTestChannelGlobals();
+  const fixture = installTestChannelGlobals('hello', [{ key_index: 3, api_key: 'sk-enabled', note: '', disabled: false }]);
   const modulePath = require.resolve('./channels-test.js');
   delete require.cache[modulePath];
 
@@ -99,6 +102,46 @@ test('渠道测试无需渠道列表即可预选模型、提交请求并刷新�
       body: { model: 'requested-model', content: 'hello', stream: false, client_protocol: 'anthropic' }
     }]);
     assert.deepEqual(fixture.updates, [{ savedChannelId: 7 }]);
+  } finally {
+    delete require.cache[modulePath];
+    fixture.restore();
+  }
+});
+
+test('渠道单测和批测提交真实 Key 索引，含禁用 Key', async () => {
+  const fixture = installTestChannelGlobals('hello', [
+    { key_index: 0, api_key: 'sk-first', note: '', disabled: false },
+    { key_index: 7, api_key: 'sk-disabled', note: '', disabled: true },
+    { key_index: 11, api_key: 'sk-last', note: '', disabled: false }
+  ]);
+  const modulePath = require.resolve('./channels-test.js');
+
+  try {
+    const { testChannel, runChannelTest, runBatchTest } = require(modulePath);
+    await testChannel({ id: 9, name: 'multiple-keys', models: ['test-model'] });
+    const keySelect = fixture.elements.get('testKeySelect');
+    const selectableKeys = keySelect.options.filter(option => !option.disabled);
+    keySelect.value = String(selectableKeys[1].value);
+    await runChannelTest();
+    await runBatchTest();
+
+    assert.deepEqual(fixture.requests.map(({ body }) => body.key_index), [7, 0, 7, 11]);
+  } finally {
+    delete require.cache[modulePath];
+    fixture.restore();
+  }
+});
+
+test('唯一的 Key 已禁用时仍提交其真实索引', async () => {
+  const fixture = installTestChannelGlobals('hello', [{ key_index: 3, api_key: 'sk-disabled', note: '', disabled: true }]);
+  const modulePath = require.resolve('./channels-test.js');
+
+  try {
+    const { testChannel, runChannelTest } = require(modulePath);
+    await testChannel({ id: 9, name: 'only-disabled-key', models: ['test-model'] });
+    await runChannelTest();
+
+    assert.equal(fixture.requests[0].body.key_index, 3);
   } finally {
     delete require.cache[modulePath];
     fixture.restore();

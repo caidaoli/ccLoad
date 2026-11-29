@@ -64,35 +64,32 @@ async function testChannel(channel, initialModel = '', targetModel = '') {
     console.error('Failed to fetch API keys', e);
   }
 
-  const keys = apiKeys.map(k => k.api_key || k);
-  const keyNotes = apiKeys.map(k => typeof k === 'object' ? String(k.note || '').trim() : '');
   const keySelect = document.getElementById('testKeySelect');
   const keySelectGroup = document.getElementById('testKeySelectGroup');
   const batchTestBtn = document.getElementById('batchTestBtn');
+  const multipleKeys = apiKeys.length > 1;
+  const showKeySelect = multipleKeys || apiKeys[0]?.disabled === true;
 
-  if (keys.length > 1) {
-    keySelectGroup.classList.remove('hidden');
-    batchTestBtn.classList.remove('hidden');
+  keySelectGroup.classList.toggle('hidden', !showKeySelect);
+  batchTestBtn.classList.toggle('hidden', !multipleKeys);
 
+  if (showKeySelect) {
     keySelect.innerHTML = '';
-    const maxKeys = Math.min(keys.length, 10);
-    for (let i = 0; i < maxKeys; i++) {
+    for (const key of apiKeys.slice(0, 10)) {
       const option = document.createElement('option');
-      option.value = i;
-      const label = keyNotes[i] ? `Key ${i + 1}: ${maskKey(keys[i])} (${keyNotes[i]})` : `Key ${i + 1}: ${maskKey(keys[i])}`;
-      option.textContent = label;
+      option.value = String(key.key_index);
+      const label = `Key ${key.key_index + 1}: ${maskKey(key.api_key)}`;
+      const note = key.note.trim();
+      option.textContent = note ? `${label} (${note})` : label;
       keySelect.appendChild(option);
     }
 
-    if (keys.length > 10) {
+    if (apiKeys.length > 10) {
       const hintOption = document.createElement('option');
       hintOption.disabled = true;
-      hintOption.textContent = window.t('channels.test.moreKeysHint', { count: keys.length - 10 });
+      hintOption.textContent = window.t('channels.test.moreKeysHint', { count: apiKeys.length - 10 });
       keySelect.appendChild(hintOption);
     }
-  } else {
-    keySelectGroup.classList.add('hidden');
-    batchTestBtn.classList.add('hidden');
   }
 
   resetTestModal();
@@ -165,8 +162,8 @@ async function runChannelTest() {
       testRequest.redirect_model = testingTargetModel;
     }
 
-    if (keySelect && keySelectGroup && !keySelectGroup.classList.contains('hidden')) {
-      testRequest.key_index = parseInt(keySelect.value) || 0;
+    if (!keySelectGroup.classList.contains('hidden')) {
+      testRequest.key_index = Number.parseInt(keySelect.value, 10);
     }
 
     const testResult = await fetchDataWithAuth(`/admin/channels/${testingChannelId}/test`, {
@@ -200,8 +197,7 @@ async function runBatchTest() {
     console.error('Failed to fetch API keys', e);
   }
 
-  const keys = apiKeys.map(k => k.api_key || k);
-  if (keys.length === 0) {
+  if (apiKeys.length === 0) {
     if (window.showError) window.showError(window.t('channels.test.noApiKey'));
     return;
   }
@@ -240,13 +236,13 @@ async function runBatchTest() {
   let completedCount = 0;
 
   const updateProgress = () => {
-    const progress = (completedCount / keys.length * 100).toFixed(0);
-    counterSpan.textContent = `${completedCount} / ${keys.length}`;
+    const progress = (completedCount / apiKeys.length * 100).toFixed(0);
+    counterSpan.textContent = `${completedCount} / ${apiKeys.length}`;
     progressBar.style.width = `${progress}%`;
-    statusDiv.textContent = window.t('channels.test.progressStatus', { completed: completedCount, total: keys.length, concurrency });
+    statusDiv.textContent = window.t('channels.test.progressStatus', { completed: completedCount, total: apiKeys.length, concurrency });
   };
 
-  const testSingleKey = async (keyIndex) => {
+  const testSingleKey = async ({ key_index: keyIndex, api_key: apiKey }) => {
     try {
       const testRequest = {
         model: selectedModel,
@@ -269,34 +265,24 @@ async function runBatchTest() {
         successCount++;
       } else {
         failedCount++;
-        failedKeys.push({ index: keyIndex, key: maskKey(keys[keyIndex]), error: testResult.error });
+        failedKeys.push({ index: keyIndex, key: maskKey(apiKey), error: testResult.error });
       }
     } catch (e) {
       failedCount++;
-      failedKeys.push({ index: keyIndex, key: maskKey(keys[keyIndex]), error: e.message });
+      failedKeys.push({ index: keyIndex, key: maskKey(apiKey), error: e.message });
     } finally {
       completedCount++;
       updateProgress();
     }
   };
 
-  const batches = [];
-  for (let i = 0; i < keys.length; i += concurrency) {
-    const batchIndexes = [];
-    for (let j = i; j < Math.min(i + concurrency, keys.length); j++) {
-      batchIndexes.push(j);
-    }
-    batches.push(batchIndexes);
-  }
-
   updateProgress();
 
-  for (const batch of batches) {
-    const batchPromises = batch.map(keyIndex => testSingleKey(keyIndex));
-    await Promise.all(batchPromises);
+  for (let i = 0; i < apiKeys.length; i += concurrency) {
+    await Promise.all(apiKeys.slice(i, i + concurrency).map(testSingleKey));
   }
 
-  displayBatchTestResult(successCount, failedCount, keys.length, failedKeys);
+  displayBatchTestResult(successCount, failedCount, apiKeys.length, failedKeys);
 
   document.getElementById('channelRunTestBtn').disabled = false;
   document.getElementById('batchTestBtn').disabled = false;

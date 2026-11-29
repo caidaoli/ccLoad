@@ -1041,6 +1041,20 @@ const (
 	oauthCredentialForceRefresh
 )
 
+/**
+ * @brief 为管理端测试加载凭据；点名测试可使用禁用的 Key，持久化 Key 仍须满足模型范围。
+ * @param ctx 凭据加载使用的请求上下文。
+ * @param cfg 本次测试的渠道配置。
+ * @param apiKeys 渠道保存的全部 Key。
+ * @param requestedModel 本次测试请求的模型。
+ * @param requestProtocol 客户端请求协议，用于核对实际上游模型的范围。
+ * @param requestedKeyIndex 点名测试的 Key 索引，nil 表示未指定。
+ * @param requestAPIKey 请求携带的测试凭据，空串表示使用渠道凭据。
+ * @param oauthMode OAuth 渠道加载或刷新凭据的策略。
+ * @return 本次测试使用的运行时渠道配置。
+ * @return 选定的凭据及其冷却、计费归属。
+ * @return 凭据加载失败、找不到指定或可用的 Key，或指定 Key 不允许该模型时返回错误。
+ */
 func (s *Server) prepareChannelTestAuth(
 	ctx context.Context,
 	cfg *model.Config,
@@ -1060,15 +1074,13 @@ func (s *Server) prepareChannelTestAuth(
 		return nil, channelTestKeySelection{}, errors.New("渠道未配置有效的 API Key")
 	}
 	selected, _ := s.firstModelRow(cfg, requestedModel)
-	if requestAPIKey != "" {
-		if requestedKeyIndex != nil {
-			if persisted, ok := findAPIKeyByIndex(apiKeys, *requestedKeyIndex); ok &&
-				persisted.APIKey == requestAPIKey && !s.keyModelScopeAllowsRow(cfg, persisted, selected,
-				possibleUpstreamProtocols(cfg, protocol.Protocol(util.NormalizeProtocol(requestProtocol)))) {
-				return nil, channelTestKeySelection{}, fmt.Errorf("key #%d 不允许模型 %s", *requestedKeyIndex, requestedModel)
-			}
+	if requestedKeyIndex != nil {
+		if persisted, ok := findAPIKeyByIndex(apiKeys, *requestedKeyIndex); ok &&
+			(requestAPIKey == "" || persisted.APIKey == requestAPIKey) && !s.keyModelScopeAllowsRow(cfg, persisted, selected,
+			possibleUpstreamProtocols(cfg, protocol.Protocol(util.NormalizeProtocol(requestProtocol)))) {
+			return nil, channelTestKeySelection{}, fmt.Errorf("key #%d 不允许模型 %s", *requestedKeyIndex, requestedModel)
 		}
-	} else {
+	} else if requestAPIKey == "" {
 		apiKeys, _ = s.filterAPIKeysForModelRow(cfg, apiKeys, selected, requestProtocol)
 		if len(apiKeys) == 0 {
 			return nil, channelTestKeySelection{}, fmt.Errorf("模型 %s 没有可用的 API Key", requestedModel)

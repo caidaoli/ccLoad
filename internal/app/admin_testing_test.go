@@ -5916,7 +5916,11 @@ func TestHandleChannelTest_FailedAPI(t *testing.T) {
 	}
 }
 
-func TestHandleChannelTest_HonorsRequestedKeyIndexEvenIfCooled(t *testing.T) {
+/**
+ * @brief 显式索引可测试已冷却或禁用的 Key，成功后不会解除禁用。
+ * @param t 测试上下文。
+ */
+func TestHandleChannelTest_HonorsRequestedKeyIndexEvenIfCooledOrDisabled(t *testing.T) {
 	t.Parallel()
 	mockResp := `{
 		"id": "msg_test",
@@ -5960,44 +5964,53 @@ func TestHandleChannelTest_HonorsRequestedKeyIndexEvenIfCooled(t *testing.T) {
 	}
 
 	channelID := fmt.Sprintf("%d", created.ID)
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/test", map[string]any{
+	request := map[string]any{
 		"model":           "claude-3-5-sonnet",
 		"client_protocol": "anthropic",
 		"key_index":       0,
-	}))
-	c.Params = gin.Params{{Key: "id", Value: channelID}}
+	}
+	testRequestedKey := func(t *testing.T) {
+		t.Helper()
+		gotAuth = ""
+		c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/test", request))
+		c.Params = gin.Params{{Key: "id", Value: channelID}}
+		srv.HandleChannelTest(c)
 
-	srv.HandleChannelTest(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
+		}
+		resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
+		if resp.Data["success"] != true {
+			t.Fatalf("data.success=false, data=%+v", resp.Data)
+		}
+		if gotAuth != "Bearer sk-cooled" {
+			t.Fatalf("Authorization=%q, want Bearer sk-cooled", gotAuth)
+		}
+		if resp.Data["tested_key_index"] != float64(0) {
+			t.Fatalf("tested_key_index=%v, want 0", resp.Data["tested_key_index"])
+		}
 	}
-	resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
-	if dataSuccess, _ := resp.Data["success"].(bool); !dataSuccess {
-		t.Fatalf("data.success=false, data=%+v", resp.Data)
-	}
-	if gotAuth != "Bearer sk-cooled" {
-		t.Fatalf("Authorization=%q, want Bearer sk-cooled (requested key must be honored even if cooled)", gotAuth)
-	}
-	if gotIndex, _ := resp.Data["tested_key_index"].(float64); gotIndex != 0 {
-		t.Fatalf("tested_key_index=%v, want 0", resp.Data["tested_key_index"])
-	}
+	t.Run("cooled", testRequestedKey)
 	if err := srv.store.SetAPIKeyDisabled(ctx, created.ID, 0, true); err != nil {
 		t.Fatalf("SetAPIKeyDisabled failed: %v", err)
 	}
-	gotAuth = ""
-	c, w = newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/test", map[string]any{
-		"model": "claude-3-5-sonnet", "client_protocol": "anthropic",
-		"key_index": 0, "api_key": "sk-cooled",
-	}))
-	c.Params = gin.Params{{Key: "id", Value: channelID}}
-	srv.HandleChannelTest(c)
-	resp = mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
-	if w.Code != http.StatusOK || resp.Data["success"] != true || gotAuth != "Bearer sk-cooled" {
-		t.Fatalf("explicit disabled Key test status=%d auth=%q body=%s", w.Code, gotAuth, w.Body.String())
+	t.Run("disabled", testRequestedKey)
+	request["api_key"] = "sk-cooled"
+	t.Run("disabled_with_request_key", testRequestedKey)
+
+	keys, err := srv.store.GetAPIKeys(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetAPIKeys failed: %v", err)
+	}
+	if len(keys) != 2 || keys[0].KeyIndex != 0 || !keys[0].Disabled {
+		t.Fatal("manual test changed the persisted disabled Key")
 	}
 }
 
+/**
+ * @brief 自动选 Key 时跳过禁用项和不匹配测试模型的 Key。
+ * @param t 测试上下文。
+ */
 func TestHandleChannelTest_OmittedKeyIndexSelectsModelCompatibleKey(t *testing.T) {
 	t.Parallel()
 	mockResp := `{
@@ -6026,8 +6039,9 @@ func TestHandleChannelTest_OmittedKeyIndexSelectsModelCompatibleKey(t *testing.T
 		t.Fatalf("CreateConfig: %v", err)
 	}
 	if err := srv.store.CreateAPIKeysBatch(ctx, []*model.APIKey{
-		{ChannelID: created.ID, KeyIndex: 0, APIKey: "sk-gpt", AllowedModels: []string{"gpt-5"}},
+		{ChannelID: created.ID, KeyIndex: 0, APIKey: "sk-gpt", AllowedModels: []string{"gpt-5"}, Priority: 1},
 		{ChannelID: created.ID, KeyIndex: 1, APIKey: "sk-claude", AllowedModels: []string{"claude-haiku-4-5-20251001"}},
+		{ChannelID: created.ID, KeyIndex: 2, APIKey: "sk-disabled", AllowedModels: []string{"claude-haiku-4-5-20251001"}, Priority: 1, Disabled: true},
 	}); err != nil {
 		t.Fatalf("CreateAPIKeysBatch: %v", err)
 	}
@@ -6056,9 +6070,10 @@ func TestHandleChannelTest_OmittedKeyIndexSelectsModelCompatibleKey(t *testing.T
 	}
 }
 
-// TestHandleChannelTest_RejectsUnknownKeyIndex 验证：请求一个不存在的 key_index 时直接报错，
-// 不再静默回退到其他可用 Key（既往会调用 SelectAvailableKey）。配合 HonorsRequestedKeyIndexEvenIfCooled
-// 共同保证"显式 key_index 即真"语义。
+/**
+ * @brief 指定不存在的 key_index 时返回失败，禁止改测其他 Key。
+ * @param t 测试上下文。
+ */
 func TestHandleChannelTest_RejectsUnknownKeyIndex(t *testing.T) {
 	t.Parallel()
 	srv := newInMemoryServer(t)
@@ -9182,6 +9197,10 @@ func TestAdminTestCursorRequiresUserAPIKey(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 手动测试已保存的 Key 仍须遵守模型范围，即使该 Key 已禁用。
+ * @param t 测试上下文。
+ */
 func TestPrepareChannelTestAuthEnforcesPersistedKeyModelScope(t *testing.T) {
 	t.Parallel()
 
@@ -9191,16 +9210,18 @@ func TestPrepareChannelTestAuthEnforcesPersistedKeyModelScope(t *testing.T) {
 		ModelEntries: []model.ModelEntry{{Model: "gpt-5"}, {Model: "qwen3"}},
 	}
 	keys := []*model.APIKey{
-		{KeyIndex: 0, APIKey: "sk-gpt", AllowedModels: []string{"gpt-5"}},
+		{KeyIndex: 0, APIKey: "sk-gpt", AllowedModels: []string{"gpt-5"}, Disabled: true},
 		{KeyIndex: 1, APIKey: "sk-qwen", AllowedModels: []string{"qwen3"}},
 	}
 	key0 := 0
 	key1 := 1
 
-	if _, _, err := srv.prepareChannelTestAuth(
-		context.Background(), cfg, keys, "qwen3", "openai", &key0, "sk-gpt", oauthCredentialUseCurrent,
-	); err == nil || !strings.Contains(err.Error(), "不允许模型") {
-		t.Fatalf("explicit incompatible key error=%v", err)
+	for _, requestKey := range []string{"", "sk-gpt"} {
+		if _, _, err := srv.prepareChannelTestAuth(
+			context.Background(), cfg, keys, "qwen3", "openai", &key0, requestKey, oauthCredentialUseCurrent,
+		); err == nil || !strings.Contains(err.Error(), "不允许模型") {
+			t.Fatalf("explicit incompatible key (request key=%q) error=%v", requestKey, err)
+		}
 	}
 
 	_, selected, err := srv.prepareChannelTestAuth(
