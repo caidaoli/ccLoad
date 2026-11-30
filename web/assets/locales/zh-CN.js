@@ -2052,6 +2052,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'channels.oauth.anthropicResetSevenDay': '周额度',
   'channels.oauth.anthropicResetSevenDayOverage': '周额外额度',
   'channels.oauth.resetCreditExpires': '过期 {time}',
+  'channels.oauth.resetCreditNoExpiry': '无到期时间',
   'channels.oauth.resetCreditExpiresUnknown': '过期时间不可用',
   'channels.oauth.resetQuota': '重置额度',
   'channels.oauth.resettingQuota': '重置中…',

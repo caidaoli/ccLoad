@@ -1109,8 +1109,14 @@ function buildAnthropicResetCreditsHtml(channelID) {
   </div>`;
 }
 
+/**
+ * @brief 格式化仍未到期的 Codex 重置券日期。
+ * @param expiresAt 上游到期时间。
+ * @return 本地日期及其时间戳；缺失、无效或已到期时返回 null。
+ */
 function formatCodexResetCreditExpiry(expiresAt) {
-  const date = new Date(String(expiresAt || '').trim());
+  if (typeof expiresAt !== 'string') return null;
+  const date = new Date(expiresAt);
   if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) return null;
   const pad = value => String(value).padStart(2, '0');
   return {
@@ -1119,19 +1125,30 @@ function formatCodexResetCreditExpiry(expiresAt) {
   };
 }
 
+/**
+ * @brief 展示可用的 Codex 重置券，确认时优先显示最早的有限到期日期。
+ * @param data OAuth 额度快照。
+ * @param state 当前重置状态。
+ * @param channelID 渠道 ID。
+ * @return 重置券操作 HTML；没有可用券时为空字符串。
+ */
 function buildCodexResetCreditsHtml(data, state, channelID) {
   const resetCredits = data?.rate_limit_reset_credits || {};
   const rawCount = Number(resetCredits.available_count);
   const normalizedCount = Number.isInteger(rawCount) && rawCount > 0 ? rawCount : 0;
   const hasCreditList = Array.isArray(resetCredits.credits);
-  const expiries = (hasCreditList ? resetCredits.credits : [])
+  const credits = hasCreditList ? resetCredits.credits : [];
+  const permanentCount = credits.filter(credit => credit?.expires_at === null).length;
+  const expiries = credits
     .map(credit => formatCodexResetCreditExpiry(credit?.expires_at))
     .filter(Boolean)
     .sort((left, right) => left.timestamp - right.timestamp);
-  const availableCount = hasCreditList ? Math.min(normalizedCount, expiries.length) : normalizedCount;
+  const availableCount = hasCreditList ? Math.min(normalizedCount, expiries.length + permanentCount) : normalizedCount;
   if (availableCount <= 0) return '';
   const visibleExpiries = expiries.slice(0, availableCount);
-  const earliest = visibleExpiries[0]?.text || '';
+  const permanentText = permanentCount > 0 && visibleExpiries.length < availableCount
+    ? window.t('channels.oauth.resetCreditNoExpiry') : '';
+  const earliest = visibleExpiries[0]?.text || permanentText;
   const resetting = state?.reset_status === 'loading';
   const stale = state?.reset_status === 'stale';
   const resetError = String(state?.reset_error || '').trim();
@@ -1139,11 +1156,12 @@ function buildCodexResetCreditsHtml(data, state, channelID) {
     ? window.t('channels.oauth.resetCreditExpires', {
         time: visibleExpiries.map(expiry => expiry.text).join('、')
       })
-    : window.t('channels.oauth.resetCreditExpiresUnknown');
+    : permanentText || window.t('channels.oauth.resetCreditExpiresUnknown');
   // 已购 Credit 的累计标准成本与重置次数同属额度信息，合并到同一行
   const creditCost = formatOAuthAccumulatedCost(data?.quota_cost_usage?.credit_standard_cost_microusd);
   const metaText = [
     expiryText,
+    visibleExpiries.length > 0 ? permanentText : '',
     creditCost ? window.t('channels.oauth.codexCreditCostShort', { cost: creditCost }) : ''
   ].filter(Boolean).join(' · ');
   const escapedMetaText = escapeChannelRefreshText(metaText);

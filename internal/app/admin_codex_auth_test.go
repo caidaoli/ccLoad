@@ -6590,6 +6590,10 @@ func TestHandleOAuthUsageReconcilesCostsAfterWindowChange(t *testing.T) {
 	}
 }
 
+/**
+ * @brief Codex 额度与旧格式重置券可查询且不暴露凭证
+ * @param t 测试上下文
+ */
 func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T) {
 	t.Parallel()
 	server, store, cleanup := setupAdminTestServer(t)
@@ -6692,7 +6696,8 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 	}
 	if response.Data.RateLimitResetCredits == nil || response.Data.RateLimitResetCredits.AvailableCount != 2 ||
 		len(response.Data.RateLimitResetCredits.Credits) != 2 ||
-		response.Data.RateLimitResetCredits.Credits[1].ExpiresAt != "2030-01-03T04:05:06Z" {
+		response.Data.RateLimitResetCredits.Credits[1].ExpiresAt == nil ||
+		!response.Data.RateLimitResetCredits.Credits[1].ExpiresAt.Equal(time.Date(2030, 1, 3, 4, 5, 6, 0, time.UTC)) {
 		t.Fatalf("reset credits = %#v", response.Data.RateLimitResetCredits)
 	}
 	windows := response.Data.Windows
@@ -7557,6 +7562,10 @@ func TestHandleOAuthUsageSilentlyFallsBackWhenCodexResetCreditDetailsAreUnavaila
 	}
 }
 
+/**
+ * @brief 管理端兑换实际最早到期的可用券，刷新额度并清理成本和冷却，不暴露券 ID
+ * @param t 测试上下文
+ */
 func TestHandleResetCodexQuotaConsumesOnceAndRefreshesUsage(t *testing.T) {
 	t.Parallel()
 	server, store, cleanup := setupAdminTestServer(t)
@@ -7590,22 +7599,21 @@ func TestHandleResetCodexQuotaConsumesOnceAndRefreshesUsage(t *testing.T) {
 	}
 	server.cooldownManager = cooldown.NewManager(store)
 
+	const earliestCreditID = "private-reset-credit-earliest"
+	const remainingCredits = `
+		{"id":"private-reset-credit-later","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-06-17T00:00:00Z","expires_at":"2100-01-03T04:05:06Z"},
+		{"id":"private-reset-credit-permanent","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-06-18T00:00:00Z","expires_at":null},
+		{"id":"private-reset-credit-used","reset_type":"codex_rate_limits","status":"redeemed","granted_at":"2026-06-19T00:00:00Z","expires_at":"2100-01-02T00:00:00Z"}
+	`
 	var detailRequests, consumeRequests atomic.Int32
 	server.client = &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
-		response := func(body string) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(body)),
-				Request:    request,
-			}, nil
-		}
 		switch request.URL.String() {
 		case codexResetCreditsURL:
 			if detailRequests.Add(1) == 1 {
-				return response(`[{"reset_type":"codex_rate_limits","status":"available","expires_at":"2030-01-03T04:05:06Z"}]`)
+				return jsonResponse(request, `{"available_count":3,"credits":[`+remainingCredits+`,
+					{"id":"`+earliestCreditID+`","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-06-20T00:00:00Z","expires_at":"2100-01-03T05:05:06+02:00"}]}`)
 			}
-			return response(`[]`)
+			return jsonResponse(request, `{"available_count":2,"credits":[`+remainingCredits+`]}`)
 		case codexResetCreditConsumeURL:
 			consumeRequests.Add(1)
 			if request.Method != http.MethodPost {
@@ -7619,12 +7627,15 @@ func TestHandleResetCodexQuotaConsumesOnceAndRefreshesUsage(t *testing.T) {
 			if len(requestID) != 36 || strings.Count(requestID, "-") != 4 {
 				t.Errorf("redeem_request_id = %q", requestID)
 			}
-			return response(`{"code":"success","windows_reset":2}`)
+			if payload["credit_id"] != earliestCreditID {
+				t.Errorf("credit_id = %q, want %q", payload["credit_id"], earliestCreditID)
+			}
+			return jsonResponse(request, `{"code":"reset","windows_reset":2}`)
 		case codexUsageURL:
-			return response(`{
+			return jsonResponse(request, `{
 				"plan_type":"pro",
 				"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":1786163635}},
-				"rate_limit_reset_credits":{"available_count":0}
+				"rate_limit_reset_credits":{"available_count":2}
 			}`)
 		default:
 			t.Fatalf("unexpected Codex reset request: %s %s", request.Method, request.URL)
@@ -7636,20 +7647,31 @@ func TestHandleResetCodexQuotaConsumesOnceAndRefreshesUsage(t *testing.T) {
 		func(cfg *model.Config) *http.Client { return server.getClientForChannel(cfg) }, nil,
 	)
 
-	path := fmt.Sprintf("/admin/channels/%d/codex-quota-reset", channel.ID)
-	c, response := newTestContext(t, newRequest(http.MethodPost, path, nil))
-	c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(channel.ID, 10)}}
-	server.HandleResetCodexQuota(c)
+	const adminToken = "test-admin-quota-reset"
+	server.authService = newTestAuthService(t)
+	injectAdminToken(server.authService, adminToken, time.Now().Add(time.Hour))
+	router := gin.New()
+	server.SetupRoutes(router)
+	request := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/admin/channels/%d/codex-quota-reset", channel.ID), nil)
+	request.Header.Set("Authorization", "Bearer "+adminToken)
+	response := serveHTTP(t, router, request)
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("reset status=%d body=%s", response.Code, response.Body.String())
 	}
 	result := mustParseAPIResponse[codexQuotaResetResponse](t, response.Body.Bytes())
-	if !result.Data.Reset || result.Data.Usage == nil || len(result.Data.Usage.Windows) != 1 ||
+	if !result.Success || !result.Data.Reset || result.Data.Usage == nil || len(result.Data.Usage.Windows) != 1 ||
 		result.Data.Usage.Windows[0].RemainingPercent != 100 ||
-		result.Data.Usage.RateLimitResetCredits == nil ||
-		result.Data.Usage.RateLimitResetCredits.AvailableCount != 0 || len(result.Data.Warnings) != 0 {
+		len(result.Data.Warnings) != 0 {
 		t.Fatalf("reset response = %#v", result.Data)
+	}
+	remaining := result.Data.Usage.RateLimitResetCredits
+	if remaining == nil || remaining.AvailableCount != 2 || len(remaining.Credits) != 2 ||
+		!slices.ContainsFunc(remaining.Credits, func(credit codexQuotaResetCredit) bool { return credit.ExpiresAt == nil }) {
+		t.Fatalf("remaining reset credits = %#v", remaining)
+	}
+	if strings.Contains(response.Body.String(), "private-reset-credit-") {
+		t.Fatalf("reset response leaked a credit ID: %s", response.Body.String())
 	}
 	resultPrimary := result.Data.Usage.QuotaCostUsage.FindWindow("codex|primary")
 	if resultPrimary == nil || len(result.Data.Usage.QuotaCostUsage.Windows) != 1 ||
@@ -7667,6 +7689,9 @@ func TestHandleResetCodexQuotaConsumesOnceAndRefreshesUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if bytes.Contains(persistedCredential.OAuthUsage, []byte("private-reset-credit-")) {
+		t.Fatalf("persisted usage leaked a credit ID: %s", persistedCredential.OAuthUsage)
+	}
 	persistedPrimary := oauthcost.Find(persistedCredential.QuotaCostUsage, "codex|primary")
 	if persistedPrimary == nil || len(persistedCredential.QuotaCostUsage.Windows) != 1 {
 		t.Fatalf("quota cost usage after reset = %#v", persistedCredential.QuotaCostUsage)
@@ -7683,6 +7708,129 @@ func TestHandleResetCodexQuotaConsumesOnceAndRefreshesUsage(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 仅在能明确选择券且上游确认重置成功时清理本地状态
+ * @param t 测试上下文
+ */
+func TestHandleResetCodexQuotaChecksCreditDetailsAndConsumeResult(t *testing.T) {
+	t.Parallel()
+	const creditID = "private-reset-credit-only"
+	const permanentCredit = `{"available_count":1,"credits":[{"id":"` + creditID + `","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-06-17T00:00:00Z","expires_at":null}]}`
+	tests := []struct {
+		name, credits, consumeResponse, wantID string
+		wantStatus                             int
+	}{
+		{"permanent credit", permanentCredit, `{"code":"reset"}`, creditID, http.StatusOK},
+		{"legacy count only", `{"available_count":1}`, `{"code":"success"}`, "", http.StatusOK},
+		{"legacy count only with multiple credits", `{"available_count":2}`, "", "", http.StatusConflict},
+		{"truncated details", `{"available_count":2,"credits":[{"id":"` + creditID + `","status":"available","expires_at":"2100-01-03T00:00:00Z"}]}`, "", "", http.StatusConflict},
+		{"earliest credit missing ID", `{"available_count":2,"credits":[{"id":"` + creditID + `","status":"available","expires_at":"2100-01-03T00:00:00Z"},{"status":"available","expires_at":"2100-01-02T00:00:00Z"}]}`, "", "", http.StatusConflict},
+		{"no credit", permanentCredit, `{"code":"no_credit"}`, creditID, http.StatusConflict},
+		{"nothing to reset", permanentCredit, `{"code":"nothing_to_reset"}`, creditID, http.StatusConflict},
+		{"already redeemed", permanentCredit, `{"code":"already_redeemed"}`, creditID, http.StatusConflict},
+		{"unrecognized result", permanentCredit, `{"code":"` + creditID + `"}`, creditID, http.StatusBadGateway},
+		{"missing result", permanentCredit, `{"windows_reset":2}`, creditID, http.StatusBadGateway},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			server, store, cleanup := setupAdminTestServer(t)
+			defer cleanup()
+			ctx := context.Background()
+			now := time.Now()
+			credential := &codexauth.Credential{
+				Type: codexauth.ChannelType, AccessToken: "at-reset-test", RefreshToken: "rt-reset-test",
+				Expired: now.Add(7 * 24 * time.Hour).Format(time.RFC3339), AccountID: "account-reset-result",
+				QuotaCostUsage: &oauthcost.Usage{Windows: []*oauthcost.Window{{
+					Key: "codex|primary", WindowSeconds: 5 * 3600,
+					StartedAt: now.Add(-time.Hour).Unix(), ResetAt: now.Add(4 * time.Hour).Unix(),
+				}}},
+			}
+			channel, _, err := createOrUpdateCodexChannel(ctx, store, credential, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cooldownUntil := now.Add(time.Hour)
+			if err := store.SetChannelCooldown(ctx, channel.ID, cooldownUntil); err != nil {
+				t.Fatal(err)
+			}
+			server.cooldownManager = cooldown.NewManager(store)
+
+			var posts, usageQueries int
+			server.client = &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
+				var body string
+				switch request.URL.String() {
+				case codexResetCreditsURL:
+					body = test.credits
+					if usageQueries > 0 {
+						body = `{"available_count":0,"credits":[]}`
+					}
+				case codexResetCreditConsumeURL:
+					posts++
+					var payload map[string]string
+					if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+						t.Fatalf("decode consume request: %v", err)
+					}
+					if id, present := payload["credit_id"]; id != test.wantID || present != (test.wantID != "") {
+						t.Errorf("credit_id = %q, present=%t, want %q", id, present, test.wantID)
+					}
+					body = test.consumeResponse
+				case codexUsageURL:
+					usageQueries++
+					body = fmt.Sprintf(`{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_at":%d}}}`,
+						now.Add(4*time.Hour).Unix())
+				default:
+					t.Fatalf("unexpected Codex reset request: %s %s", request.Method, request.URL)
+				}
+				return jsonResponse(request, body)
+			})}
+			server.codexCredentials = newCodexCredentialManager(
+				codexauth.NewService(server.client), store,
+				func(cfg *model.Config) *http.Client { return server.getClientForChannel(cfg) }, nil,
+			)
+
+			path := fmt.Sprintf("/admin/channels/%d/codex-quota-reset", channel.ID)
+			c, response := newTestContext(t, newRequest(http.MethodPost, path, nil))
+			c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(channel.ID, 10)}}
+			server.HandleResetCodexQuota(c)
+
+			result := mustParseAPIResponse[codexQuotaResetResponse](t, response.Body.Bytes())
+			wantSuccess := test.wantStatus == http.StatusOK
+			if response.Code != test.wantStatus || result.Success != wantSuccess || result.Data.Reset != wantSuccess {
+				t.Fatalf("reset status=%d body=%s, want %d", response.Code, response.Body.String(), test.wantStatus)
+			}
+			wantPosts, wantUsageQueries := 0, 0
+			if test.consumeResponse != "" {
+				wantPosts = 1
+			}
+			if wantSuccess {
+				wantUsageQueries = 1
+			}
+			if posts != wantPosts || usageQueries != wantUsageQueries {
+				t.Fatalf("reset requests: consume=%d usage=%d", posts, usageQueries)
+			}
+			if strings.Contains(response.Body.String(), creditID) {
+				t.Fatalf("reset response leaked a credit ID: %s", response.Body.String())
+			}
+			if wantSuccess {
+				return
+			}
+			persisted, err := store.GetConfig(ctx, channel.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if persisted.CooldownUntil != cooldownUntil.Unix() || persisted.OAuthCredential != channel.OAuthCredential {
+				t.Fatalf("failed reset changed cooldown or quota state: cooldown=%d, credential changed=%t",
+					persisted.CooldownUntil, persisted.OAuthCredential != channel.OAuthCredential)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 同渠道并发兑换只发送一次上游请求，兼容不带 ID 的旧版单券
+ * @param t 测试上下文
+ */
 func TestHandleResetCodexQuotaRejectsConcurrentConsume(t *testing.T) {
 	t.Parallel()
 	server, store, cleanup := setupAdminTestServer(t)
@@ -7705,6 +7853,13 @@ func TestHandleResetCodexQuotaRejectsConcurrentConsume(t *testing.T) {
 			body = `[{"status":"available","expires_at":"2030-01-03T04:05:06Z"}]`
 		case codexResetCreditConsumeURL:
 			consumeRequests.Add(1)
+			var payload map[string]string
+			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+				t.Errorf("decode legacy consume request: %v", err)
+			}
+			if _, hasID := payload["credit_id"]; hasID {
+				t.Errorf("legacy consume request includes credit_id: %v", payload)
+			}
 			close(consumeStarted)
 			select {
 			case <-releaseConsume:

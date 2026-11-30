@@ -793,6 +793,33 @@ test('点击额度文字先确认，确认后才刷新对应渠道', async () =>
   }
 });
 
+test('Codex 可用重置券包含永久券，并按最早到期日显示', () => {
+  const previousWindow = global.window;
+  global.window = { t: (key, values = {}) => ({
+    'channels.oauth.resetCredits': `${values.count} 次`,
+    'channels.oauth.resetCreditExpires': `过期 ${values.time}`,
+    'channels.oauth.resetCreditNoExpiry': '无到期时间'
+  }[key] ?? key) };
+  const render = credits => buildOAuthUsageStatusHtml({
+    id: 93, auth_type: 'codex_oauth',
+    oauth_usage: { windows: [], rate_limit_reset_credits: { available_count: credits.length, credits } }
+  });
+  try {
+    const permanent = { expires_at: null };
+    const first = { expires_at: new Date(2099, 0, 3, 4, 5).toISOString() };
+    const second = { expires_at: new Date(2099, 0, 4, 5, 6).toISOString() };
+    const mixed = render([permanent, second, {}, { expires_at: '2000-01-01T00:00:00Z' }, first]);
+    assert.match(mixed, /3 次/);
+    assert.match(mixed, /过期 01\/03 04:05、01\/04 05:06/);
+    assert.match(mixed, /无到期时间/);
+    const permanentOnly = render([permanent, { expires_at: 'invalid' }]);
+    assert.match(permanentOnly, /1 次/);
+    assert.match(permanentOnly, /无到期时间/);
+  } finally {
+    global.window = previousWindow;
+  }
+});
+
 test('Qoder quota keeps accessible progress and escapes plan and bucket data', () => {
   const previousWindow = global.window;
   const previousUsage = global.getOAuthUsageState;

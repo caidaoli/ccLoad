@@ -2052,6 +2052,7 @@ window.I18N_LOCALES['en'] = {
   'channels.oauth.anthropicResetSevenDay': 'Weekly usage',
   'channels.oauth.anthropicResetSevenDayOverage': 'Weekly extra usage',
   'channels.oauth.resetCreditExpires': 'Expires {time}',
+  'channels.oauth.resetCreditNoExpiry': 'No expiry',
   'channels.oauth.resetCreditExpiresUnknown': 'Expiry unavailable',
   'channels.oauth.resetQuota': 'Reset quota',
   'channels.oauth.resettingQuota': 'Resetting…',
