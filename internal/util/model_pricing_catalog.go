@@ -504,6 +504,8 @@ var basePricing = map[string]ModelPricing{
 	"kimi-vl-a3b-thinking:free":    {InputPrice: 0.00, OutputPrice: 0.00},
 
 	// ========== Qwen 模型 ==========
+	// https://www.alibabacloud.com/help/en/model-studio/decision-model-stable
+	"decision-model": {InputPrice: 0.042, OutputPrice: 0},
 	// https://help.aliyun.com/zh/model-studio/decision-model-preview/：当前限时免费。
 	"decision-model-preview": {InputPrice: 0.00, OutputPrice: 0.00},
 

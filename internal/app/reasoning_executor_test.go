@@ -1508,6 +1508,7 @@ func TestReasoningDecisionBuiltInBilling(t *testing.T) {
 		cost                               float64
 	}{
 		{model: "gemini-decision-1", response: `{"answers":{` + score + `},"usage":{"total_input_tokens":1000,"total_output_tokens":0}}`, input: 1000, cost: 0.0001},
+		{model: "decision-model", response: `{"answers":{` + score + `},"usage":{"input_tokens":1000}}`, input: 1000, cost: 0.000042},
 		{model: "decision-model-preview", response: `{"answers":{` + score + `},"usage":{"input_tokens":1000}}`, input: 1000, cost: 0},
 		{model: "gpt-6-luna", response: `{"answers":[{"type":"score","name":"effort","probabilities":[{"value":0,"label":"low","probability":0.1},{"value":1,"label":"medium","probability":0.7},{"value":2,"label":"high","probability":0.1},{"value":3,"label":"xhigh","probability":0.1}]}],"usage":{"input_tokens":1000,"output_tokens":7,"input_tokens_details":{"cached_tokens":300,"cache_write_tokens":500,"cache_write_tokens_details":{"ttl_30m_tokens":200,"ttl_12h_tokens":300}}}}`, input: 200, read: 300, shortWrite: 200, longWrite: 300, cost: 0.000123},
 	} {

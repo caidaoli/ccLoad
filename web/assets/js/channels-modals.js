@@ -585,7 +585,7 @@ const decisionChannelPresets = {
   typesafe: { name: 'TypeSafe', url: 'https://api.typesafe.ai', model: 'jev-1.14.0' },
   gemini: { name: 'Gemini-Decision', url: 'https://generativelanguage.googleapis.com', model: 'gemini-decision-1' },
   openai: { name: 'OpenAI-Decision', url: 'https://api.openai.com', model: 'gpt-6-luna' },
-  aliyun: { name: 'Aliyun-Decision', url: 'https://dashscope.aliyuncs.com', model: 'decision-model-preview' },
+  aliyun: { name: 'Aliyun-Decision', url: 'https://dashscope.aliyuncs.com', model: 'decision-model' },
   vllm_sr: { name: 'vllm-sr', url: 'https://app.vllm-sr.ai', model: 'vllm-sr/d3-ultra' },
   custom: { name: '', url: '', model: '' }
 };

@@ -1782,7 +1782,7 @@ test('decision chooser prefills the system_one editor with URL, key and decision
       ['typesafe', 'TypeSafe', 'https://api.typesafe.ai', 'jev-1.14.0'],
       ['gemini', 'Gemini-Decision', 'https://generativelanguage.googleapis.com', 'gemini-decision-1'],
       ['openai', 'OpenAI-Decision', 'https://api.openai.com', 'gpt-6-luna'],
-      ['aliyun', 'Aliyun-Decision', 'https://dashscope.aliyuncs.com', 'decision-model-preview'],
+      ['aliyun', 'Aliyun-Decision', 'https://dashscope.aliyuncs.com', 'decision-model'],
       ['vllm_sr', 'vllm-sr', 'https://app.vllm-sr.ai', 'vllm-sr/d3-ultra']
     ]) {
       openDecisionChannelDialog();
