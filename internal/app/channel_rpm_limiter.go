@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/qoderauth"
 )
@@ -194,6 +195,16 @@ func (s *Server) doReservedUpstreamRequest(cfg *model.Config, req *http.Request,
 		return nil, err
 	}
 	reasoningBody := reasoningHTTPRequestBody(req)
+	if cfg.UsesAntigravityOAuth() && antigravityauth.IsAICodeURL(req.URL.String()) {
+		reasoningBusinessSending(req.Context(), reasoningBody)
+		resp, err := s.sendAICodeRequest(cfg, req)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		resp.Body = &releaseOnCloseReadCloser{ReadCloser: resp.Body, release: release}
+		return resp, nil
+	}
 	if cfg.UsesAccioOAuth() {
 		signed, wireErr := s.prepareAccioWire(cfg, req)
 		if wireErr != nil {

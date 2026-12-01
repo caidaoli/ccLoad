@@ -16,6 +16,7 @@ import (
 
 	translatorcommon "ccLoad/internal/protocol/cliproxy/common"
 	corechat "ccLoad/internal/protocol/cliproxy/gemini/openai/chat-completions"
+	antigravitygemini "ccLoad/internal/protocol/cliproxy/providers/antigravity/gemini"
 	"ccLoad/internal/protocol/cliproxy/util"
 
 	"github.com/MoeForge/moego/ojson"
@@ -87,7 +88,7 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 		// upstream body must stay detectable as a failure rather than be reported
 		// as a successful empty completion.
 		if params.SawResponse && !params.SawFinishReason {
-			template := params.finishChunk(params.newChunk())
+			template := params.finishChunk()
 			if len(params.PendingUsageMetadata) > 0 {
 				template = setOpenAIUsageMetadata(template, ojson.ParseBytes(params.PendingUsageMetadata))
 			}
@@ -152,6 +153,7 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 		var reasoningContent strings.Builder
 		hasTextContent := false
 		hasReasoningContent := false
+		unsupportedMedia := false
 		for i := 0; i < len(partResults); i++ {
 			partResult := partResults[i]
 			partTextResult := partResult.Get("text")
@@ -209,16 +211,11 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 				if partResult.Get("thought").Bool() {
 					continue
 				}
-				data := inlineDataResult.Get("data").String()
-				if data == "" {
+				data := inlineDataResult.Get("data").Str
+				mimeType := antigravitygemini.AntigravityResponseMediaMIMEType(inlineDataResult)
+				if data == "" || mimeType == "" {
+					unsupportedMedia = true
 					continue
-				}
-				mimeType := inlineDataResult.Get("mimeType").String()
-				if mimeType == "" {
-					mimeType = inlineDataResult.Get("mime_type").String()
-				}
-				if mimeType == "" {
-					mimeType = "image/png"
 				}
 				imageURL := fmt.Sprintf("data:%s;base64,%s", mimeType, data)
 				imagesResult := ojson.GetBytes(template, "choices.0.delta.images")
@@ -240,6 +237,12 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 		if hasReasoningContent {
 			template, _ = ojson.SetBytes(template, "choices.0.delta.reasoning_content", reasoningContent.String())
 		}
+		if unsupportedMedia {
+			doc := ojson.NewDoc(template)
+			translatorcommon.SetInlineMediaWarning(doc)
+			template = doc.Bytes()
+			hasDeltaContent = true
+		}
 		hasNonEmptyDelta = hasDeltaContent || textContent.Len() > 0 || reasoningContent.Len() > 0
 		hasDeltaContent = hasDeltaContent || hasTextContent || hasReasoningContent
 	}
@@ -257,7 +260,7 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 	}
 	if params.UpstreamFinishReason != "" && hasUsage {
 		params.LastUsageMetadata = strings.Clone(usageResult.Raw)
-		terminal := setOpenAIUsageMetadata(params.finishChunk(template), usageResult)
+		terminal := setOpenAIUsageMetadata(params.finishChunk(), usageResult)
 		if hasNonEmptyDelta {
 			return [][]byte{template, terminal}
 		}
@@ -430,9 +433,10 @@ func (p *convertCliResponseToOpenAIChatParams) newChunk() []byte {
 }
 
 // finishChunk emits the terminal reason with an empty delta.
-func (p *convertCliResponseToOpenAIChatParams) finishChunk(chunk []byte) []byte {
+func (p *convertCliResponseToOpenAIChatParams) finishChunk() []byte {
 	p.SawFinishReason = true
 	finishReason, nativeFinishReason := resolveOpenAIFinishReason(p)
+	chunk := p.newChunk()
 	chunk, _ = ojson.SetRawBytes(chunk, "choices.0.delta", []byte(`{}`))
 	chunk, _ = ojson.SetBytes(chunk, "choices.0.finish_reason", finishReason)
 	chunk, _ = ojson.SetBytes(chunk, "choices.0.native_finish_reason", nativeFinishReason)
@@ -500,12 +504,12 @@ func setOpenAIUsageMetadata(template []byte, usageResult ojson.Result) []byte {
 //
 // Returns:
 //   - []byte: An OpenAI-compatible JSON response containing all message content and metadata
-func ConvertAntigravityResponseToOpenAINonStream(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) []byte {
+func ConvertAntigravityResponseToOpenAINonStream(_ context.Context, modelName string, originalRequestRawJSON, _ []byte, rawJSON []byte, _ *any) []byte {
 	responseResult := ojson.GetBytes(rawJSON, "response")
 	if responseResult.Exists() {
 		responseJSON := restoreAntigravityOpenAIFunctionNames([]byte(responseResult.Raw), originalRequestRawJSON)
 		// Antigravity restores its own aliases before invoking the Gemini converter.
-		return corechat.ConvertGeminiResponseToOpenAINonStream(ctx, modelName, nil, requestRawJSON, responseJSON, param)
+		return corechat.ConvertGeminiResponseToOpenAINonStreamWithMediaMIMEType(modelName, nil, responseJSON, antigravitygemini.AntigravityResponseMediaMIMEType)
 	}
 	return []byte{}
 }

@@ -2,6 +2,7 @@ package codexauth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -476,6 +477,123 @@ func TestServiceRefreshPreSendFailuresReleaseClaim(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+/**
+ * @brief 模拟拨通后首次写入失败，区分零字节和已经写出部分字节。
+ */
+type failingRefreshWriteConn struct {
+	net.Conn
+	written int ///< 失败前已写出的字节数。
+}
+
+/**
+ * @brief 返回网络传输的写失败。
+ * @param _ 待写入的请求。
+ * @return 写失败前传输的字节数。
+ * @return io.ErrUnexpectedEOF。
+ */
+func (c *failingRefreshWriteConn) Write(_ []byte) (int, error) {
+	return c.written, io.ErrUnexpectedEOF
+}
+
+/**
+ * @brief 验证零字节失败释放 grant，部分写入仍阻止重放。
+ * @param t 测试上下文。
+ */
+func TestServiceRefreshDistinguishesZeroAndPartialWireWrites(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		written int
+	}{{"zero", 0}, {"partial", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+				conn, peer := net.Pipe()
+				t.Cleanup(func() { _ = peer.Close() })
+				return &failingRefreshWriteConn{Conn: conn, written: tc.written}, nil
+			}}
+			service := NewService(&http.Client{Transport: transport})
+			service.TokenURL = "http://codex-refresh.invalid/oauth/token"
+			journal := &testRefreshJournal{}
+			const grant = "wire-write-test-grant"
+			_, err := service.Refresh(t.Context(), grant, journal)
+			if IsRefreshPreSendError(err) != (tc.written == 0) || IsRefreshOutcomeUnknown(err) != (tc.written > 0) {
+				t.Fatalf("refresh after %d bytes: %v", tc.written, err)
+			}
+			_, exists, readErr := journal.RefreshRead(t.Context(), RefreshGrantKey(DefaultClientID, grant))
+			if readErr != nil || exists != (tc.written > 0) {
+				t.Fatalf("persistent refresh receipt exists=%v err=%v", exists, readErr)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证刷新从已预热的传输配置拨新连接，保留后者的普通请求池。
+ * @param t 测试上下文。
+ */
+func TestServiceRefreshDoesNotReuseWarmConnection(t *testing.T) {
+	t.Parallel()
+	arrivals := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrivals <- r.RemoteAddr
+		_, _ = io.WriteString(w, `{"access_token":"renewed","expires_in":3600}`)
+	}))
+	defer server.Close()
+	client := server.Client()
+	warm := func() {
+		t.Helper()
+		resp, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warm()
+	service := NewService(client)
+	service.TokenURL = server.URL
+	if _, err := service.Refresh(t.Context(), "warm-connection-grant", &testRefreshJournal{}); err != nil {
+		t.Fatal(err)
+	}
+	warm()
+	original, refresh, after := <-arrivals, <-arrivals, <-arrivals
+	if refresh == original || after != original {
+		t.Fatalf("connections before=%s refresh=%s after=%s", original, refresh, after)
+	}
+}
+
+/**
+ * @brief 验证自定义 TLS 拨号器与 HTTP/2 协商在刷新时保留。
+ * @param t 测试上下文。
+ */
+func TestServiceRefreshPreservesCustomTLSHTTP2(t *testing.T) {
+	t.Parallel()
+	var protocol atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Store(int32(r.ProtoMajor))
+		_, _ = io.WriteString(w, `{"access_token":"renewed","expires_in":3600}`)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	transport.TLSClientConfig.NextProtos = []string{"h2"}
+	dialer := &tls.Dialer{Config: transport.TLSClientConfig}
+	transport.DialTLSContext = dialer.DialContext
+	service := NewService(&http.Client{Transport: transport})
+	service.TokenURL = server.URL
+	if _, err := service.Refresh(t.Context(), "custom-tls-grant", &testRefreshJournal{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := protocol.Load(); got != 2 {
+		t.Fatalf("HTTP protocol major = %d, want 2", got)
 	}
 }
 

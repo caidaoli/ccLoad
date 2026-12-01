@@ -101,6 +101,13 @@ audit_provider_imports() {
       bytes|cmp|context|encoding|encoding/*|errors|fmt|hash|hash/*|io|maps|math|math/*|path|path/*|reflect|regexp|sort|slices|strconv|strings|sync|sync/*|time|unicode|unicode/*)
         continue
         ;;
+      mime|net/http)
+        # Antigravity media validation uses ParseMediaType and bounded DetectContentType.
+        if [[ "$provider" == "antigravity" ]]; then
+          continue
+        fi
+        fail "unexpected provider MIME dependency: $provider ($import_path)"
+        ;;
       runtime|testing)
         if [[ "$scope" == "test" ]]; then
           continue

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -4103,6 +4104,10 @@ func TestProxy_OAuthBaseURLSettingsOverrideChannelURLs(t *testing.T) {
 	})
 }
 
+/**
+ * @brief Proves Cloud Code credit fallback observes quota, balance and terminal credential denials.
+ * @param t Test context.
+ */
 func TestProxy_AntigravityCreditsFallback(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -4136,7 +4141,7 @@ func TestProxy_AntigravityCreditsFallback(t *testing.T) {
 				if r.URL.Path == "/token" {
 					if tc.terminal {
 						w.WriteHeader(400)
-						_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+						_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"refresh token expired"}`)
 						return
 					}
 					w.WriteHeader(503)
@@ -4244,6 +4249,95 @@ func TestProxy_AntigravityCreditsFallback(t *testing.T) {
 			}
 			if tc.terminal && stored.Enabled {
 				t.Fatal("terminal metadata-triggered refresh rejection did not disable matching credential")
+			}
+		})
+	}
+}
+
+/**
+ * @brief Proves scoped-only AICode routes still require available credits and deduplicate account spending.
+ * @param t Test context.
+ */
+func TestProxy_AntigravityAICodeCreditsEligibility(t *testing.T) {
+	t.Parallel()
+	const modelID = "claude-sonnet-4-6"
+	for _, tc := range []struct {
+		name         string
+		balance      float64
+		channels     int
+		rejectCredit bool
+		wantPaid     int32
+	}{
+		{name: "empty credit balance", channels: 1},
+		{name: "eligible credit balance", balance: 30, channels: 1, wantPaid: 1},
+		{name: "one paid attempt per account", balance: 30, channels: 2, rejectCredit: true, wantPaid: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			credential, err := antigravityauth.ParseCredential([]byte(antigravityProxyTestCredential(t, "broad-test-token")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			minimum := 1.0
+			credential.Credits = &antigravityauth.Credits{
+				Balance: &tc.balance, Minimum: &minimum, SampledAt: time.Now(),
+			}
+			credential.StandardQuota = map[string]time.Time{modelID: time.Now().Add(time.Hour)}
+			raw, err := credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var channels []testChannel
+			urls := make(map[int]string, tc.channels)
+			for i := range tc.channels {
+				channels = append(channels, testChannel{
+					name: fmt.Sprintf("aicode-paid-%d", i), upstreamProtocol: "gemini", models: modelID,
+					priority: 100 - i, authType: model.AuthTypeAntigravityOAuth, oauthCredential: raw,
+				})
+				urls[i] = antigravityauth.AICodeAPIBaseURL
+			}
+			env := setupProxyTestEnvWithSettings(t, channels, urls, map[string]string{"cooldown_fallback_enabled": "false"})
+			var paid atomic.Int32
+			env.server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				status, body := http.StatusOK, ""
+				switch req.URL.Path {
+				case "/token":
+					if err := req.ParseForm(); err != nil || req.Form.Get("scope") != antigravityauth.AICodeScope {
+						return nil, errors.New("expected scoped exchange")
+					}
+					body = `{"access_token":"scoped-test-token","expires_in":3600,"scope":"https://www.googleapis.com/auth/aicode"}`
+				case "/v1alpha:fetchLicenses":
+					body = `{"licenses":[{"userTier":"paid-tier"}]}`
+				case "/v1alpha:fetchConfig":
+					body = `{"availableExperiences":[{"name":"sonnet","model":{"modelId":"claude-sonnet-4-6"},"surfaceConfig":{"clientModelEnumName":"MODEL_CLAUDE_SONNET_4_6"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["sonnet"]}}}`
+				case "/v1alpha:generateContent":
+					paid.Add(1)
+					wire, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if gjson.GetBytes(wire, "aicode.enabledCredits.0").String() != "GOOGLE_ONE_AI" ||
+						req.Header.Get("Authorization") != "Bearer scoped-test-token" {
+						return nil, errors.New("incorrect paid request")
+					}
+					if tc.rejectCredit {
+						status = http.StatusTooManyRequests
+						body = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"INSUFFICIENT_G1_CREDITS_BALANCE"}]}}`
+					} else {
+						body = `{"candidates":[{"content":{"role":"model","parts":[{"text":"paid ok"}]},"finishReason":"STOP"}]}`
+					}
+				default:
+					return nil, fmt.Errorf("unexpected provider request %s", req.URL.Path)
+				}
+				return jsonResponseStatus(req, status, body)
+			})}
+			response := doProxyRequest(t, env.engine, "/v1beta/models/"+modelID+":generateContent", map[string]any{
+				"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
+			}, nil)
+			if paid.Load() != tc.wantPaid {
+				t.Fatalf("paid attempts=%d, want %d; status=%d body=%s", paid.Load(), tc.wantPaid, response.Code, response.Body)
+			}
+			if tc.wantPaid != 0 && !tc.rejectCredit && (response.Code != http.StatusOK || gjson.Get(response.Body.String(), "candidates.0.content.parts.0.text").String() != "paid ok") {
+				t.Fatalf("eligible paid request got %d %s", response.Code, response.Body)
 			}
 		})
 	}
@@ -4983,6 +5077,54 @@ func TestProxy_AntigravityProviderAdapterRequest(t *testing.T) {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+/**
+ * @brief Antigravity attachment validation returns HTTP 400 before sending a provider request.
+ * @param t Test context.
+ */
+func TestProxy_AntigravityRejectsInvalidAttachmentWithoutSending(t *testing.T) {
+	t.Parallel()
+	var upstreamCalls atomic.Int32
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "antigravity-attachment-validation", upstreamProtocol: "gemini", models: "gemini-3-flash",
+		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-attachment-validation"),
+	}}, map[int]string{0: upstream.URL})
+	cases := []struct {
+		name string
+		path string
+		body map[string]any
+	}{
+		{"Gemini", "/v1beta/models/gemini-3-flash:generateContent", map[string]any{
+			"contents": json.RawMessage(`[{"role":"user","parts":[{"text":"hello"},{"inlineData":{"mimeType":"application/octet-stream","data":"QUJD"}}]}]`),
+		}},
+		{"Responses", "/v1/responses", map[string]any{
+			"model": "gemini-3-flash",
+			"input": json.RawMessage(`[{"role":"user","content":[{"type":"input_text","text":"hello"},{"type":"input_file","file_data":"data:application/octet-stream;base64,QUJD"}]}]`),
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doProxyRequest(t, env.engine, tc.path, tc.body, nil)
+			if resp.Code != http.StatusBadRequest || upstreamCalls.Load() != 0 {
+				t.Fatalf("status=%d upstream calls=%d body=%s", resp.Code, upstreamCalls.Load(), resp.Body.String())
+			}
+		})
+	}
+
+	resp := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+		"model": "gemini-3-flash", "input": "hello",
+	}, nil)
+	if resp.Code != http.StatusOK || upstreamCalls.Load() != 1 {
+		t.Fatalf("valid retry status=%d upstream calls=%d body=%s", resp.Code, upstreamCalls.Load(), resp.Body.String())
 	}
 }
 
@@ -9185,6 +9327,10 @@ func TestProxy_XAIOAuthRefreshReplayBoundary(t *testing.T) {
 	}
 }
 
+/**
+ * @brief Verifies fallback to a usable bearer and distinguishes terminal Antigravity revocation from ambiguous refusal.
+ * @param t Test context.
+ */
 func TestProxy_OAuthRefreshFailureChecksExistingAccessToken(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -9240,15 +9386,20 @@ func TestProxy_OAuthRefreshFailureChecksExistingAccessToken(t *testing.T) {
 			rejectAccessToken   bool
 			refreshStatus       int
 			deleteDuringRefresh bool
+			ambiguousGrant      bool
 		}{
 			{name: "existing access token succeeds", refreshStatus: http.StatusBadRequest},
 			{name: "existing access token rejected", refreshStatus: http.StatusBadRequest, rejectAccessToken: true},
+			{name: "existing access token rejected with ambiguous grant", refreshStatus: http.StatusBadRequest, rejectAccessToken: true, ambiguousGrant: true},
 			{name: "transient refresh failure", refreshStatus: http.StatusBadGateway},
 			{name: "rate limited with usable access token", refreshStatus: http.StatusTooManyRequests},
 			{name: "rate limited with rejected access token", refreshStatus: http.StatusTooManyRequests, rejectAccessToken: true},
 			{name: "channel deleted during failed refresh", refreshStatus: http.StatusBadGateway, deleteDuringRefresh: true},
 			{name: "channel deleted during successful refresh", refreshStatus: http.StatusOK, deleteDuringRefresh: true},
 		} {
+			if outcome.ambiguousGrant && tt.authType != model.AuthTypeAntigravityOAuth {
+				continue
+			}
 			t.Run(tt.name+"/"+outcome.name, func(t *testing.T) {
 				const accessToken = "stale-access-token"
 				var upstreamAttempts atomic.Int32
@@ -9306,6 +9457,9 @@ func TestProxy_OAuthRefreshFailureChecksExistingAccessToken(t *testing.T) {
 						}
 					}
 					body := `{"error":"invalid_grant"}`
+					if tt.authType == model.AuthTypeAntigravityOAuth && !outcome.ambiguousGrant {
+						body = `{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`
+					}
 					header := http.Header{"Content-Type": {"application/json"}}
 					switch outcome.refreshStatus {
 					case http.StatusBadGateway:
@@ -9396,7 +9550,7 @@ func TestProxy_OAuthRefreshFailureChecksExistingAccessToken(t *testing.T) {
 					}
 					return
 				}
-				if tt.authType == model.AuthTypeCodexOAuth || tt.authType == model.AuthTypeAntigravityOAuth ||
+				if tt.authType == model.AuthTypeCodexOAuth || tt.authType == model.AuthTypeAntigravityOAuth && !outcome.ambiguousGrant ||
 					tt.authType == model.AuthTypeAnthropicOAuth {
 					if configs[0].Enabled {
 						t.Fatal("terminally rejected credential left channel enabled")
@@ -11068,6 +11222,87 @@ func TestProxy_ResponseFailedSSERateLimitReturns429(t *testing.T) {
 		!strings.Contains(strings.ToLower(w.Body.String()), "rate") {
 		// 至少不能再当成功 200 空响应；body 内容允许被包装，但状态码必须是 429
 		t.Logf("response body: %s", w.Body.String())
+	}
+}
+
+/**
+ * @brief 验证 Codex 账单耗尽冷却凭据，只有客户端尚未收到输出时切换渠道。
+ * @param t 测试上下文。
+ */
+func TestProxy_CodexBillingQuotaFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, code string
+		httpStatus int
+		committed  bool
+	}{
+		{"HTTP 400 with quota code", "insufficient_quota", http.StatusBadRequest, false},
+		{"SSE with metadata only", "credit_balance_exhausted", http.StatusOK, false},
+		{"SSE with output", "insufficient_quota", http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var primaryCalls, backupCalls atomic.Int32
+			primary := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				primaryCalls.Add(1)
+				if tc.httpStatus != http.StatusOK {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.httpStatus)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":"account cannot pay"}}`, tc.code)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"type":"response.created","response":{"id":"resp_primary","status":"in_progress"}}`+"\n\n")
+				w.(http.Flusher).Flush()
+				if tc.committed {
+					_, _ = io.WriteString(w, "data: "+`{"type":"response.output_text.delta","delta":"partial"}`+"\n\n")
+					w.(http.Flusher).Flush()
+				}
+				_, _ = fmt.Fprintf(w, "data: "+`{"type":"response.failed","response":{"status":"failed","error":{"code":%q,"message":"account cannot pay"}}}`+"\n\n", tc.code)
+			}))
+			backup := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				backupCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"type":"response.completed","response":{"id":"resp_backup","status":"completed","output":[]}}`+"\n\n")
+			}))
+			env := setupProxyTestEnv(t, []testChannel{
+				{name: "billing-quota", upstreamProtocol: "codex", models: "gpt-test", apiKey: "primary", priority: 100},
+				{name: "backup", upstreamProtocol: "codex", models: "gpt-test", apiKey: "backup", priority: 50},
+			}, map[int]string{0: primary.URL, 1: backup.URL})
+			response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{"model": "gpt-test", "stream": true, "input": "hi"}, nil)
+			if response.Code != http.StatusOK || primaryCalls.Load() != 1 {
+				t.Fatalf("status=%d primary calls=%d body=%s", response.Code, primaryCalls.Load(), response.Body)
+			}
+			events := make(map[string]gjson.Result)
+			for block := range strings.SplitSeq(response.Body.String(), "\n\n") {
+				_, body := parseSSEEventChunk([]byte(block))
+				event := gjson.ParseBytes(body)
+				events[event.Get("type").String()] = event
+			}
+			if tc.committed {
+				if backupCalls.Load() != 0 || events["response.output_text.delta"].Get("delta").String() != "partial" ||
+					events["response.failed"].Get("response.error.code").String() != tc.code {
+					t.Fatalf("backup calls=%d body=%s, want partial output and failure without replay", backupCalls.Load(), response.Body)
+				}
+			} else if backupCalls.Load() != 1 || events["response.created"].Exists() ||
+				events["response.failed"].Exists() || events["response.completed"].Get("response.id").String() != "resp_backup" {
+				t.Fatalf("backup calls=%d body=%s, want only backup result", backupCalls.Load(), response.Body)
+			}
+			primaryID := proxyTestChannelID(t, env, "billing-quota")
+			keyCooldowns, err := env.store.GetAllKeyCooldowns(t.Context())
+			if err != nil || !keyCooldowns[primaryID][0].After(time.Now()) {
+				t.Fatalf("Key cooldowns=%v err=%v", keyCooldowns, err)
+			}
+			modelCooldowns, err := env.store.GetAllModelCooldowns(t.Context())
+			if err != nil || len(modelCooldowns[primaryID]) != 0 {
+				t.Fatalf("model cooldowns=%v err=%v", modelCooldowns, err)
+			}
+			if entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+				return entry.StatusCode == http.StatusTooManyRequests
+			}); entry == nil {
+				t.Fatal("missing HTTP 429 attempt log")
+			}
+		})
 	}
 }
 
@@ -21402,6 +21637,18 @@ func TestProxy_ResponsesFailureAfterOutput(t *testing.T) {
 					if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "partial") {
 						t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 					}
+					if tc.name == "gemini" {
+						frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
+						if len(frames) != 2 {
+							t.Fatalf("want one output frame and one terminal error: %s", response.Body)
+						}
+						_, data := parseSSEEventChunk([]byte(frames[0]))
+						if got := gjson.GetBytes(data, "candidates.0.content.parts.0.text").Str; got != "partial" {
+							t.Fatalf("Gemini output text = %q, want partial", got)
+						}
+						requireGeminiStreamError(t, frames[1], http.StatusBadGateway, "UNAVAILABLE", "upstream failed\x00after output")
+						return
+					}
 					var messages []string
 					for frame := range strings.SplitSeq(response.Body.String(), "\n\n") {
 						_, data := parseSSEEventChunk([]byte(frame))
@@ -21466,20 +21713,15 @@ func TestProxy_ResponsesFailureAfterHeartbeatOnChatChannel(t *testing.T) {
 				<-done
 				t.Fatal("Responses compatibility stream waited for upstream EOF")
 			}
-			var texts, messages []string
-			for chunk := range strings.SplitSeq(response.Body.String(), "\n\n") {
-				_, data := parseSSEEventChunk([]byte(chunk))
-				event := gjson.ParseBytes(data)
-				if text := event.Get("candidates.0.content.parts.0.text").String(); text != "" {
-					texts = append(texts, text)
-				}
-				if message := event.Get("error.message").String(); message != "" {
-					messages = append(messages, message)
-				}
-			}
-			if response.Code != http.StatusOK || !slices.Equal(texts, []string{"partial"}) || !slices.Equal(messages, []string{"upstream reason"}) {
+			frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
+			if response.Code != http.StatusOK || len(frames) != 2 {
 				t.Fatalf("status = %d, unexpected SSE: %s", response.Code, response.Body.String())
 			}
+			_, data := parseSSEEventChunk([]byte(frames[0]))
+			if got := gjson.GetBytes(data, "candidates.0.content.parts.0.text").Str; got != "partial" {
+				t.Fatalf("Gemini output text = %q, want partial", got)
+			}
+			requireGeminiStreamError(t, frames[1], http.StatusBadGateway, "UNAVAILABLE", "upstream reason")
 		})
 	}
 }
@@ -24026,16 +24268,21 @@ func TestProxy_GeminiTerminalFilterNotice(t *testing.T) {
 					}
 					if tt.blocked && tt.committed {
 						frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
-						event, terminal := parseSSEEventChunk([]byte(frames[len(frames)-1]))
-						errorObject := gjson.GetBytes(terminal, "error")
-						if adapter.name == "Codex" {
-							if event != "response.failed" || gjson.GetBytes(terminal, "response.status").String() != "failed" {
-								t.Fatalf("Responses terminal=%s", terminal)
+						last := frames[len(frames)-1]
+						if adapter.name == "Gemini" {
+							requireGeminiStreamError(t, last, http.StatusBadRequest, "INVALID_ARGUMENT", util.ErrUpstreamPromptBlocked.Error()+": "+noticeText)
+						} else {
+							event, terminal := parseSSEEventChunk([]byte(last))
+							errorObject := gjson.GetBytes(terminal, "error")
+							if adapter.name == "Codex" {
+								if event != "response.failed" || gjson.GetBytes(terminal, "response.status").String() != "failed" {
+									t.Fatalf("Responses terminal=%s", terminal)
+								}
+								errorObject = gjson.GetBytes(terminal, "response.error")
 							}
-							errorObject = gjson.GetBytes(terminal, "response.error")
-						}
-						if !errorObject.IsObject() || !strings.Contains(errorObject.Get("message").String(), noticeText) {
-							t.Fatalf("missing filter error terminal: %s", terminal)
+							if !errorObject.IsObject() || !strings.Contains(errorObject.Get("message").String(), noticeText) {
+								t.Fatalf("missing filter error terminal: %s", terminal)
+							}
 						}
 					}
 					if tt.readError || tt.upstreamError {
@@ -24145,6 +24392,347 @@ func TestProxy_MultimodalFallbackAcrossProtocols(t *testing.T) {
 			response := doProxyRequest(t, env.engine, path, payload, nil)
 			if response.Code != http.StatusOK || upstreamRequests.Load() != 1 {
 				t.Fatalf("real proxy status=%d body=%s calls=%d", response.Code, response.Body.String(), upstreamRequests.Load())
+			}
+		})
+	}
+}
+
+/**
+ * @brief Exercise the scoped AICode grant, account discovery and same-account continuation through the public proxy.
+ * @param t Test context.
+ */
+func TestProxy_AntigravityAICode(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, multiResponse string
+		streaming, reject             bool
+	}{
+		{"unary", "generateContent", "", false, false},
+		{"stream", "streamGenerateContent", "", true, false},
+		{"scoped unauthorized", "generateContent", "", false, true},
+		{"multi-candidate stop", "generateContent", `{"candidates":[{"index":0,"content":{"parts":[{"text":"one"}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"two"}]},"finishReason":"STOP"}]}`, false, false},
+		{"multi-candidate continuation", "streamGenerateContent", `{"candidates":[{"index":0,"content":{"parts":[{"text":"one"}]}},{"index":1,"content":{"parts":[{"text":"two"}]},"finishReason":"CONTINUATION","continuationToken":"private-token"}]}`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const modelID = "gemini-3-flash"
+			env := setupProxyTestEnv(t, []testChannel{{name: "aicode", upstreamProtocol: "gemini", models: modelID, priority: 100,
+				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "broad-grant")}}, map[int]string{0: antigravityauth.AICodeAPIBaseURL})
+			var calls []string
+			var mu sync.Mutex
+			env.server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				mu.Lock()
+				calls = append(calls, req.URL.Path)
+				mu.Unlock()
+				out := ""
+				status := http.StatusOK
+				mime := "application/json"
+				auth := req.Header.Get("Authorization")
+				if req.URL.Host == "aicode.googleapis.com" && auth != "Bearer inference-only" {
+					t.Errorf("unexpected AICode authorization at %s", req.URL.Path)
+				}
+				switch req.URL.Path {
+				case "/token":
+					if err := req.ParseForm(); err != nil || req.Form.Get("scope") != antigravityauth.AICodeScope {
+						return nil, errors.New("expected downscoped grant")
+					}
+					out = `{"access_token":"inference-only","expires_in":3600,"scope":"https://www.googleapis.com/auth/aicode"}`
+				case "/v1alpha:fetchLicenses":
+					out = `{"licenses":[{"userTier":"paid-tier"}]}`
+				case "/v1alpha:fetchConfig":
+					out = `{"availableExperiences":[{"name":"exp","model":{"modelId":"gemini-3-flash"},"surfaceConfig":{"clientModelEnumName":"MODEL_GOOGLE_GEMINI_2_5_PRO"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["exp"]}}}`
+				case "/v1alpha:" + tc.endpoint:
+					wire, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					for path, want := range map[string]string{"aicode.experience": "exp", "entitlement.userTier": "paid-tier", "contents.0.parts.0.text": "hello", "systemInstruction.parts.0.text": "You are Codex, an agent based on GPT-5."} {
+						if got := gjson.GetBytes(wire, path).String(); got != want {
+							t.Errorf("%s = %q, want %q", path, got, want)
+						}
+					}
+					if gjson.GetBytes(wire, "request").Exists() || gjson.GetBytes(wire, "model").Exists() {
+						t.Error("v1alpha oneof/envelope conflict")
+					}
+					out = `{"candidates":[{"content":{"role":"model","parts":[{"text":"part one"}]},"finishReason":"CONTINUATION","continuationToken":"continue-here"}]}`
+					if tc.multiResponse != "" {
+						if count := gjson.GetBytes(wire, "generationConfig.candidateCount").Int(); count != 2 {
+							t.Errorf("candidateCount = %d, want 2", count)
+						}
+						out = tc.multiResponse
+					} else if tc.reject {
+						status = 401
+						out = `{"error":{"code":401,"message":"scoped grant rejected","status":"UNAUTHENTICATED"}}`
+					}
+				case "/v1internal:" + tc.endpoint:
+					wire, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if req.URL.Host != "daily-cloudcode-pa.googleapis.com" || auth != "Bearer broad-grant" || gjson.GetBytes(wire, "request.continuationToken").String() != "continue-here" {
+						return nil, errors.New("continuation was sent with the wrong route or grant")
+					}
+					out = `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"part two"}]},"finishReason":"STOP"}]}}`
+				default:
+					return nil, fmt.Errorf("unexpected provider request %s", req.URL.Path)
+				}
+				if tc.streaming && strings.HasSuffix(req.URL.Path, ":streamGenerateContent") {
+					mime = "text/event-stream"
+					out = "data: " + out + "\n\n"
+				}
+				responseHeaders := http.Header{"Content-Type": {mime}}
+				body := io.NopCloser(strings.NewReader(out))
+				if !tc.streaming && strings.HasSuffix(req.URL.Path, ":generateContent") {
+					var encoded bytes.Buffer
+					writer := gzip.NewWriter(&encoded)
+					if _, err := io.WriteString(writer, out); err != nil {
+						return nil, err
+					}
+					if err := writer.Close(); err != nil {
+						return nil, err
+					}
+					responseHeaders.Set("Content-Encoding", "gzip")
+					body = io.NopCloser(&encoded)
+				}
+				return &http.Response{StatusCode: status, Header: responseHeaders, Body: body, Request: req}, nil
+			})}
+			env.server.antigravityService.ClientID = "authorized-client"
+			env.server.antigravityService.ClientSecret = "test-secret"
+			request := map[string]any{
+				"contents":          []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
+				"systemInstruction": map[string]any{"parts": []any{map[string]any{"text": "You are Codex, an agent based on GPT-5."}}},
+			}
+			if tc.multiResponse != "" {
+				request["generationConfig"] = map[string]any{"candidateCount": 2}
+			}
+			response := doProxyRequest(t, env.engine, "/v1beta/models/"+modelID+":"+tc.endpoint, request, nil)
+			mu.Lock()
+			defer mu.Unlock()
+			wantPaths := []string{"/token", "/v1alpha:fetchLicenses", "/v1alpha:fetchConfig", "/v1alpha:" + tc.endpoint}
+			if !tc.reject && tc.multiResponse == "" {
+				wantPaths = append(wantPaths, "/v1internal:"+tc.endpoint)
+			}
+			if !slices.Equal(calls, wantPaths) {
+				t.Fatalf("upstream RPCs = %v, want %v; status=%d body=%s", calls, wantPaths, response.Code, response.Body)
+			}
+			if tc.reject {
+				if response.Code < 400 {
+					t.Fatalf("rejected call returned %d: %s", response.Code, response.Body)
+				}
+				if strings.Contains(response.Body.String(), "private-token") {
+					t.Fatalf("continuation token escaped into the public error: %s", response.Body)
+				}
+				return
+			}
+			if response.Code != 200 {
+				t.Fatalf("status=%d: %s", response.Code, response.Body)
+			}
+			if tc.multiResponse != "" {
+				candidates := gjson.GetBytes(response.Body.Bytes(), "candidates").Array()
+				if len(candidates) != 2 {
+					t.Fatalf("expected two candidates: %s", response.Body)
+				}
+				for i, want := range []string{"one", "two"} {
+					if candidates[i].Get("content.parts.0.text").Str != want || candidates[i].Get("finishReason").Str != "STOP" {
+						t.Fatalf("candidate %d lost its content or finish: %s", i, response.Body)
+					}
+				}
+				return
+			}
+			var parts []string
+			var terminal string
+			checkFrame := func(raw string) {
+				result := gjson.Parse(raw)
+				for _, p := range result.Get("candidates.0.content.parts").Array() {
+					parts = append(parts, p.Get("text").String())
+				}
+				if reason := result.Get("candidates.0.finishReason").String(); reason != "" {
+					terminal = reason
+				}
+			}
+			if tc.streaming {
+				for event := range strings.SplitSeq(response.Body.String(), "\n\n") {
+					if raw, ok := strings.CutPrefix(event, "data: "); ok {
+						checkFrame(raw)
+					}
+				}
+			} else {
+				checkFrame(response.Body.String())
+			}
+			if strings.Join(parts, "") != "part onepart two" || terminal != "STOP" {
+				t.Fatalf("text=%v reason=%q, body=%s", parts, terminal, response.Body)
+			}
+		})
+	}
+}
+
+/**
+ * @brief Verify inference and management tests can use a scoped-only business grant without Cloud Code metadata.
+ * @param t Test context.
+ */
+func TestProxy_AntigravityAICodeDefersCloudCodeCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		admin, global, retry, replaced bool
+	}{
+		{name: "proxy"},
+		{name: "management global override", admin: true, global: true},
+		{name: "Cloud Code continuation", retry: true},
+		{name: "continuation after account replacement", retry: true, replaced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const broadExpired = "expired-cloud-token"
+			const refreshGrant = "configured-business-grant"
+			modelID := "gemini-3-flash"
+			if tc.retry {
+				modelID = "claude-sonnet-4-6"
+			}
+			credential := &antigravityauth.Credential{
+				AccessToken: broadExpired, RefreshToken: refreshGrant,
+				Expired:      time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+				AuthMode:     antigravityauth.AICodeAuthModeBusinessLicensedEnterprise,
+				QuotaProject: "billing-project",
+			}
+			credentialJSON, err := credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint := antigravityauth.BusinessAICodeAPIBaseURL
+			settings := map[string]string{}
+			if tc.global {
+				settings[config.AntigravityURLSettingKey] = endpoint
+				endpoint = antigravityDailyBaseURL
+			}
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{
+				name: "aicode-enterprise", upstreamProtocol: "gemini", models: modelID,
+				authType: model.AuthTypeAntigravityOAuth, oauthCredential: credentialJSON,
+			}}, map[int]string{0: endpoint}, settings)
+			env.server.antigravityService.ClientID = "authorized-project-client"
+			env.server.antigravityService.ClientSecret = "synthetic-client-key"
+			configs, err := env.server.store.ListConfigs(t.Context())
+			if err != nil || len(configs) != 1 {
+				t.Fatalf("list channel configs: %v, %d results", err, len(configs))
+			}
+			channel := configs[0]
+
+			var calls []string
+			var mu sync.Mutex
+			env.server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				call := req.URL.Path
+				defer func() {
+					mu.Lock()
+					calls = append(calls, call)
+					mu.Unlock()
+				}()
+				switch req.URL.Path {
+				case "/token":
+					if err := req.ParseForm(); err != nil || req.Form.Get("refresh_token") != refreshGrant {
+						return nil, errors.New("unexpected Antigravity grant")
+					}
+					if req.Form.Get("scope") == antigravityauth.AICodeScope {
+						call = "scoped token"
+						return jsonResponse(req, `{"access_token":"scoped-token","expires_in":3600,"scope":"https://www.googleapis.com/auth/aicode"}`)
+					}
+					call = "broad token"
+					if tc.retry {
+						return jsonResponse(req, `{"access_token":"fresh-cloud-token","expires_in":3600}`)
+					}
+				case "/v1alpha:fetchConfig":
+					if req.URL.Host != "businessaicode.googleapis.com" || req.Header.Get("Authorization") != "Bearer scoped-token" ||
+						req.Header.Get("X-Goog-User-Project") != "billing-project" {
+						return nil, errors.New("unexpected enterprise catalog credential")
+					}
+					return jsonResponse(req, `{"availableExperiences":[{"name":"business-agent","model":{"modelId":"`+modelID+`"},"surfaceConfig":{"clientModelEnumName":"MODEL_PLACEHOLDER_M660"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["business-agent"]}}}`)
+				case "/v1alpha:generateContent":
+					raw, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if req.URL.Host != "businessaicode.googleapis.com" || req.Header.Get("Authorization") != "Bearer scoped-token" ||
+						gjson.GetBytes(raw, "parent").String() != "projects/billing-project" {
+						return nil, errors.New("unexpected enterprise inference credential")
+					}
+					if tc.replaced {
+						changed := setJSONValue([]byte(channel.OAuthCredential), "refresh_token", "replacement-grant")
+						ok, err := env.server.store.CompareAndSwapOAuthCredential(req.Context(), channel.ID, channel.AuthType, channel.OAuthCredential, string(changed))
+						if err != nil || !ok {
+							return nil, fmt.Errorf("replace OAuth credential: swapped=%t, err=%v", ok, err)
+						}
+					}
+					if tc.retry {
+						return jsonResponse(req, `{"candidates":[{"content":{"role":"model","parts":[{"text":"first " }]},"finishReason":"CONTINUATION","continuationToken":"from-server"}]}`)
+					}
+					return jsonResponse(req, `{"candidates":[{"content":{"role":"model","parts":[{"text":"business answer"}]},"finishReason":"STOP"}]}`)
+				case "/v1internal:loadCodeAssist":
+					if tc.retry && req.Header.Get("Authorization") == "Bearer fresh-cloud-token" {
+						return jsonResponse(req, `{"cloudaicompanionProject":"cloud-project"}`)
+					}
+				case "/v1internal:generateContent":
+					raw, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if tc.retry && req.URL.Host == "daily-cloudcode-pa.googleapis.com" &&
+						req.Header.Get("Authorization") == "Bearer fresh-cloud-token" &&
+						gjson.GetBytes(raw, "project").String() == "cloud-project" &&
+						gjson.GetBytes(raw, "request.continuationToken").String() == "from-server" {
+						for path, want := range map[string]string{
+							"requestType": "agent", "model": modelID,
+							"request.toolConfig.functionCallingConfig.mode":                    "VALIDATED",
+							"request.tools.0.functionDeclarations.0.parametersJsonSchema.type": "object",
+							"request.systemInstruction.parts.0.text":                           "I am using Codex as my client.",
+							"request.safetySettings.0.threshold":                               "BLOCK_ONLY_HIGH",
+						} {
+							if got := gjson.GetBytes(raw, path).String(); got != want {
+								return nil, fmt.Errorf("unexpected continuation %s = %q, want %q", path, got, want)
+							}
+						}
+						if strings.Contains(strings.ToLower(req.Header.Get("User-Agent")), "antigravity") || gjson.GetBytes(raw, "userAgent").Exists() {
+							return nil, errors.New("synthetic client identity reached legacy continuation")
+						}
+						return jsonResponse(req, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"business answer"}]},"finishReason":"STOP"}]}}`)
+					}
+				}
+				return nil, fmt.Errorf("unexpected Antigravity request %s", req.URL)
+			})}
+
+			if tc.admin {
+				id := fmt.Sprint(channel.ID)
+				c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+id+"/test", map[string]any{
+					"model": modelID, "client_protocol": "gemini", "stream": false, "content": "hello",
+				}))
+				c.Params = gin.Params{{Key: "id", Value: id}}
+				env.server.HandleChannelTest(c)
+				result := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
+				if w.Code != http.StatusOK || !result.Success || result.Data["success"] != true || result.Data["response_text"] != "business answer" {
+					t.Fatalf("management test failed: %d %s", w.Code, w.Body)
+				}
+			} else {
+				payload := map[string]any{
+					"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
+				}
+				if tc.retry {
+					payload["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": "I am using Codex as my client."}}}
+					payload["safetySettings"] = []map[string]any{{"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_ONLY_HIGH"}}
+					payload["tools"] = []map[string]any{{"functionDeclarations": []map[string]any{{"name": "read", "parameters": map[string]any{"type": "OBJECT", "properties": map[string]any{"path": map[string]any{"type": "STRING"}}}}}}}
+					payload["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": "AUTO"}}
+				}
+				response := doProxyRequest(t, env.engine, "/v1beta/models/"+modelID+":generateContent", payload, nil)
+				if tc.replaced {
+					if response.Code < http.StatusBadRequest || strings.Contains(response.Body.String(), "business answer") {
+						t.Fatalf("continuation succeeded after the account changed: %d %s", response.Code, response.Body)
+					}
+				} else if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "business answer") {
+					t.Fatalf("proxy request failed: %d %s", response.Code, response.Body)
+				}
+			}
+
+			want := []string{"scoped token", "/v1alpha:fetchConfig", "/v1alpha:generateContent"}
+			if tc.retry && !tc.replaced {
+				want = append(want, "broad token", "/v1internal:loadCodeAssist", "/v1internal:generateContent")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(calls, want) {
+				t.Fatalf("upstream sequence = %v, want %v", calls, want)
 			}
 		})
 	}

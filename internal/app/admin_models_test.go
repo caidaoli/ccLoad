@@ -1772,6 +1772,66 @@ func TestAdminModels_HandleFetchModels_AntigravityDefaultEndpoints(t *testing.T)
 }
 
 /**
+ * @brief 验证渠道 URL 与全局 URL 均能选择账号授权的 AICode 模型目录。
+ * @param t 测试上下文。
+ */
+func TestAdminModels_HandleFetchModels_AntigravityAICodeCatalog(t *testing.T) {
+	const catalog = `{"agySurfaceConfig":{"agentExperiences":{"experienceNames":["agent"]}},"availableExperiences":[{"name":"agent","model":{"modelId":"account-specific-model"},"surfaceConfig":{"clientModelEnumName":"MODEL_PLACEHOLDER_M660"}}]}`
+	for _, tc := range []struct {
+		name, configuredURL, overrideURL string
+		catalogDenied                    bool
+	}{
+		{name: "channel URL", configuredURL: antigravityauth.AICodeAPIBaseURL},
+		{name: "global override", configuredURL: antigravityDailyBaseURL, overrideURL: antigravityauth.AICodeAPIBaseURL},
+		{name: "denied catalog", configuredURL: antigravityauth.AICodeAPIBaseURL, catalogDenied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newInMemoryServerWithSettings(t, map[string]string{config.AntigravityURLSettingKey: tc.overrideURL})
+			server.antigravityService.ClientID = "configured-client"
+			server.antigravityService.ClientSecret = "configured-secret"
+			var paths []string
+			server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				paths = append(paths, req.URL.Path)
+				switch req.URL.Path {
+				case "/token":
+					return jsonResponse(req, `{"scope":"`+antigravityauth.AICodeScope+`","access_token":"scoped-token","expires_in":3600}`)
+				case "/v1alpha:fetchLicenses", "/v1alpha:fetchConfig":
+					if req.URL.Host != "aicode.googleapis.com" || req.Header.Get("Authorization") != "Bearer scoped-token" {
+						t.Fatalf("unexpected catalog request: %s %v", req.URL, req.Header)
+					}
+					if req.URL.Path == "/v1alpha:fetchLicenses" {
+						return jsonResponse(req, `{"licenses":[{"userTier":"paid-tier"}]}`)
+					}
+					if tc.catalogDenied {
+						return jsonResponseStatus(req, http.StatusForbidden, `{"error":{"code":403,"status":"PERMISSION_DENIED"}}`)
+					}
+					return jsonResponse(req, catalog)
+				default:
+					t.Fatalf("unexpected upstream request: %s", req.URL)
+					return nil, nil
+				}
+			})}
+			cfg := createAntigravityOAuthChannelForAdminTest(t, server, tc.configuredURL)
+			channelID := fmt.Sprint(cfg.ID)
+			c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/"+channelID+"/models/fetch", nil))
+			c.Params = gin.Params{{Key: "id", Value: channelID}}
+			server.HandleFetchModels(c)
+			resp := mustParseAPIResponse[FetchModelsResponse](t, w.Body.Bytes())
+			if tc.catalogDenied {
+				if resp.Success || !strings.Contains(w.Body.String(), "HTTP 403") {
+					t.Fatalf("denied catalog response: %s", w.Body.String())
+				}
+			} else if w.Code != http.StatusOK || !resp.Success || !slices.Equal(resp.Data.Models, []model.ModelEntry{{Model: "account-specific-model", RedirectModel: "account-specific-model"}}) {
+				t.Fatalf("unexpected catalog response: %s", w.Body.String())
+			}
+			if !slices.Equal(paths, []string{"/token", "/v1alpha:fetchLicenses", "/v1alpha:fetchConfig"}) {
+				t.Fatalf("upstream requests = %v", paths)
+			}
+		})
+	}
+}
+
+/**
  * @brief 验证管理接口使用账号凭证发现全部分页模型，并在认证失效时刷新。
  * @param t 测试上下文
  */

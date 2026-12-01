@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
 	cliproxycommon "ccLoad/internal/protocol/cliproxy/common"
@@ -161,7 +162,7 @@ func buildAntigravitySensitiveWordMatcher(words []string) *regexp.Regexp {
  * @details 错误索引属于 Cloud Code 内部转换后的 Anthropic 消息，不能用于索引 Gemini contents。
  */
 func antigravityThinkingSignatureRetryBody(cfg *model.Config, plan protocol.TransformPlan, res *fwResult) ([]byte, bool) {
-	if !cfg.UsesAntigravityOAuth() || !strings.Contains(strings.ToLower(plan.RequestModel()), "claude") || res == nil || res.ResponseCommitted {
+	if !cfg.UsesAntigravityOAuth() || !antigravityClaudeModel(plan.RequestModel()) || res == nil || res.ResponseCommitted {
 		return nil, false
 	}
 	errorBody, status := forwardResultErrorPayload(res)
@@ -427,11 +428,32 @@ func prepareAntigravityRequestBody(
 
 	// 如果 body 是 {"request":{...}} 信封，取出内层作为操作目标。
 	request := body
-	if gjson.GetBytes(body, "request").IsObject() {
-		request = []byte(gjson.GetBytes(body, "request").Raw)
+	if inner := gjson.GetBytes(body, "request"); inner.IsObject() {
+		request = []byte(inner.Raw)
+		if !inner.Get("toolConfig").Exists() && !inner.Get("tool_config").Exists() {
+			if outer := gjson.GetBytes(body, "toolConfig"); outer.Exists() {
+				request = setJSONRaw(request, "toolConfig", outer.Raw)
+			} else if outer := gjson.GetBytes(body, "tool_config"); outer.Exists() {
+				request = setJSONRaw(request, "toolConfig", outer.Raw)
+			}
+		}
 	}
 
-	request = deleteJSONPath(request, "model")
+	for _, key := range []string{"model", "stream", "serviceAccount", "service_account"} {
+		request = deleteJSONPath(request, key)
+	}
+	if labels := gjson.GetBytes(request, "labels"); labels.Exists() && labels.Type != gjson.Null {
+		valid := labels.IsObject()
+		if valid {
+			labels.ForEach(func(_, value gjson.Result) bool {
+				valid = value.Type == gjson.String
+				return valid
+			})
+		}
+		if !valid {
+			return nil, &protocol.RequestTranslationError{Err: errors.New("antigravity request labels must be an object of strings")}
+		}
+	}
 
 	// Antigravity 只在专用 web_search 请求里执行 googleSearch，且拒绝内置工具与
 	// functionDeclarations 混用（include_server_side_tool_invocations 也无效）。
@@ -453,7 +475,14 @@ func prepareAntigravityRequestBody(
 
 	request = injectAntigravityIdentityPrompt(request)
 	request = cliproxysignature.SanitizeGeminiSystemInstruction(request, "contents")
-	request = deleteJSONPath(request, "safetySettings")
+	camelSafety := gjson.GetBytes(sourceBody, "safetySettings").Exists()
+	snakeSafety := gjson.GetBytes(sourceBody, "safety_settings").Exists()
+	if !camelSafety && !snakeSafety {
+		request = deleteJSONPath(request, "safetySettings")
+	} else if snake := gjson.GetBytes(request, "safety_settings"); !camelSafety && snake.Exists() {
+		request = setJSONRaw(request, "safetySettings", snake.Raw)
+	}
+	request = deleteJSONPath(request, "safety_settings")
 	request = normalizeAntigravityContentsRoles(request)
 	request = restoreAntigravityAnthropicToolIDs(request, sourceBody)
 	request = rewriteAntigravityConversationText(request)
@@ -461,7 +490,7 @@ func prepareAntigravityRequestBody(
 	request = normalizeAntigravityThinkingConfig(request, modelName)
 	request = normalizeAntigravitySchemas(request, modelName)
 	lookupID := strings.ToLower(strings.TrimSpace(modelName))
-	if strings.Contains(lookupID, "claude") {
+	if antigravityClaudeModel(lookupID) {
 		request = normalizeAntigravityClaudeOutputLimit(request, lookupID)
 		request = normalizeAntigravityClaudeToolResultOrder(request)
 		request = normalizeAntigravityClaudeToolMode(request, structuredOutputPrompt != "")
@@ -537,7 +566,7 @@ func normalizeAntigravityClaudeOutputLimit(request []byte, modelID string) []byt
 	maxOut, ok := jsonIntegerValue(canonical)
 	if alias := gjson.GetBytes(request, aliasPath); alias.Exists() {
 		aliasMax, aliasOK := jsonIntegerValue(alias)
-		if !canonical.Exists() || aliasOK && aliasMax > 0 && (!ok || maxOut < 0 || aliasMax < maxOut) {
+		if !canonical.Exists() || aliasOK && aliasMax > 0 && (!ok || maxOut <= 0 || aliasMax < maxOut) {
 			request = setJSONRaw(request, canonicalPath, alias.Raw)
 			maxOut, ok = aliasMax, aliasOK
 		}
@@ -610,7 +639,12 @@ func dropAntigravityClaudeUndersizedThinkingBudget(request []byte) []byte {
  * @return 将 Protobuf 类型转为 JSON Schema 类型后的提示词；无需转换时为空。
  */
 func takeAntigravityClaude55StructuredOutput(request []byte, modelName string) ([]byte, string) {
-	if anthropicForcedToolChoiceRejectingFamily(anthropicCanonicalModelName(modelName)) == "" {
+	name := anthropicCanonicalModelName(modelName)
+	if strings.HasPrefix(name, "opus-") || strings.HasPrefix(name, "sonnet-") {
+		name = "claude-" + name
+	}
+	if !strings.HasPrefix(name, "fable-") && !strings.HasPrefix(name, "claude-fable-") &&
+		anthropicForcedToolChoiceRejectingFamily(name) == "" {
 		return request, ""
 	}
 	configKeys := []string{"generationConfig", "generation_config"}
@@ -672,6 +706,12 @@ func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte
 	}
 
 	level, budget, hasBudget := cliproxycommon.GeminiThinkingConfig(root)
+	switch normalized := strings.TrimPrefix(level, "thinking_level_"); normalized {
+	case "minimal", "low", "medium", "high", "xhigh", "max":
+		level = normalized
+	case "extra_high":
+		level = "xhigh"
+	}
 	includeThoughts := cliproxycommon.GeminiIncludeThoughts(root)
 	data := gjson.ParseBytes(config)
 	switch level {
@@ -707,6 +747,21 @@ func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte
 			config = setJSONValue(config, key, includeThoughts == ojson.True)
 		default:
 			config = deleteJSONPath(config, key)
+		}
+	}
+	for _, names := range [][2]string{{"includeRawThoughts", "include_raw_thoughts"}, {"enableThinking", "enable_thinking"}} {
+		config = deleteJSONPath(config, names[0])
+		config = deleteJSONPath(config, names[1])
+		for _, alias := range paths {
+			value := root.Get(alias)
+			flag := value.Get(names[0])
+			if flag.Type != ojson.True && flag.Type != ojson.False {
+				flag = value.Get(names[1])
+			}
+			if flag.Type == ojson.True || flag.Type == ojson.False {
+				config = setJSONValue(config, names[0], flag.Type == ojson.True)
+				break
+			}
 		}
 	}
 	for _, alias := range paths {
@@ -846,9 +901,14 @@ func wantsAntigravityWebSearch(body []byte) bool {
 }
 
 // Antigravity 的 Claude/GPT 模型静默忽略 googleSearch，搜索交给 Gemini；Gemini 模型原生支持搜索。
+/**
+ * @brief Select a search-capable Gemini model for Antigravity's built-in search operation.
+ * @param modelName Selected upstream model.
+ * @return The original Gemini model or the search fallback for Claude and GPT models.
+ */
 func antigravityWebSearchModel(modelName string) string {
 	name := strings.ToLower(strings.TrimSpace(modelName))
-	if strings.HasPrefix(name, "claude-") || strings.HasPrefix(name, "gpt-") {
+	if antigravityClaudeModel(name) || strings.HasPrefix(name, "gpt-") {
 		return antigravityWebSearchFallbackModel
 	}
 	return modelName
@@ -939,6 +999,11 @@ func consolidateAntigravitySchemaAliases(request []byte, canonicalPath string, a
 	return request
 }
 
+/**
+ * @brief Consolidate protobuf aliases across the two generation configuration containers.
+ * @param request Translated Antigravity request with thinking fields already resolved.
+ * @return Request using generationConfig with the smaller positive output limit when both aliases set it.
+ */
 func consolidateAntigravityGenerationConfigParents(request []byte) []byte {
 	snake := gjson.GetBytes(request, "generation_config")
 	if !snake.IsObject() {
@@ -948,14 +1013,18 @@ func consolidateAntigravityGenerationConfigParents(request []byte) []byte {
 	if !canonical.IsObject() {
 		request = setJSONRaw(request, "generationConfig", snake.Raw)
 	} else {
-		snake.ForEach(func(key, value gjson.Result) bool {
-			memberPath := "generationConfig." + key.String()
-			if gjson.GetBytes(request, memberPath).Exists() {
-				return true
+		merged := mergeAntigravityProtoObject([]byte(canonical.Raw), snake, "maxOutputTokens")
+		for _, key := range []string{"maxOutputTokens", "max_output_tokens"} {
+			alternate := snake.Get(key)
+			if maxOut, ok := jsonIntegerValue(alternate); ok && maxOut > 0 {
+				path := "maxOutputTokens"
+				current := gjson.GetBytes(merged, path)
+				if limit, ok := jsonIntegerValue(current); !ok || limit <= 0 || maxOut < limit {
+					merged = setJSONRaw(merged, path, alternate.Raw)
+				}
 			}
-			request = setJSONRaw(request, memberPath, value.Raw)
-			return true
-		})
+		}
+		request = setJSONRaw(request, "generationConfig", string(merged))
 	}
 	return deleteJSONPath(request, "generation_config")
 }
@@ -972,7 +1041,7 @@ var (
  * @return schema 别名已归一且满足目标模型约束的请求正文。
  */
 func normalizeAntigravitySchemas(request []byte, modelName string) []byte {
-	isClaudeModel := strings.Contains(strings.ToLower(modelName), "claude")
+	isClaudeModel := antigravityClaudeModel(modelName)
 	useAntigravitySchema := isClaudeModel ||
 		strings.Contains(strings.ToLower(modelName), "gemini-3-pro") ||
 		strings.Contains(strings.ToLower(modelName), "gemini-3.1-pro")
@@ -1519,11 +1588,18 @@ func antigravityUpstreamURL(baseURL string, streaming bool) (string, error) {
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return "", errors.New("invalid Antigravity base URL")
 	}
+	if err := antigravityauth.ValidateAICodeURL(parsed.String()); err != nil {
+		return "", err
+	}
+	version := "/v1internal"
+	if antigravityauth.IsAICodeURL(parsed.String()) {
+		version = "/v1alpha"
+	}
 	if streaming {
-		parsed.Path = "/v1internal:streamGenerateContent"
+		parsed.Path = version + ":streamGenerateContent"
 		parsed.RawQuery = "alt=sse"
 	} else {
-		parsed.Path = "/v1internal:generateContent"
+		parsed.Path = version + ":generateContent"
 		parsed.RawQuery = ""
 	}
 	parsed.Fragment = ""
@@ -1568,31 +1644,14 @@ func withAntigravityDefaultFallbackURLs(cfg *model.Config) *model.Config {
 	return runtimeCfg
 }
 
-type antigravityGoogleRPCErrorEnvelope struct {
-	Error struct {
-		Status  string `json:"status"`
-		Details []struct {
-			Type   string `json:"@type"`
-			Reason string `json:"reason"`
-		} `json:"details"`
-	} `json:"error"`
-}
-
+/**
+ * @brief Checks the provider's structured model capacity error on inference.
+ * @param statusCode Upstream status.
+ * @param body Google RPC error envelope.
+ * @return True for an explicit model capacity exhaustion.
+ */
 func isAntigravityModelCapacityExhausted(statusCode int, body []byte) bool {
-	if statusCode != http.StatusServiceUnavailable || len(body) == 0 {
-		return false
-	}
-	var envelope antigravityGoogleRPCErrorEnvelope
-	if json.Unmarshal(body, &envelope) != nil || envelope.Error.Status != "UNAVAILABLE" {
-		return false
-	}
-	for _, detail := range envelope.Error.Details {
-		if detail.Type == "type.googleapis.com/google.rpc.ErrorInfo" &&
-			detail.Reason == "MODEL_CAPACITY_EXHAUSTED" {
-			return true
-		}
-	}
-	return false
+	return antigravityauth.IsModelCapacityExhausted(statusCode, body)
 }
 
 // isAntigravityModelNotFound 判断 Antigravity 的 404 是否为模型级失败。
@@ -1620,8 +1679,11 @@ func injectAntigravityOAuthHeaders(req *http.Request, cfg *model.Config, userAge
 		return
 	}
 	req.Header = make(http.Header, 3)
-	req.Header.Set("Authorization", "Bearer "+cfg.AntigravityAccessToken)
 	req.Header.Set("Content-Type", "application/json")
+	if antigravityauth.IsAICodeURL(req.URL.String()) {
+		return // The scoped bearer is attached after channel rules, immediately before dispatch.
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.AntigravityAccessToken)
 	req.Header.Set("User-Agent", strings.TrimSpace(userAgent))
 }
 

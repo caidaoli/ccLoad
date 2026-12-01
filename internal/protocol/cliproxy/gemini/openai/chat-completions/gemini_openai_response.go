@@ -593,6 +593,16 @@ func (p *convertGeminiResponseToOpenAIChatParams) appendTerminalChoices(chunks [
 // Returns:
 //   - []byte: An OpenAI-compatible JSON response containing all message content and metadata
 func ConvertGeminiResponseToOpenAINonStream(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
+	return convertGeminiResponseToOpenAINonStream(modelName, originalRequestRawJSON, rawJSON, nil)
+}
+
+// ConvertGeminiResponseToOpenAINonStreamWithMediaMIMEType allows the upstream
+// adapter to resolve inline media without changing other Gemini callers.
+func ConvertGeminiResponseToOpenAINonStreamWithMediaMIMEType(modelName string, originalRequestRawJSON, rawJSON []byte, mediaMIMEType func(ojson.Result) string) []byte {
+	return convertGeminiResponseToOpenAINonStream(modelName, originalRequestRawJSON, rawJSON, mediaMIMEType)
+}
+
+func convertGeminiResponseToOpenAINonStream(modelName string, originalRequestRawJSON, rawJSON []byte, mediaMIMEType func(ojson.Result) string) []byte {
 	sanitizedNameMap := geminiOpenAISanitizedToolNameMap(originalRequestRawJSON)
 	var unixTimestamp int64
 	// Initialize template with an empty choices array to support multiple candidates.
@@ -623,6 +633,7 @@ func ConvertGeminiResponseToOpenAINonStream(_ context.Context, modelName string,
 
 	// Process the main content part of the response for all candidates.
 	candidates := ojson.GetBytes(rawJSON, "candidates")
+	omittedInlineMedia := false
 	if candidates.IsArray() {
 		var choicesList [][]byte
 		candidates.ForEach(func(_, candidate ojson.Result) bool {
@@ -731,14 +742,24 @@ func ConvertGeminiResponseToOpenAINonStream(_ context.Context, modelName string,
 							continue
 						}
 						data := inlineDataResult.Get("data").String()
-						if data != "" {
-							mimeType := inlineDataResult.Get("mimeType").String()
+						var mimeType string
+						if mediaMIMEType != nil {
+							data = inlineDataResult.Get("data").Str
+							mimeType = mediaMIMEType(inlineDataResult)
+							if data == "" || mimeType == "" {
+								omittedInlineMedia = true
+								continue
+							}
+						} else {
+							mimeType = inlineDataResult.Get("mimeType").String()
 							if mimeType == "" {
 								mimeType = inlineDataResult.Get("mime_type").String()
 							}
 							if mimeType == "" {
 								mimeType = "image/png"
 							}
+						}
+						if data != "" {
 							imageURL := fmt.Sprintf("data:%s;base64,%s", mimeType, data)
 							imagePayload := []byte(`{"type":"image_url","image_url":{"url":""}}`)
 							imagePayload, _ = ojson.SetBytes(imagePayload, "index", len(images))
@@ -776,6 +797,11 @@ func ConvertGeminiResponseToOpenAINonStream(_ context.Context, modelName string,
 		}
 	}
 
+	if omittedInlineMedia {
+		doc := ojson.NewDoc(template)
+		translatorcommon.SetInlineMediaWarning(doc)
+		return doc.Bytes()
+	}
 	return template
 }
 

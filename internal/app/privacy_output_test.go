@@ -148,6 +148,30 @@ func TestPrivacyResponseWriterJSON(t *testing.T) {
 	})
 }
 
+/**
+ * @brief 验证 Gemini 流中裸 Google RPC 错误支持还原占位符并保留原帧格式。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterRestoresRawGeminiError(t *testing.T) {
+	t.Parallel()
+	session := privacyOutputTestSession(t)
+	original := "sensitive example value"
+	placeholder := privacyOutputTestToken(t, session, original)
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, session)
+	writer.Header().Set("Content-Type", "text/event-stream")
+	frame := privacyOutputTestJSON(t, map[string]any{"error": map[string]any{
+		"code": 400, "status": "INVALID_ARGUMENT", "message": "invalid " + placeholder,
+	}})
+	privacyOutputTestWrite(t, writer, frame+"\n\n", 3)
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(recorder.Body.Bytes()) || gjson.GetBytes(recorder.Body.Bytes(), "error.message").Str != "invalid "+original {
+		t.Fatalf("raw error failed to restore: %q", recorder.Body)
+	}
+}
+
 func TestPrivacyResponseWriterChatSplitEveryPosition(t *testing.T) {
 	session := privacyOutputTestSession(t)
 	secret := "owner@example.com"

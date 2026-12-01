@@ -33,6 +33,7 @@
 - Claude 转 Gemini/Vertex 时，`max_tokens` 原值进入 `maxOutputTokens`，非空停止串进入 `stopSequences`。对象形态的 JSON Schema 同时设置 JSON MIME，普通 Gemini 使用 `responseJsonSchema`，Antigravity 使用 `responseSchema`，再按目标模型处理。
 - Chat 转 Gemini/Antigravity 时，单个或多个非空停止串进入 `stopSequences`。Responses 的可选采样字段为 `null` 时省略，显式的合法零值保留。Gemini 完整函数调用缺少参数或参数为 `null` 时，Responses 的 JSON 和 SSE 都输出 `arguments:"{}"`。
 - Responses 工具历史转 Chat 时，缺省、空串或纯空白的 `arguments` 写成字符串 `"{}"`。Antigravity 转 Chat 时，同一工具的参数续片共用一个索引，参数未收全时返回流错误。
+- Gemini/Antigravity 的跨协议工具结果优先按 ID 配对，同名或无 ID 时按当前调用组匹配；并行结果按调用顺序回放，真实 user 回合保留独立。原生 Gemini 透传，Vertex 最终出站移除函数调用和结果中的 ID。Antigravity 的内嵌媒体类型检查保留可表达的文件引用，丢弃整轮输入时沿用 Registry 的 HTTP 400 转换错误。参照 CLIProxyAPI `6d4e9057e`、`eca828559`、`bdf40d521`。
 - Gemini 工具回放接受驼峰与蛇形字段混用。签名扫描跳过空别名，结果与调用按原顺序配对。
 - Responses 转 Chat、Claude、Gemini 的 JSON 和 SSE 均保留可见的拒绝说明。仅在 `output_item.done` 或终态提供的正文也要补齐，可见片段按内容索引输出并去重。兼容事件 `response.done` 按内层 `response.status` 判定终态。HTTP 聚合与 WebSocket 桥接优先采用 JSON 的 `type`，缺失时读取 SSE 的 `event:`。已输出正文后再收到上游失败时，给客户端发送对应协议的错误事件。前置索引有缺口时暂存后续片段，普通有序流即时转发。原生 Responses 继续透传。
 - Claude、Codex 转 Gemini 的工具帧即时发出，`finishReason` 只随整条响应的终态发送。Gemini、Antigravity 转 Claude 时，同一调用在后续帧补充的 `functionCall.args` 字段组成一个 JSON 对象，工具调用期间收到的签名随该块结束交付。

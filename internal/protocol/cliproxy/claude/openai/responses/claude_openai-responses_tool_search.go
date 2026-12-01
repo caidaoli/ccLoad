@@ -119,16 +119,19 @@ func convertResponsesToolSearchToolToClaude(tool ojson.Result, claudeName string
 	return tJSON, true
 }
 
-// convertResponsesToolSearchCallToClaude replays a client tool_search_call as
-// an assistant tool_use and returns it with its raw call id. Hosted calls have
-// no call id and return nil.
-func convertResponsesToolSearchCallToClaude(item ojson.Result, claudeName string) ([]byte, string) {
-	callID := strings.TrimSpace(item.Get("call_id").String())
-	if callID == "" || strings.TrimSpace(item.Get("execution").String()) != "client" {
-		return nil, ""
+// responsesClientToolSearchCallID returns the raw ID for a client search call.
+func responsesClientToolSearchCallID(item ojson.Result) string {
+	if strings.TrimSpace(item.Get("execution").String()) != "client" {
+		return ""
 	}
+	return strings.TrimSpace(item.Get("call_id").String())
+}
+
+// convertResponsesToolSearchCallToClaude replays a client search call using its
+// allocated Claude tool ID.
+func convertResponsesToolSearchCallToClaude(item ojson.Result, claudeName, callID string) []byte {
 	toolUse := []byte(`{"type":"tool_use","id":"","name":"","input":{}}`)
-	toolUse, _ = ojson.SetBytes(toolUse, "id", util.SanitizeClaudeToolID(callID))
+	toolUse, _ = ojson.SetBytes(toolUse, "id", callID)
 	toolUse, _ = ojson.SetBytes(toolUse, "name", claudeName)
 	arguments := item.Get("arguments")
 	if arguments.Type == ojson.String {
@@ -137,7 +140,7 @@ func convertResponsesToolSearchCallToClaude(item ojson.Result, claudeName string
 	if arguments.IsObject() {
 		toolUse, _ = ojson.SetRawBytes(toolUse, "input", []byte(arguments.Raw))
 	}
-	return toolUse, callID
+	return toolUse
 }
 
 // responsesToolSearchOutputText summarizes discovered tools for the model.

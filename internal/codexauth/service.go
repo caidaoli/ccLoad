@@ -462,33 +462,58 @@ func (s *Service) requestToken(ctx context.Context, contentType string, payload 
 
 	client := s.Client
 	var sawPreConn, sawConnReady, sawBodyRead atomic.Bool
+	var wireConn atomic.Pointer[refreshWireConn]
+	var startBytes atomic.Int64
 	if refreshing {
 		if err := tokenCtx.Err(); err != nil {
 			return nil, &RefreshPreSendError{stage: "request_context", cause: err}
 		}
 		req.GetBody = nil
 		req.Body = &refreshBodyReadTracker{body: req.Body, readSeen: &sawBodyRead}
-		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		traceCtx := context.WithValue(req.Context(), refreshTransportContextKey{}, true)
+		req = req.WithContext(httptrace.WithClientTrace(traceCtx, &httptrace.ClientTrace{
 			GetConn:           func(string) { sawPreConn.Store(true) },
 			DNSStart:          func(httptrace.DNSStartInfo) { sawPreConn.Store(true) },
 			ConnectStart:      func(string, string) { sawPreConn.Store(true) },
 			TLSHandshakeStart: func() { sawPreConn.Store(true) },
-			GotConn:           func(httptrace.GotConnInfo) { sawConnReady.Store(true) },
-			WroteHeaderField:  func(string, []string) { sawConnReady.Store(true) },
-			WroteHeaders:      func() { sawConnReady.Store(true) },
-			WroteRequest:      func(httptrace.WroteRequestInfo) { sawConnReady.Store(true) },
+			GotConn: func(info httptrace.GotConnInfo) {
+				sawConnReady.Store(true)
+				if conn := trackedRefreshWireConn(info.Conn); conn != nil && !info.Reused {
+					startBytes.Store(conn.written.Load())
+					wireConn.Store(conn)
+				}
+			},
+			WroteHeaderField: func(string, []string) { sawConnReady.Store(true) },
+			WroteHeaders:     func() { sawConnReady.Store(true) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					sawConnReady.Store(true)
+				}
+			},
 		}))
 		isolated := *client
 		isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		base := client.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		if transport, ok := base.(*http.Transport); ok {
+			isolated.Transport = refreshRoundTripper{transport}
+		}
 		client = &isolated
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if refreshing && !sawConnReady.Load() && !sawBodyRead.Load() {
-			_, dnsError := errors.AsType[*net.DNSError](err)
-			opError, networkError := errors.AsType[*net.OpError](err)
-			if sawPreConn.Load() || dnsError || (networkError && opError.Op == "dial") {
-				return nil, &RefreshPreSendError{stage: "connect", cause: err}
+		if refreshing {
+			if !sawConnReady.Load() && !sawBodyRead.Load() {
+				_, dnsError := errors.AsType[*net.DNSError](err)
+				opError, networkError := errors.AsType[*net.OpError](err)
+				if sawPreConn.Load() || dnsError || (networkError && opError.Op == "dial") {
+					return nil, &RefreshPreSendError{stage: "connect", cause: err}
+				}
+			}
+			if conn := wireConn.Load(); conn != nil && conn.proveUnsent(startBytes.Load()) {
+				return nil, &RefreshPreSendError{stage: "write-zero", cause: err}
 			}
 		}
 		return nil, tokenError("transport", fmt.Errorf("codex token request: %w", err))

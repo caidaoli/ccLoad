@@ -1333,6 +1333,93 @@ func TestCodeBuddyOAuthSessionOwnershipAndCancellation(t *testing.T) {
 	}
 }
 
+/**
+ * @brief Verify a scoped-only enterprise credential can provision an AICode channel through the import job.
+ * @param t Test context.
+ */
+func TestHandleImportOAuthCredentialsAntigravityAICode(t *testing.T) {
+	server := newInMemoryServerWithSettings(t, map[string]string{config.AntigravityURLSettingKey: antigravityauth.BusinessAICodeAPIBaseURL})
+	server.antigravityService.ClientID = "configured-project-client"
+	server.antigravityService.ClientSecret = "synthetic-key"
+	var oauthCalls, catalogCalls atomic.Int32
+	server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/token":
+			oauthCalls.Add(1)
+			if err := req.ParseForm(); err != nil || req.Form.Get("scope") != antigravityauth.AICodeScope {
+				return nil, errors.New("unexpected broad token request")
+			}
+			return jsonResponse(req, `{"scope":"`+antigravityauth.AICodeScope+`","access_token":"import-scoped-token","expires_in":3600}`)
+		case "/v1alpha:fetchConfig":
+			catalogCalls.Add(1)
+			if req.URL.Host != "businessaicode.googleapis.com" || req.Header.Get("Authorization") != "Bearer import-scoped-token" ||
+				req.Header.Get("X-Goog-User-Project") != "billing-project" {
+				return nil, errors.New("invalid catalog authorization")
+			}
+			return jsonResponse(req, `{"agySurfaceConfig":{"agentExperiences":{"experienceNames":["enterprise-agent"]}},"availableExperiences":[{"name":"enterprise-agent","model":{"modelId":"enterprise-model"},"surfaceConfig":{"clientModelEnumName":"MODEL_PLACEHOLDER_M660"}}]}`)
+		default:
+			return nil, fmt.Errorf("unexpected metadata request %s", req.URL)
+		}
+	})}
+	input := `{"type":"antigravity","auth_mode":"business_licensed_enterprise","quota_project":"projects/billing-project","access_token":"expired-cloud-token","refresh_token":"import-business-grant","expired":"2026-01-01T00:00:00Z"}`
+	legacy := &antigravityauth.Credential{AccessToken: "legacy-cloud-token", RefreshToken: "legacy-cloud-grant", ProjectID: "billing-project", Expired: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	legacyJSON, err := legacy.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyChannel, err := server.store.CreateConfig(t.Context(), newAntigravityOAuthChannel(antigravityChannelBaseName(legacy), legacyJSON, []string{"legacy-model"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for i, raw := range []string{input, string(setJSONValue([]byte(input), "refresh_token", "different-user-on-shared-project")), input} {
+		part, err := writer.CreateFormFile("files", fmt.Sprintf("enterprise-%d.json", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/admin/oauth/credentials/import", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	response := importOAuthCredentialsViaJob(t, server, request)
+	result := mustParseAPIResponse[oauthCredentialImportSummary](t, response.Body.Bytes())
+	if response.Code != http.StatusOK || !result.Success || result.Data.Created != 2 || result.Data.Skipped != 1 || result.Data.Failed != 0 {
+		t.Fatalf("unexpected import result: %d %s", response.Code, response.Body)
+	}
+	channels, err := server.store.ListConfigs(t.Context())
+	if err != nil || len(channels) != 3 {
+		t.Fatalf("list imported channels: %v; count=%d", err, len(channels))
+	}
+	grants := map[string]bool{}
+	for _, channel := range channels {
+		if channel.ID == legacyChannel.ID {
+			if channel.OAuthCredential != legacyJSON || !slices.Equal(channel.GetModels(), []string{"legacy-model"}) {
+				t.Fatal("import overwrote the legacy account sharing the billing project name")
+			}
+			continue
+		}
+		credential, err := antigravityauth.ParseCredential([]byte(channel.OAuthCredential))
+		if err != nil || credential.QuotaProject != "billing-project" || credential.AuthMode != antigravityauth.AICodeAuthModeBusinessLicensedEnterprise ||
+			credential.ProjectID != "" || credential.AccessToken != "expired-cloud-token" {
+			t.Fatalf("import did not preserve account billing metadata: %v", err)
+		}
+		if !channel.UsesAntigravityOAuth() || !slices.Equal(channel.GetURLs(), []string{antigravityauth.BusinessAICodeAPIBaseURL}) ||
+			!slices.Equal(channel.GetModels(), []string{"enterprise-model"}) {
+			t.Fatalf("unexpected imported URL or models: URLs=%v models=%v", channel.GetURLs(), channel.GetModels())
+		}
+		grants[credential.RefreshToken] = true
+	}
+	if !grants["import-business-grant"] || !grants["different-user-on-shared-project"] || oauthCalls.Load() != 3 || catalogCalls.Load() != 3 {
+		t.Fatalf("distinct grant count=%d; OAuth requests=%d catalog requests=%d", len(grants), oauthCalls.Load(), catalogCalls.Load())
+	}
+}
+
 func TestHandleImportOAuthCredentialsDetectsXAIAndExpandsCredentialsMap(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store := newCodexAuthTestStore(t)
@@ -8666,7 +8753,11 @@ func TestHandleAnthropicResetCreditsRefreshesOnceAfterUnauthorized(t *testing.T)
 	}
 }
 
-func TestHandleOAuthUsageReturnsRawCredentialRefreshResponse(t *testing.T) {
+/**
+ * @brief Verifies provider-specific OAuth quota refresh diagnostics.
+ * @param t Test context.
+ */
+func TestHandleOAuthUsageCredentialRefreshResponse(t *testing.T) {
 	t.Parallel()
 	const upstreamBody = "  {\"error\":\"invalid_grant\",\"error_description\":\"refresh token expired\"}\n"
 	tests := []struct {
@@ -8763,13 +8854,17 @@ func TestHandleOAuthUsageReturnsRawCredentialRefreshResponse(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			server, _, cleanup := setupAdminTestServer(t)
 			defer cleanup()
+			body := upstreamBody
+			if test.name == "Antigravity" {
+				body = `{"error":"invalid_grant","error_description":"unexpected private-token-value"}`
+			}
 			server.client = &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
 				if request.Method != http.MethodPost {
 					t.Errorf("token request method = %s", request.Method)
 				}
 				return &http.Response{
 					StatusCode: http.StatusBadRequest,
-					Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+					Body:       io.NopCloser(strings.NewReader(body)),
 					Request:    request,
 				}, nil
 			})}
@@ -8785,6 +8880,12 @@ func TestHandleOAuthUsageReturnsRawCredentialRefreshResponse(t *testing.T) {
 				t.Fatalf("usage status=%d body=%s", w.Code, w.Body.String())
 			}
 			response := mustParseAPIResponse[any](t, w.Body.Bytes())
+			if test.name == "Antigravity" {
+				if strings.Contains(response.Error, "private-token-value") || !strings.Contains(response.Error, "HTTP 400") {
+					t.Fatalf("unsafe or missing Antigravity refresh diagnostic: %q", response.Error)
+				}
+				return
+			}
 			if response.Error != upstreamBody {
 				t.Fatalf("usage error = %q, want raw upstream body %q", response.Error, upstreamBody)
 			}
@@ -9358,6 +9459,12 @@ func TestHandleOAuthUsageAntigravityQuotaFollowsChannelEndpoint(t *testing.T) {
 			overrideURL:  "https://gravity-global.example.test",
 			wantQuotaURL: "https://gravity-global.example.test/v1internal:retrieveUserQuotaSummary",
 			wantLoadURL:  "https://gravity-global.example.test/v1internal:loadCodeAssist",
+		},
+		{
+			name: "AICode keeps broad quota grant on Cloud Code", configuredURL: antigravityauth.AICodeAPIBaseURL,
+			overrideURL:  antigravityauth.AICodePreprodAPIBaseURL,
+			wantQuotaURL: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+			wantLoadURL:  "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

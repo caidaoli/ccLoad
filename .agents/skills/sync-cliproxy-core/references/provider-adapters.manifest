@@ -11,6 +11,7 @@ exclude|antigravity|internal/translator/antigravity/claude/antigravity_claude_re
 # 38067a299/0d8d8d08c wire-format rewrite awaits real-account validation (request_format, issue7967).
 # issue7513 is covered by local user_turn tests; issue7960 needs the runtime signature cache; native_tools needs the SDK envelope/registry.
 exclude|antigravity|internal/translator/antigravity/gemini/antigravity_request_format.go
+exclude|antigravity|internal/translator/antigravity/gemini/antigravity_request_format_test.go
 exclude|antigravity|internal/translator/antigravity/*/antigravity_issue7967_test.go
 exclude|antigravity|internal/translator/antigravity/claude/antigravity_claude_issue7513_test.go
 exclude|antigravity|internal/translator/antigravity/claude/antigravity_claude_issue7960_test.go
@@ -38,6 +39,11 @@ file|antigravity|test|internal/translator/antigravity/openai/responses/antigravi
 file|antigravity|test|internal/translator/antigravity/openai/responses/antigravity_openai-responses_response_test.go|internal/protocol/cliproxy/providers/antigravity/openai/responses/antigravity_openai-responses_response_test.go
 file|antigravity|test|internal/translator/antigravity/openai/responses/antigravity_openai-responses_tool_search_test.go|internal/protocol/cliproxy/providers/antigravity/openai/responses/antigravity_openai-responses_tool_search_test.go
 file|antigravity|test|internal/translator/antigravity/openai/responses/antigravity_openai-responses_user_turn_test.go|internal/protocol/cliproxy/providers/antigravity/openai/responses/antigravity_openai-responses_user_turn_test.go
+file|antigravity|source|internal/translator/antigravity/gemini/media.go|internal/protocol/cliproxy/providers/antigravity/gemini/media.go
+file|antigravity|test|internal/translator/antigravity/gemini/media_test.go|internal/protocol/cliproxy/providers/antigravity/gemini/media_test.go
+file|antigravity|test|internal/translator/antigravity/claude/protocol_integrity_test.go|internal/protocol/cliproxy/providers/antigravity/claude/protocol_integrity_test.go
+file|antigravity|test|internal/translator/antigravity/openai/chat-completions/protocol_integrity_test.go|internal/protocol/cliproxy/providers/antigravity/openai/chat-completions/protocol_integrity_test.go
+file|antigravity|test|internal/translator/antigravity/openai/responses/protocol_integrity_test.go|internal/protocol/cliproxy/providers/antigravity/openai/responses/protocol_integrity_test.go
 wiring|antigravity|ccLoad/internal/protocol/cliproxy/providers/antigravity/claude|internal/app
 wiring|antigravity|ccLoad/internal/protocol/cliproxy/providers/antigravity/gemini|internal/app
 wiring|antigravity|ccLoad/internal/protocol/cliproxy/providers/antigravity/openai/chat-completions|internal/app
@@ -57,3 +63,6 @@ skip-test|antigravity|internal/translator/antigravity/openai/chat-completions/an
 skip-test|antigravity|internal/translator/antigravity/openai/chat-completions/antigravity_openai_response_test.go|TestConvertAntigravityResponseToOpenAI_StreamingToolStartWithoutContinuationClosesToEmptyObject|local-streaming-tool-call-contract
 skip-test|antigravity|internal/translator/antigravity/openai/chat-completions/antigravity_openai_response_test.go|TestConvertAntigravityResponseToOpenAI_UsesUpstreamIDForStreamingContinuation|local-streaming-tool-call-contract
 skip-test|antigravity|internal/translator/antigravity/openai/chat-completions/antigravity_openai_response_test.go|TestConvertAntigravityResponseToOpenAI_UsesUpstreamIDForUnnamedContinuation|local-streaming-tool-call-contract
+skip-test|antigravity|internal/translator/antigravity/openai/chat-completions/antigravity_openai_request_test.go|TestConvertOpenAIRequestToAntigravityChat_MergesDemotedInstructionAfterToolResult|local-standalone-demoted-instruction-turn
+skip-test|antigravity|internal/translator/antigravity/openai/chat-completions/antigravity_openai_request_test.go|TestConvertOpenAIRequestToAntigravity_MidSessionTransientSystemInstructionPreservesPriorTurns|local-standalone-demoted-instruction-turn
+skip-test|antigravity|internal/translator/antigravity/openai/responses/protocol_integrity_test.go|TestAntigravityResponsesWebSearchFallsBackToRequestModelSupport|excluded-sdk-dynamic-registry-capability

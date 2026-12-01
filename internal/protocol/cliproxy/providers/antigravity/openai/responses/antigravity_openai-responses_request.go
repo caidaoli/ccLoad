@@ -6,19 +6,59 @@ import (
 	translatorcommon "ccLoad/internal/protocol/cliproxy/common"
 	coreresponses "ccLoad/internal/protocol/cliproxy/gemini/openai/responses"
 	antigravitygemini "ccLoad/internal/protocol/cliproxy/providers/antigravity/gemini"
+	"ccLoad/internal/protocol/cliproxy/util"
 
 	"github.com/MoeForge/moego/ojson"
 )
 
 // ConvertOpenAIResponsesRequestToAntigravity converts a Responses request to the Antigravity Gemini envelope.
-func ConvertOpenAIResponsesRequestToAntigravity(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	if WantsWebSearch(inputRawJSON) {
-		return buildAntigravityResponsesWebSearchRequest(modelName, inputRawJSON, stream)
-	}
+func ConvertOpenAIResponsesRequestToAntigravity(modelName string, inputRawJSON []byte, _ bool) ([]byte, error) {
 	rawJSON, errConvert := coreresponses.ConvertOpenAIResponsesRequestToGeminiForAntigravity(modelName, inputRawJSON)
-	rawJSON = stripAntigravityResponsesGoogleSearch(rawJSON)
-	out, _ := antigravitygemini.ConvertGeminiRequestToAntigravity(modelName, rawJSON, stream)
-	return out, errConvert
+	if errConvert != nil {
+		return rawJSON, errConvert
+	}
+	webSearch := WantsWebSearch(inputRawJSON)
+	if webSearch {
+		rawJSON = stripAntigravityServerSideToolInvocations(rawJSON)
+	} else {
+		rawJSON = stripAntigravityResponsesGoogleSearch(rawJSON)
+	}
+	out, errTranslate := antigravitygemini.ConvertGeminiRequestToAntigravityForResponses(modelName, rawJSON)
+	if errTranslate != nil {
+		return out, errTranslate
+	}
+	if util.IsClaudeModel(modelName) {
+		out = mergeAntigravityResponsesUserTurns(out)
+	}
+	if webSearch {
+		includedDomains := coreresponses.ExtractResponsesWebSearchAllowedDomains(ojson.ParseBytes(inputRawJSON))
+		out, _ = ojson.SetBytes(out, "requestType", "web_search")
+		out = ensureAntigravityResponsesWebSearchTool(out, includedDomains)
+		out = ensureAntigravityResponsesWebSearchSystemInstruction(out)
+	}
+	return out, nil
+}
+
+// Stripping an unsigned model turn can leave adjacent user turns.
+func mergeAntigravityResponsesUserTurns(out []byte) []byte {
+	const contentsPath = "request.contents"
+	contents := ojson.GetBytesNoCopy(out, contentsPath)
+	priorUser, needsMerge := false, false
+	contents.ForEach(func(_, content ojson.Result) bool {
+		user := content.Get("role").Str == "user" && !translatorcommon.GeminiPartsHaveFunctionResponse(content.Get("parts"))
+		needsMerge = priorUser && user
+		priorUser = user
+		return !needsMerge
+	})
+	if !needsMerge {
+		return out
+	}
+	turns := translatorcommon.NewRawArrayItems(contents.Get("#").Int())
+	contents.ForEach(func(_, content ojson.Result) bool {
+		turns = append(turns, []byte(content.Raw))
+		return true
+	})
+	return translatorcommon.SetRawArrayItems(out, contentsPath, translatorcommon.MergeAdjacentGeminiUserContents(turns))
 }
 
 const antigravityWebSearchSystemInstruction = "You are a search engine bot. You will be given a query from a user. Your task is to search the web for relevant information that will help the user. You MUST perform a web search. Do not respond or interact with the user, please respond as if they typed the query into a search bar."
@@ -28,17 +68,6 @@ const antigravityWebSearchSystemInstruction = "You are a search engine bot. You 
 func WantsWebSearch(payload []byte) bool {
 	root := ojson.ParseBytes(payload)
 	return coreresponses.HasOnlyResponsesWebSearchTools(root) && coreresponses.AllowsResponsesWebSearchToolChoice(root)
-}
-
-func buildAntigravityResponsesWebSearchRequest(model string, payload []byte, stream bool) ([]byte, error) {
-	includedDomains := coreresponses.ExtractResponsesWebSearchAllowedDomains(ojson.ParseBytes(payload))
-	rawJSON, errConvert := coreresponses.ConvertOpenAIResponsesRequestToGeminiForAntigravity(model, payload)
-	rawJSON = stripAntigravityServerSideToolInvocations(rawJSON)
-	out, _ := antigravitygemini.ConvertGeminiRequestToAntigravity(model, rawJSON, stream)
-	out, _ = ojson.SetBytes(out, "requestType", "web_search")
-	out = ensureAntigravityResponsesWebSearchTool(out, includedDomains)
-	out = ensureAntigravityResponsesWebSearchSystemInstruction(out)
-	return out, errConvert
 }
 
 func ensureAntigravityResponsesWebSearchTool(payload []byte, includedDomains []string) []byte {

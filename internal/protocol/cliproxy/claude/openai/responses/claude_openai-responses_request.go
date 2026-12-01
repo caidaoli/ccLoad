@@ -315,8 +315,20 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 	}
 
 	lastToolResult := map[string]ojson.Result{}
+	reservedClaudeToolIDs := map[string]struct{}{}
+	reserveClaudeToolID := func(rawID string) {
+		if rawID != "" && util.SanitizeClaudeToolID(rawID) == rawID {
+			reservedClaudeToolIDs[rawID] = struct{}{}
+		}
+	}
 	for _, item := range inputItems {
 		switch item.Get("type").String() {
+		case "function_call", "custom_tool_call":
+			reserveClaudeToolID(common.ExtractResponsesCallID(item))
+		case "tool_search_call":
+			if toolSearch {
+				reserveClaudeToolID(responsesClientToolSearchCallID(item))
+			}
 		case "function_call_output", "custom_tool_call_output":
 			rawID := common.ExtractResponsesCallID(item)
 			if rawID != "" {
@@ -325,7 +337,32 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 		}
 	}
 	emittedToolResults := map[string]struct{}{}
-	emittedRawToolUses := map[string]struct{}{}
+	emittedRawToolUses := map[string]string{}
+	usedClaudeToolIDs := map[string]struct{}{}
+	allocateClaudeToolUseID := func(rawID string) string {
+		base := rawID
+		if base == "" {
+			base = common.GenerateClaudeToolCallID()
+		} else {
+			base = util.SanitizeClaudeToolID(base)
+		}
+		// Already valid IDs keep their exact spelling, even when an earlier
+		// call normalizes to the same ID.
+		id := base
+		for suffix := 2; ; suffix++ {
+			_, used := usedClaudeToolIDs[id]
+			_, reserved := reservedClaudeToolIDs[id]
+			if !used && (!reserved || id == rawID) {
+				break
+			}
+			id = base + "_" + strconv.Itoa(suffix)
+		}
+		usedClaudeToolIDs[id] = struct{}{}
+		if rawID != "" {
+			emittedRawToolUses[rawID] = id
+		}
+		return id
+	}
 	webSearchHistory := scanResponsesWebSearchHistory(inputItems)
 	conversationStarted := false
 	topLevelSystemItems := util.IsClaudeLegacySystemReminderModel(modelName)
@@ -500,15 +537,7 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 		case "function_call", "custom_tool_call":
 			// Map to assistant tool_use. Freeform custom input is wrapped in an
 			// object because Claude tool_use input must be a JSON object.
-			rawCallID := common.ExtractResponsesCallID(item)
-			callID := rawCallID
-			if callID == "" {
-				callID = common.GenerateClaudeToolCallID()
-			}
-			callID = util.SanitizeClaudeToolID(callID)
-			if rawCallID != "" {
-				emittedRawToolUses[rawCallID] = struct{}{}
-			}
+			callID := allocateClaudeToolUseID(common.ExtractResponsesCallID(item))
 			name := item.Get("name").String()
 			if namespaceName := strings.TrimSpace(item.Get("namespace").String()); namespaceName != "" {
 				// Rebuild the qualified name emitted by the previous Responses turn.
@@ -554,7 +583,8 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 			// blocks, so surface them as plain user text instead. Pairing is
 			// decided on the raw id so two distinct ids that sanitize to the
 			// same Claude id are not mistaken for the same call.
-			if _, paired := emittedRawToolUses[rawID]; rawID == "" || !paired {
+			callID, paired := emittedRawToolUses[rawID]
+			if !paired {
 				standaloneParts, errStandalone := convertResponsesStandaloneToolOutputToClaudeText(outputItem)
 				if errStandalone != nil && toolOutputErr == nil {
 					toolOutputErr = errStandalone
@@ -563,7 +593,6 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 				turnHasEmptyWebSearchResult = false
 				continue
 			}
-			callID := util.SanitizeClaudeToolID(rawID)
 			toolResult := []byte(`{"type":"tool_result","tool_use_id":"","content":""}`)
 			toolResult, _ = ojson.SetBytes(toolResult, "tool_use_id", callID)
 			// Responses reports an unfinished tool output as status
@@ -584,12 +613,11 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 			if !toolSearch {
 				continue
 			}
-			toolUse, rawCallID := convertResponsesToolSearchCallToClaude(item, names.claudeName(responsesToolSearchType))
-			if toolUse == nil {
+			rawCallID := responsesClientToolSearchCallID(item)
+			if rawCallID == "" {
 				continue
 			}
-			emittedRawToolUses[rawCallID] = struct{}{}
-			appendToolUse(toolUse)
+			appendToolUse(convertResponsesToolSearchCallToClaude(item, names.claudeName(responsesToolSearchType), allocateClaudeToolUseID(rawCallID)))
 
 		case "tool_search_output":
 			if !toolSearch {
@@ -602,7 +630,8 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 				}
 				emittedToolResults[rawID] = struct{}{}
 			}
-			if _, paired := emittedRawToolUses[rawID]; rawID == "" || !paired {
+			callID, paired := emittedRawToolUses[rawID]
+			if !paired {
 				text := []byte(`{"type":"text","text":""}`)
 				text, _ = ojson.SetBytes(text, "text", responsesToolSearchOutputText(item, names))
 				appendParts("user", text)
@@ -610,7 +639,7 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 				continue
 			}
 			toolResult := []byte(`{"type":"tool_result","tool_use_id":"","content":""}`)
-			toolResult, _ = ojson.SetBytes(toolResult, "tool_use_id", util.SanitizeClaudeToolID(rawID))
+			toolResult, _ = ojson.SetBytes(toolResult, "tool_use_id", callID)
 			toolResult, _ = ojson.SetRawBytes(toolResult, "content", responsesToolSearchOutputContent(item, names, winners, nativeToolSearch))
 			appendParts("user", toolResult)
 

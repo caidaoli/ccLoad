@@ -35,6 +35,18 @@ import (
 // Returns:
 //   - []byte: The transformed request data in Gemini API format
 func ConvertGeminiRequestToAntigravity(modelName string, inputRawJSON []byte, _ bool) ([]byte, error) {
+	return convertGeminiRequestToAntigravity(modelName, inputRawJSON, false)
+}
+
+// ConvertGeminiRequestToAntigravityForResponses preserves opaque Responses file references.
+func ConvertGeminiRequestToAntigravityForResponses(modelName string, inputRawJSON []byte) ([]byte, error) {
+	return convertGeminiRequestToAntigravity(modelName, inputRawJSON, true)
+}
+
+func convertGeminiRequestToAntigravity(modelName string, inputRawJSON []byte, allowOpaqueFileReferences bool) ([]byte, error) {
+	if err := ValidateAntigravityGeminiMedia(util.ParseGJSONBytesNoCopy(inputRawJSON), allowOpaqueFileReferences); err != nil {
+		return nil, err
+	}
 	rawJSON := inputRawJSON
 	functionNameMap := util.SanitizedFunctionNameMap(inputRawJSON)
 	// Keep the envelope in []byte form. Round-tripping through string copies the
@@ -275,7 +287,7 @@ func rewriteAntigravityMediaArray(array ojson.Result, rewrite func(ojson.Result)
 
 func moveAntigravityMediaAlias(raw, snake, camel string) string {
 	if alias := ojson.Get(raw, snake); alias.Exists() {
-		if !ojson.Get(raw, camel).Exists() {
+		if canonical := ojson.Get(raw, camel); canonical.Type == ojson.Null || canonical.Type == ojson.String && canonical.Str == "" {
 			raw, _ = ojson.SetRaw(raw, camel, alias.Raw)
 		}
 		raw, _ = ojson.Delete(raw, snake)
@@ -891,7 +903,7 @@ func selectGroupResponses(collected []ojson.Result, group *FunctionCallGroup) ([
 
 func normalizeAntigravityInlineDataPart(part ojson.Result) ([]byte, bool) {
 	inline := part.Get("inlineData")
-	if !inline.Exists() {
+	if inline.Type == ojson.Null {
 		inline = part.Get("inline_data")
 	}
 	if !inline.Exists() {
@@ -901,18 +913,7 @@ func normalizeAntigravityInlineDataPart(part ojson.Result) ([]byte, bool) {
 	if data == "" {
 		return nil, false
 	}
-	mimeType := inline.Get("mimeType").String()
-	if mimeType == "" {
-		mimeType = inline.Get("mime_type").String()
-	}
-	if mimeType == "" {
-		// Cloud Code Assist ignores inlineData without mimeType.
-		mimeType = "image/png"
-	}
-	out := []byte(`{"inlineData":{"mimeType":"","data":""}}`)
-	out, _ = ojson.SetBytes(out, "inlineData.mimeType", mimeType)
-	out, _ = ojson.SetBytes(out, "inlineData.data", data)
-	return out, true
+	return AntigravityInlineDataPart(antigravityMediaMIMEType(inline), data), true
 }
 
 func attachInlineDataToFunctionResponse(response ojson.Result, images [][]byte) ojson.Result {

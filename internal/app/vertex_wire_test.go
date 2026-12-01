@@ -377,6 +377,60 @@ func TestProxy_VertexOAuthTranslatedResponsesStreamUsesSSEAndDropsCallIDs(t *tes
 	}
 }
 
+/**
+ * @brief 验证 Chat 历史发往 Vertex 时去除工具调用和结果 ID，保留平行调用顺序及关联数据。
+ * @param t 测试上下文。
+ */
+func TestProxy_VertexOAuthTranslatedChatDropsCallIDs(t *testing.T) {
+	t.Parallel()
+	upstream := newVertexTestUpstream(t)
+	env := setupVertexProxyTestEnv(t, upstream)
+	request := map[string]any{
+		"model": vertexTestModel,
+		"messages": []any{
+			map[string]any{"role": "user", "content": "weather?"},
+			map[string]any{"role": "assistant", "tool_calls": []any{
+				map[string]any{"type": "function", "id": "call_seattle", "function": map[string]any{"name": "lookup", "arguments": `{"city":"Seattle"}`}},
+				map[string]any{"type": "function", "id": "call_berlin", "function": map[string]any{"name": "lookup", "arguments": `{"city":"Berlin"}`}},
+			}},
+			map[string]any{"role": "tool", "tool_call_id": "call_seattle", "content": `{"weather":"rain"}`},
+			map[string]any{"role": "tool", "tool_call_id": "call_berlin", "content": `{"weather":"sun"}`},
+		},
+		"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "lookup", "parameters": map[string]any{"type": "object"}}}},
+	}
+	response := doProxyRequest(t, env.engine, "/v1/chat/completions", request, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+	_, bodies := upstream.calls()
+	if len(bodies) != 1 {
+		t.Fatalf("publisher calls=%d, want 1", len(bodies))
+	}
+	var cities, weather []string
+	gjson.GetBytes(bodies[0], "contents").ForEach(func(_, content gjson.Result) bool {
+		content.Get("parts").ForEach(func(_, part gjson.Result) bool {
+			if call := part.Get("functionCall"); call.Exists() {
+				cities = append(cities, call.Get("args.city").String())
+				if call.Get("id").Exists() {
+					t.Errorf("Vertex body kept call ID: %s", call.Raw)
+				}
+			}
+			if reply := part.Get("functionResponse"); reply.Exists() {
+				result := gjson.Parse(reply.Get("response.result").Str).Str
+				weather = append(weather, gjson.Get(result, "weather").Str)
+				if reply.Get("id").Exists() {
+					t.Errorf("Vertex body kept response ID: %s", reply.Raw)
+				}
+			}
+			return true
+		})
+		return true
+	})
+	if strings.Join(cities, ",") != "Seattle,Berlin" || strings.Join(weather, ",") != "rain,sun" {
+		t.Fatalf("tool history cities=%v weather=%v body=%s", cities, weather, bodies[0])
+	}
+}
+
 func TestProxy_VertexOAuthRemintsTokenAfterUnauthorized(t *testing.T) {
 	t.Parallel()
 	upstream := newVertexTestUpstream(t)

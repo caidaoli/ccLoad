@@ -11,6 +11,27 @@ import (
 )
 
 /**
+ * @brief Verifies imported AICode billing metadata survives account credential refresh.
+ * @param t Test context.
+ */
+func TestCredentialPreservesAICodeBillingOnRefresh(t *testing.T) {
+	credential, err := ParseCredential([]byte(`{"type":"antigravity","access_token":"old-at","refresh_token":"old-grant","expired":"2026-12-03T03:00:00Z","auth_mode":"business_licensed_enterprise","quota_project":"projects/approved-project"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := credential.MergeRefresh(&Credential{AccessToken: "new-at", Expired: "2026-12-03T04:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.QuotaProject != "approved-project" || refreshed.AuthMode != AICodeAuthModeBusinessLicensedEnterprise {
+		t.Fatalf("refreshed billing mode = %q, project = %q", refreshed.AuthMode, refreshed.QuotaProject)
+	}
+	if err := refreshed.ValidateAICodeRoute(BusinessAICodeAPIBaseURL); err != nil {
+		t.Fatal(err)
+	}
+}
+
+/**
  * @brief Verifies whether cached credit snapshots can authorize spending.
  * @param t Test context.
  */

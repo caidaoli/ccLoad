@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -953,7 +956,7 @@ func TestAntigravityClaudeWireNormalizesOutputLimitAliases(t *testing.T) {
 		{"snake only", `"max_output_tokens":32000,`, 32000, 31999},
 		{"smaller snake", `"maxOutputTokens":50000,"max_output_tokens":32000,`, 32000, 31999},
 		{"smaller camel", `"maxOutputTokens":32000,"max_output_tokens":50000,`, 32000, 31999},
-		{"canonical zero", `"maxOutputTokens":0,"max_output_tokens":32000,`, 64000, 40000},
+		{"canonical zero", `"maxOutputTokens":0,"max_output_tokens":32000,`, 32000, 31999},
 		{"snake zero", `"max_output_tokens":0,`, 64000, 40000},
 		{"absent", "", 64000, 40000},
 	} {
@@ -973,6 +976,82 @@ func TestAntigravityClaudeWireNormalizesOutputLimitAliases(t *testing.T) {
 				t.Fatalf("want output %d and budget %d, got %s", tc.limit, tc.budget, generation.Raw)
 			}
 		})
+	}
+}
+
+/**
+ * @brief Verifies Claude aliases preserve schema fallback, sampling, and explicit thinking flags.
+ * @param t Test context.
+ */
+func TestAntigravityAliasFinalizesClaudeRequest(t *testing.T) {
+	t.Parallel()
+	cfg := &model.Config{AuthType: model.AuthTypeAntigravityOAuth, AntigravityProjectID: "project-test"}
+	for _, target := range []string{"anthropic/fable-5-1", "sonnet-5-5-xhigh"} {
+		t.Run(target, func(t *testing.T) {
+			body := []byte(`{
+				"tool_config":{"function_calling_config":{"mode":"ANY","allowed_function_names":["unknown"]}},
+				"request":{
+					"stream":true,"serviceAccount":"caller-value","service_account":"caller-alias",
+					"contents":[{"role":"user","parts":[{"text":"hello"}]}],
+					"generationConfig":{"maxOutputTokens":40000,"topP":0.8,"thinkingConfig":{"thinkingBudget":31999,"include_raw_thoughts":false}},
+					"generation_config":{"max_output_tokens":32000,"top_p":0.2,"temperature":0.3,"thinking_config":{"enable_thinking":true},
+						"response_json_schema":{"type":"object","properties":{"note":{"type":"string"}}}}
+				}
+			}`)
+			wire, err := prepareAntigravityRequestBody(cfg, target, body, body, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := gjson.GetBytes(wire, "request")
+			for _, path := range []string{
+				"stream", "serviceAccount", "service_account", "generation_config", "generationConfig.top_p", "generationConfig.responseSchema",
+				"generationConfig.thinkingConfig.include_raw_thoughts", "toolConfig.functionCallingConfig.allowed_function_names",
+			} {
+				if request.Get(path).Exists() {
+					t.Errorf("unexpected field %s: %s", path, request.Get(path).Raw)
+				}
+			}
+			if request.Get("generationConfig.maxOutputTokens").Int() != 32000 ||
+				request.Get("generationConfig.thinkingConfig.thinkingBudget").Int() != 31999 ||
+				request.Get("generationConfig.thinkingConfig.includeRawThoughts").Type != gjson.False ||
+				request.Get("generationConfig.thinkingConfig.enableThinking").Type != gjson.True ||
+				request.Get("generationConfig.topP").Float() != 0.8 ||
+				request.Get("generationConfig.temperature").Float() != 0.3 ||
+				request.Get("toolConfig.functionCallingConfig.mode").String() != "AUTO" ||
+				!strings.Contains(request.Get("systemInstruction.parts.1.text").String(), `"note"`) {
+				t.Fatalf("unexpected finalized wire: %s", request.Raw)
+			}
+		})
+	}
+}
+
+/**
+ * @brief Verifies native safety settings are retained and malformed protobuf labels are refused.
+ * @param t Test context.
+ */
+func TestAntigravityNativeSafetyAndLabelWire(t *testing.T) {
+	t.Parallel()
+	cfg := &model.Config{AuthType: model.AuthTypeAntigravityOAuth, AntigravityProjectID: "project-test"}
+	source := []byte(`{"contents":[{"parts":[{"text":"hello"}]}],"safety_settings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_LOW_AND_ABOVE"}],"labels":{"tag":"valid"}}`)
+	translated, err := translateAntigravityRequest(protocol.Gemini, "gemini-3-flash", source, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := prepareAntigravityRequestBody(cfg, "gemini-3-flash", translated, source, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := gjson.GetBytes(wire, "request")
+	if request.Get("safety_settings").Exists() ||
+		request.Get("safetySettings.0.threshold").String() != "BLOCK_LOW_AND_ABOVE" ||
+		request.Get("labels.tag").String() != "valid" {
+		t.Fatalf("unexpected native safety and labels: %s", request.Raw)
+	}
+
+	invalid := []byte(`{"contents":[{"parts":[{"text":"hello"}]}],"labels":{"tag":1}}`)
+	_, err = prepareAntigravityRequestBody(cfg, "gemini-3-flash", invalid, invalid, nil, nil)
+	if _, ok := errors.AsType[*protocol.RequestTranslationError](err); !ok {
+		t.Fatalf("invalid labels error = %v, want translation refusal", err)
 	}
 }
 
@@ -2230,6 +2309,284 @@ func TestConvertAntigravityResponseToClaude_ImplicitOpenToolContinuationOrdering
 			}
 			if got := deltaPartial.String(); got != tc.want {
 				t.Fatalf("expected concatenated partial_json %s, got %q (full output: %s)", tc.want, got, streamText)
+			}
+		})
+	}
+}
+
+/**
+ * @brief AICode merges aliases, normalizes incoming enum numbers and preserves the client prompt.
+ * @param t Test context.
+ */
+func TestAICodeRequestCanonicalizesAliasesAndPreservesPrompt(t *testing.T) {
+	t.Parallel()
+	const prompt = "You are Claude Code, Anthropic's official CLI for Claude."
+	body := []byte(`{
+		"project":"legacy-project",
+		"requestType":"agent",
+		"request":{
+			"contents":[{"role":"model","parts":[
+				{"functionCall":{"id":"tool_1","name":"lookup","args":{}},"thoughtSignature":"skip_thought_signature_validator"},
+				{"text":"retain signed text","thought_signature":"opaque-provider-signature"}
+			]}],
+			"systemInstruction":null,
+			"system_instruction":{"parts":[{"text":"` + prompt + `"}]},
+			"generationConfig":{
+				"topP":0.9,
+				"thinkingConfig":{"thinkingBudget":1024},
+				"responseSchema":{"type":"OBJECT","properties":{"keep_snake_key":{"type":"STRING"}}}
+			},
+			"generation_config":{
+				"top_p":0.1,"max_output_tokens":8192,"stop_sequences":["stop"],
+				"thinking_config":{"thinking_level":30e-1,"include_thoughts":false}
+			},
+			"toolConfig":{"functionCallingConfig":{"mode":"2"}},
+			"tool_config":{"function_calling_config":{"allowed_function_names":["lookup"]}}
+		}
+	}`)
+	source := []byte(`{"safetySettings":null,"safety_settings":[{"category":2.00,"threshold":"3","method":1}]}`)
+	out, err := prepareAICodeEnvelope("test-model", body, source, protocol.Gemini, false, "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := gjson.ParseBytes(out)
+	want := map[string]string{
+		"model":                                  "test-model",
+		"request.systemInstruction.parts.0.text": prompt,
+		"request.contents.0.parts.1.thought_signature":                           "opaque-provider-signature",
+		"request.generationConfig.topP":                                          "0.9",
+		"request.generationConfig.maxOutputTokens":                               "8192",
+		"request.generationConfig.stopSequences.0":                               "stop",
+		"request.generationConfig.responseSchema.properties.keep_snake_key.type": "STRING",
+		"request.generationConfig.thinkingConfig.thinkingLevel":                  "HIGH",
+		"request.generationConfig.thinkingConfig.includeThoughts":                "false",
+		"request.toolConfig.functionCallingConfig.mode":                          "ANY",
+		"request.toolConfig.functionCallingConfig.allowedFunctionNames.0":        "lookup",
+		"request.safetySettings.0.category":                                      "HARM_CATEGORY_DANGEROUS_CONTENT",
+		"request.safetySettings.0.threshold":                                     "BLOCK_ONLY_HIGH",
+		"request.safetySettings.0.method":                                        "SEVERITY",
+	}
+	for path, value := range want {
+		if got := root.Get(path); got.String() != value {
+			t.Errorf("%s = %s, want %q; request = %s", path, got.Raw, value, out)
+		}
+	}
+	for _, path := range []string{
+		"project", "requestType", "request.system_instruction", "request.generation_config", "request.tool_config",
+		"request.generationConfig.thinkingConfig.thinkingBudget", "request.contents.0.parts.0.thoughtSignature",
+	} {
+		if got := root.Get(path); got.Exists() {
+			t.Errorf("%s leaked as %s; request = %s", path, got.Raw, out)
+		}
+	}
+}
+
+/**
+ * @brief Channel rules can remove an explicit safety setting or add a target-native value.
+ * @param t Test context.
+ */
+func TestAICodeRequestAppliesSafetyBodyRulesOnce(t *testing.T) {
+	t.Parallel()
+	const settingsPath = "request.safetySettings"
+	legacyDefaults := []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"safetySettings":[{"category":"HARM_CATEGORY_CIVIC_INTEGRITY","threshold":"BLOCK_NONE"}]}}`)
+	for _, tc := range []struct {
+		name, source string
+		caller       protocol.Protocol
+		rules        []model.CustomBodyRule
+		wantCategory string
+		wantCount    int
+	}{
+		{"omitted uses provider defaults", `{}`, protocol.OpenAI, nil, "", 0},
+		{"explicit empty array", `{"safetySettings":[]}`, protocol.Gemini, nil, "", 0},
+		{"remove canonical alias", `{"safety_settings":[{"category":1}]}`, protocol.Gemini,
+			[]model.CustomBodyRule{{Action: model.RuleActionRemove, Path: settingsPath}}, "", 0},
+		{"once for array index", `{"safetySettings":[{"category":1},{"category":2},{"category":3}]}`, protocol.Gemini,
+			[]model.CustomBodyRule{{Action: model.RuleActionRemove, Path: settingsPath + ".0"}}, `"HARM_CATEGORY_DANGEROUS_CONTENT"`, 2},
+		{"target-native numeric override", `{}`, protocol.Anthropic,
+			[]model.CustomBodyRule{{Action: model.RuleActionOverride, Path: "request.safety_settings", Value: json.RawMessage(`[{"category":1.0e1,"threshold":"BLOCK_ONLY_HIGH"}]`)}}, `"HARM_CATEGORY_DANGEROUS_CONTENT"`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := prepareAICodeEnvelope("test-model", legacyDefaults, []byte(tc.source), tc.caller, false, "application/json", tc.rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := gjson.GetBytes(out, settingsPath)
+			if got := settings.Get("0.category").Raw; len(settings.Array()) != tc.wantCount || got != tc.wantCategory {
+				t.Fatalf("settings = %s, want count %d, first category %s", settings.Raw, tc.wantCount, tc.wantCategory)
+			}
+			if tc.wantCount == 0 && settings.Exists() != (tc.name == "explicit empty array") {
+				t.Fatalf("unexpected representation of omitted or explicitly empty settings: %s", out)
+			}
+		})
+	}
+}
+
+/**
+ * @brief AICode reports unsupported input and rule-added conflicts as request translation failures.
+ * @param t Test context.
+ */
+func TestAICodeRequestRejectsUnsupportedEnumsAndRuleConflicts(t *testing.T) {
+	t.Parallel()
+	target, err := url.Parse(antigravityauth.AICodeAPIBaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const thinkingPath = "request.generationConfig.thinkingConfig."
+	for _, tc := range []struct {
+		name, body, source, want string
+		bodyRules                []model.CustomBodyRule
+	}{
+		{"explicit VALIDATED", `{"tool_config":{"function_calling_config":{"mode":"VALIDATED"}}}`, `{}`, "unsupported AICode enum at request.toolConfig.functionCallingConfig.mode", nil},
+		{"numeric VALIDATED", `{"toolConfig":{"functionCallingConfig":{"mode":4}}}`, `{}`, "unsupported AICode enum at request.toolConfig.functionCallingConfig.mode", nil},
+		{"fractional enum near integer", `{"generationConfig":{"thinkingConfig":{"thinkingLevel":3.000000000000000000001}}}`, `{}`, "unsupported AICode enum at " + thinkingPath + "thinkingLevel", nil},
+		{"unrepresentable Vertex category", `{}`, `{"safetySettings":[{"category":10}]}`, "unsupported AICode enum at request.safetySettings.0.category", nil},
+		{"thinking oneof conflict introduced by rule", `{"generationConfig":{"thinkingConfig":{"thinkingBudget":1024}}}`, `{}`, "thinkingLevel and thinkingBudget are mutually exclusive",
+			[]model.CustomBodyRule{{Action: model.RuleActionOverride, Path: thinkingPath + "thinkingLevel", Value: json.RawMessage(`"MEDIUM"`)}}},
+		{"rule targets numeric unsupported mode", `{}`, `{}`, "unsupported AICode enum at request.toolConfig.functionCallingConfig.mode",
+			[]model.CustomBodyRule{{Action: model.RuleActionOverride, Path: "request.toolConfig.functionCallingConfig.mode", Value: json.RawMessage(`4`)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &model.Config{AuthType: model.AuthTypeAntigravityOAuth, CustomRequestRules: &model.CustomRequestRules{Body: tc.bodyRules}}
+			var server Server
+			_, _, err := server.prepareTranslatedUpstreamBody(cfg, protocol.Gemini, "/v1alpha:generateContent", "test-model", []byte(tc.body),
+				[]byte(tc.source), "", http.Header{"Content-Type": {"application/json"}}, false, target, false, protocol.Gemini)
+			var translation *protocol.RequestTranslationError
+			if !errors.As(err, &translation) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want request translation failure containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief Reject business correlation fields that could not become valid headers before forwarding.
+ * @param t Test context.
+ */
+func TestAICodeRequestValidatesBusinessLabels(t *testing.T) {
+	t.Parallel()
+	target, err := url.Parse(antigravityauth.BusinessAICodeAPIBaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, labels, want string
+	}{
+		{"valid labels", `{"prompt_id":"keep:case","request_id":"request 42","trajectory_id":"trace/t","ordinary":"Keep Value"}`, ""},
+		{"label array", `["not an object"]`, "labels must be a map of strings"},
+		{"numeric label", `{"request_id":3}`, "labels must be a map of strings"},
+		{"null label", `{"ordinary":null}`, "labels must be a map of strings"},
+		{"invalid correlation header", `{"trajectory_id":"line one\nline two"}`, "invalid correlation label"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &model.Config{AuthType: model.AuthTypeAntigravityOAuth, CustomRequestRules: &model.CustomRequestRules{
+				Body: []model.CustomBodyRule{{Action: model.RuleActionOverride, Path: "request.labels", Value: json.RawMessage(tc.labels)}},
+			}}
+			var server Server
+			out, _, err := server.prepareTranslatedUpstreamBody(cfg, protocol.Gemini, "/v1alpha:generateContent",
+				"test-model", []byte(`{"request":{"contents":[]}}`), nil, "", http.Header{"Content-Type": {"application/json"}},
+				false, target, false, protocol.Gemini)
+			if tc.want == "" {
+				if err != nil || gjson.GetBytes(out, "request.labels").Raw != tc.labels {
+					t.Fatalf("valid labels changed: request = %s, error = %v", out, err)
+				}
+				return
+			}
+			var translation *protocol.RequestTranslationError
+			if !errors.As(err, &translation) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want request translation failure containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief Check that AICode admission failures expose safe HTTP responses without sending inference.
+ * @param t Test context.
+ */
+func TestAICodeDiscoveryReturnsSafeHTTPFailure(t *testing.T) {
+	t.Parallel()
+	const requestedModel = "gemini-3-flash"
+	const unsafeDiagnostic = "opaque-private-discovery-detail"
+	retryAfter := time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)
+	for _, tc := range []struct {
+		name, failurePath, wantRPC, wantRetryAfter string
+		providerStatus, wantStatus                 int
+	}{
+		{"scope denied", "/token", "PERMISSION_DENIED", "", http.StatusBadRequest, http.StatusForbidden},
+		{"catalog rate limited", "/v1alpha:fetchConfig", "RESOURCE_EXHAUSTED", retryAfter, http.StatusTooManyRequests, http.StatusTooManyRequests},
+		{"model absent from catalog", "", "NOT_FOUND", "", http.StatusOK, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "aicode-admission", upstreamProtocol: "gemini", models: requestedModel,
+				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "broad-grant"),
+			}}, map[int]string{0: antigravityauth.AICodeAPIBaseURL})
+			env.server.antigravityService.ClientID = "aicode-test-client"
+			env.server.antigravityService.ClientSecret = "aicode-test-secret"
+			channels, err := env.store.ListConfigs(t.Context())
+			if err != nil || len(channels) != 1 {
+				t.Fatalf("list configured AICode channel: %v, %d entries", err, len(channels))
+			}
+			cfg := channels[0]
+			var calls []string
+			env.server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				path := req.URL.Path
+				calls = append(calls, path)
+				status := http.StatusOK
+				header := http.Header{"Content-Type": {"application/json"}}
+				var body string
+				switch path {
+				case "/token":
+					body = `{"access_token":"scoped","expires_in":3600,"scope":"` + antigravityauth.AICodeScope + `"}`
+					if path == tc.failurePath {
+						status = tc.providerStatus
+						body = `{"error":"invalid_scope","error_description":"` + unsafeDiagnostic + `"}`
+					}
+				case "/v1alpha:fetchLicenses":
+					body = `{"licenses":[{"userTier":"paid-tier"}]}`
+				case "/v1alpha:fetchConfig":
+					body = `{"availableExperiences":[{"name":"listed","model":{"modelId":"gemini-3-pro"},"surfaceConfig":{"clientModelEnumName":"MODEL_GOOGLE_GEMINI_3_0_PRO"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["listed"]}}}`
+					if path == tc.failurePath {
+						status = tc.providerStatus
+						header.Set("Retry-After", tc.wantRetryAfter)
+						body = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"` + unsafeDiagnostic + `"}}`
+					}
+				default:
+					t.Errorf("unexpected upstream call: %s %s", req.Method, path)
+					return nil, errors.New("unexpected upstream path")
+				}
+				return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, antigravityauth.AICodeAPIBaseURL+"/v1alpha:generateContent",
+				strings.NewReader(`{"model":"`+requestedModel+`","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := env.server.doUpstreamRequest(cfg, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := gjson.ParseBytes(body)
+			if resp.StatusCode != tc.wantStatus || root.Get("error.code").Int() != int64(tc.wantStatus) ||
+				root.Get("error.status").String() != tc.wantRPC || root.Get("error.message").String() == "" ||
+				bytes.Contains(body, []byte(unsafeDiagnostic)) {
+				t.Fatalf("HTTP %d, error %s, want HTTP %d (%s) with a safe JSON message", resp.StatusCode, body, tc.wantStatus, tc.wantRPC)
+			}
+			if got := resp.Header.Get("Retry-After"); got != tc.wantRetryAfter {
+				t.Errorf("Retry-After = %q, want %q", got, tc.wantRetryAfter)
+			}
+			wantCalls := []string{"/token"}
+			if tc.failurePath != "/token" {
+				wantCalls = append(wantCalls, "/v1alpha:fetchLicenses", "/v1alpha:fetchConfig")
+			}
+			if !slices.Equal(calls, wantCalls) {
+				t.Errorf("upstream calls = %v, want %v", calls, wantCalls)
 			}
 		})
 	}

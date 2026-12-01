@@ -936,6 +936,16 @@ func newAnthropicOAuthMetadataRequest(ctx context.Context, targetURL, accessToke
 	return req, nil
 }
 
+/**
+ * @brief Reads the Cloud Code quota summary using the broad account token.
+ * @param ctx Quota lookup context.
+ * @param client Channel-scoped transport.
+ * @param baseURL Selected channel endpoint.
+ * @param credential Broad Cloud Code credential including the project.
+ * @param userAgent Cloud Code User-Agent.
+ * @return Legacy quota summary; nil on failure.
+ * @return Invalid endpoint, missing credential, or upstream usage error.
+ */
 func requestAntigravityUsage(
 	ctx context.Context,
 	client *http.Client,
@@ -945,6 +955,12 @@ func requestAntigravityUsage(
 ) (*oauthUsageSummary, error) {
 	if client == nil || credential == nil || strings.TrimSpace(credential.AccessToken) == "" || strings.TrimSpace(credential.ProjectID) == "" {
 		return nil, errors.New("usage: Antigravity request is unavailable")
+	}
+	if err := antigravityauth.ValidateAICodeURL(baseURL); err != nil {
+		return nil, err
+	}
+	if antigravityauth.IsAICodeURL(baseURL) {
+		baseURL = antigravityDailyBaseURL
 	}
 	requestBody, err := json.Marshal(struct {
 		Project string `json:"project"`
@@ -2102,10 +2118,13 @@ func (s *Server) oauthUsageSummary(ctx context.Context, cfg *model.Config) (*oau
 		return summary, nil
 	case cfg.UsesAntigravityOAuth():
 		credential, err := s.antigravityCredentials.credentialWithMetadata(ctx, cfg)
+		if isAntigravityMetadataTOSViolation(err) {
+			return nil, errors.New("usage: Antigravity credential rejected: TOS_VIOLATION")
+		}
 		var refreshErr *codexCredentialRefreshError
 		if err != nil && (credential == nil || credential.ProjectID == "" || credential.AccessToken == "" ||
-			errors.As(err, &refreshErr) || isAntigravityMetadataTOSViolation(err)) {
-			return nil, oauthUsageCredentialRefreshError(err, "usage: Antigravity credential refresh failed")
+			errors.As(err, &refreshErr)) {
+			return nil, fmt.Errorf("usage: Antigravity credential refresh failed: %w", err)
 		}
 		baseURL := antigravityDailyBaseURL
 		if len(cfg.URLs) > 0 {

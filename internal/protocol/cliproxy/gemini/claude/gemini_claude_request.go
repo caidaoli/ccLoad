@@ -209,13 +209,11 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 					case "tool_use":
 						functionName := contentResult.Get("name").String()
 						toolUseID := contentResult.Get("id").String()
+						if functionName == "" {
+							functionName = toolNameFromClaudeToolUseID(toolUseID)
+						}
 						if toolUseID != "" && functionName != "" {
 							toolNameByID[toolUseID] = functionName
-						}
-						if toolUseID := contentResult.Get("id").String(); toolUseID != "" {
-							if derived := toolNameFromClaudeToolUseID(toolUseID); derived != "" {
-								functionName = derived
-							}
 						}
 						functionName = util.SanitizeFunctionName(functionName)
 						input := contentResult.Get("input")
@@ -330,7 +328,8 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 				}
 			}
 		}
-		out = translatorcommon.SetRawArrayItems(out, "contents", translatorcommon.MergeAdjacentGeminiContents(contentItems))
+		contentItems = translatorcommon.AlignGeminiFunctionResponses(translatorcommon.MergeAdjacentGeminiContents(contentItems))
+		out = translatorcommon.SetRawArrayItems(out, "contents", contentItems)
 		if len(contentItems) == 0 {
 			if systemInstruction := ojson.GetBytes(out, "systemInstruction"); systemInstruction.Exists() {
 				userContent := []byte(systemInstruction.Raw)

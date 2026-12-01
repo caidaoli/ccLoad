@@ -110,6 +110,51 @@ func TestConvertOpenAIResponsesRequestToClaude_ToolSearchNameIsCollisionSafe(t *
 	}
 }
 
+func TestConvertOpenAIResponsesRequestToClaude_ToolSearchCallIDCollision(t *testing.T) {
+	const model = "claude-sonnet-4-5"
+	request := codexToolSearchRequest(
+		`{"type":"function_call","call_id":"call:search","name":"exec_command","arguments":"{}"}`,
+		`{"type":"tool_search_call","call_id":"call_search","execution":"client","arguments":{"query":"lookup_order"}}`,
+		`{"type":"tool_search_output","call_id":"call_search","execution":"client","tools":[`+codexDeferredTool+`]}`,
+		`{"type":"function_call_output","call_id":"call:search","output":"command result"}`,
+	)
+
+	t.Run("enabled search shares the ID space", func(t *testing.T) {
+		ctx := WithClientToolSearch(context.Background(), true)
+		out, err := ConvertOpenAIResponsesRequestToClaudeWithCompatContext(ctx, model, request, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := ojson.ParseBytes(out)
+		functionID := parsed.Get("messages.0.content.0.id").String()
+		searchID := parsed.Get("messages.0.content.1.id").String()
+		if functionID == "" || functionID == searchID || searchID != "call_search" {
+			t.Fatalf("function ID = %q, search ID = %q; output=%s", functionID, searchID, out)
+		}
+		results := parsed.Get("messages.1.content")
+		if got := results.Get(`#(tool_use_id=="` + functionID + `").content`).String(); got != "command result" {
+			t.Fatalf("function result = %q; output=%s", got, out)
+		}
+		if got := results.Get(`#(tool_use_id=="call_search").content.0.tool_name`).String(); got != "lookup_order" {
+			t.Fatalf("search reference = %q; output=%s", got, out)
+		}
+	})
+
+	t.Run("disabled search leaves the ordinary ID available", func(t *testing.T) {
+		ctx := WithClientToolSearch(context.Background(), false)
+		out, err := ConvertOpenAIResponsesRequestToClaudeWithCompatContext(ctx, model, request, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed := ojson.ParseBytes(out)
+		uses := parsed.Get("messages.0.content").Array()
+		results := parsed.Get("messages.1.content").Array()
+		if len(uses) != 1 || len(results) != 1 || uses[0].Get("id").String() != "call_search" || results[0].Get("tool_use_id").String() != "call_search" {
+			t.Fatalf("disabled search interfered with ordinary tool replay: %s", out)
+		}
+	})
+}
+
 func TestConvertOpenAIResponsesRequestToClaude_ToolSearchOmitsDeferredTools(t *testing.T) {
 	req := convertToolSearchRequest(t, codexToolSearchRequest(codexUserTurn))
 	if got := strings.Join(claudeToolNamesOf(req), ","); got != "exec_command,tool_search,"+responsesDeferredAnchorName {

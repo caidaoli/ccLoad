@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ccLoad/internal/accioauth"
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codebuddyauth"
 	"ccLoad/internal/codexauth"
 	"ccLoad/internal/loomyauth"
@@ -961,6 +962,9 @@ func oauthRefreshTokenRejected(err error) bool {
 		return false
 	}
 	statusCode := endpointFailure.StatusCode()
+	if codexFailure != nil && codexFailure.authType == model.AuthTypeAntigravityOAuth {
+		return antigravityauth.IsTerminalOAuthGrantError(statusCode, endpointFailure.UpstreamResponseBody())
+	}
 	// A token endpoint 401 rejects the credential, including Vertex
 	// service-account grants minted before the first conversation request.
 	if statusCode == http.StatusUnauthorized {

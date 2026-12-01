@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	translatorcommon "ccLoad/internal/protocol/cliproxy/common"
 	geminicommon "ccLoad/internal/protocol/cliproxy/gemini/common"
@@ -43,6 +44,7 @@ type Params struct {
 	HasIncompleteToolCall        bool
 	LastSignatureTarget          string
 	LastThinkingSigned           bool
+	UsedToolIDs                  map[string]struct{}
 }
 
 const geminiMalformedFunctionCallErrorPayload = `{"type":"error","error":{"type":"api_error","message":"Gemini response finished with MALFORMED_FUNCTION_CALL"}}`
@@ -89,6 +91,67 @@ func resolveGeminiClaudeStopReason(finishReason string, sawToolCall bool) string
 // toolUseIDCounter provides a process-wide unique counter for tool use identifiers.
 var toolUseIDCounter uint64
 
+func nextGeminiClaudeFallbackToolUseID(toolName string) string {
+	prefix := strings.TrimSpace(toolName)
+	if prefix == "" {
+		prefix = "tool"
+	}
+	return util.SanitizeClaudeToolID(fmt.Sprintf("%s-%d_%d", prefix, time.Now().UnixNano(), atomic.AddUint64(&toolUseIDCounter, 1)))
+}
+
+func isValidPreservedClaudeToolUseID(rawID string) (string, bool) {
+	trimmed := strings.TrimSpace(rawID)
+	if trimmed == "" {
+		return "", false
+	}
+	sanitized := util.SanitizeClaudeToolID(trimmed)
+	if sanitized != trimmed || util.IsGeminiClaudeToolUseID(sanitized) {
+		return "", false
+	}
+	return sanitized, true
+}
+
+func resolveGeminiClaudeToolUseID(rawID, fallbackToolName string, used, reserved map[string]struct{}) string {
+	trimmed := strings.TrimSpace(rawID)
+	isOccupied := func(id string, allowFirstReserved bool) bool {
+		if used != nil {
+			if _, exists := used[id]; exists {
+				return true
+			}
+		}
+		if !allowFirstReserved && reserved != nil {
+			if _, exists := reserved[id]; exists {
+				return true
+			}
+		}
+		return false
+	}
+
+	if validID, ok := isValidPreservedClaudeToolUseID(trimmed); ok && !isOccupied(validID, true) {
+		cloned := strings.Clone(validID)
+		if used != nil {
+			used[cloned] = struct{}{}
+		}
+		return cloned
+	}
+
+	fallbackPrefix := fallbackToolName
+	if trimmed != "" {
+		sanitized := util.SanitizeClaudeToolID(trimmed)
+		if !util.IsGeminiClaudeToolUseID(sanitized) {
+			fallbackPrefix = sanitized
+		}
+	}
+	candidate := nextGeminiClaudeFallbackToolUseID(fallbackPrefix)
+	for isOccupied(candidate, false) {
+		candidate = nextGeminiClaudeFallbackToolUseID(fallbackPrefix)
+	}
+	if used != nil {
+		used[candidate] = struct{}{}
+	}
+	return candidate
+}
+
 // ConvertGeminiResponseToClaude performs sophisticated streaming response format conversion.
 // This function implements a complex state machine that translates backend client responses
 // into Claude-compatible Server-Sent Events (SSE) format. It manages different response types
@@ -115,6 +178,7 @@ func ConvertGeminiResponseToClaude(_ context.Context, modelName string, original
 			ToolNameMap:      util.UnambiguousToolNameMapFromClaudeRequest(originalRequestRawJSON),
 			SanitizedNameMap: util.SanitizedToolNameMap(originalRequestRawJSON),
 			SawToolCall:      false,
+			UsedToolIDs:      make(map[string]struct{}),
 		}
 	}
 
@@ -380,7 +444,7 @@ func ConvertGeminiResponseToClaude(_ context.Context, modelName string, original
 						continue
 					}
 					upstreamID := translatorcommon.VertexFunctionCallID(functionCallResult)
-					toolID := util.SanitizeClaudeToolID(fmt.Sprintf("%s-%d", upstreamToolName, atomic.AddUint64(&toolUseIDCounter, 1)))
+					toolID := resolveGeminiClaudeToolUseID(upstreamID, upstreamToolName, p.UsedToolIDs, nil)
 					active := translatorcommon.NewVertexStreamingToolCall(rawToolName, clientToolName, upstreamID, toolID, 0)
 					if len(originalRequestRawJSON) > 0 {
 						toolNameForClean := clientToolName
@@ -461,8 +525,9 @@ func ConvertGeminiResponseToClaude(_ context.Context, modelName string, original
 
 				p.CurrentToolName = clientToolName
 				p.CurrentToolIsParameterless = util.ClaudeToolIsParameterless(clientToolName, originalRequestRawJSON)
+				toolID := resolveGeminiClaudeToolUseID(translatorcommon.VertexFunctionCallID(functionCallResult), upstreamToolName, p.UsedToolIDs, nil)
 				data := []byte(fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":"","name":"","input":{}}}`, p.ResponseIndex))
-				data, _ = ojson.SetBytes(data, "content_block.id", util.SanitizeClaudeToolID(fmt.Sprintf("%s-%d", upstreamToolName, atomic.AddUint64(&toolUseIDCounter, 1))))
+				data, _ = ojson.SetBytes(data, "content_block.id", toolID)
 				data, _ = ojson.SetBytes(data, "content_block.name", clientToolName)
 				appendEvent("content_block_start", string(data))
 
@@ -577,6 +642,18 @@ func ConvertGeminiResponseToClaudeNonStream(_ context.Context, modelName string,
 	hasVisibleOutput := false
 	lastSignatureTarget := ""
 	lastBlockSignedThinking := false
+	usedToolIDs := make(map[string]struct{})
+	reservedToolIDs := make(map[string]struct{})
+	if parts.IsArray() {
+		parts.ForEach(func(_, part ojson.Result) bool {
+			if !part.Get("thought").Bool() {
+				if id, ok := isValidPreservedClaudeToolUseID(translatorcommon.VertexFunctionCallID(part.Get("functionCall"))); ok {
+					reservedToolIDs[id] = struct{}{}
+				}
+			}
+			return true
+		})
+	}
 	var blocks [][]byte
 
 	flushText := func() {
@@ -691,8 +768,9 @@ func ConvertGeminiResponseToClaudeNonStream(_ context.Context, modelName string,
 				upstreamToolName := functionCall.Get("name").String()
 				upstreamToolName = util.RestoreSanitizedToolName(sanitizedNameMap, upstreamToolName)
 				clientToolName := util.MapToolName(toolNameMap, upstreamToolName)
+				toolID := resolveGeminiClaudeToolUseID(translatorcommon.VertexFunctionCallID(functionCall), upstreamToolName, usedToolIDs, reservedToolIDs)
 				toolBlock := []byte(`{"type":"tool_use","id":"","name":"","input":{}}`)
-				toolBlock, _ = ojson.SetBytes(toolBlock, "id", util.SanitizeClaudeToolID(fmt.Sprintf("%s-%d", upstreamToolName, atomic.AddUint64(&toolUseIDCounter, 1))))
+				toolBlock, _ = ojson.SetBytes(toolBlock, "id", toolID)
 				toolBlock, _ = ojson.SetBytes(toolBlock, "name", clientToolName)
 				inputRaw := "{}"
 				if args := functionCall.Get("args"); args.Exists() && ojson.Valid(args.Raw) && args.IsObject() {

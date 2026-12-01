@@ -400,7 +400,15 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 		s.InvalidateChannelListCache()
 	})
 	s.antigravityService = antigravityauth.NewService(s.antigravityClient)
-	// ANTIGRAVITY_URL 重启生效；非空时 Cloud Code 元数据请求与数据请求同源。
+	clientID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_OAUTH_CLIENT_ID"))
+	clientSecret := strings.TrimSpace(os.Getenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET"))
+	if (clientID == "") != (clientSecret == "") {
+		log.Fatal("[FATAL] ANTIGRAVITY_OAUTH_CLIENT_ID 和 ANTIGRAVITY_OAUTH_CLIENT_SECRET 必须同时设置")
+	}
+	if clientID != "" {
+		s.antigravityService.ClientID, s.antigravityService.ClientSecret = clientID, clientSecret
+	}
+	// ANTIGRAVITY_URL 重启生效。选择 AICode 时，Cloud Code 的项目、额度和续接仍使用 Cloud Code 端点。
 	if baseURL := strings.TrimSpace(configService.GetString(config.AntigravityURLSettingKey, "")); baseURL != "" {
 		s.antigravityService.DailyAPIBaseURL = baseURL
 	}

@@ -604,7 +604,11 @@ func ConvertAntigravityResponseToClaudeNonStream(_ context.Context, _ string, or
 
 	root := ojson.ParseBytes(rawJSON)
 	var usage translatorcommon.GeminiUsageSnapshot
-	hasUsage := usage.Merge(root.Get("response.usageMetadata")) || usage.Merge(root.Get("response.cpaUsageMetadata"))
+	usageMetadata := root.Get("response.usageMetadata")
+	if !usageMetadata.IsObject() {
+		usageMetadata = root.Get("usageMetadata")
+	}
+	hasUsage := usage.Merge(usageMetadata) || usage.Merge(root.Get("response.cpaUsageMetadata"))
 
 	responseJSON := []byte(`{"id":"","type":"message","role":"assistant","model":"","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}`)
 	responseJSON, _ = ojson.SetBytes(responseJSON, "id", translatorcommon.GeminiClaudeMessageID(root.Get("response.responseId")))

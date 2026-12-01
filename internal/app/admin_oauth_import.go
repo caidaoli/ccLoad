@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -602,11 +603,24 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
-		if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(antigravityChannelBaseName(credential))]; exists {
-			prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
+		service := *s.antigravityService
+		baseURL := service.DailyAPIBaseURL
+		if err := antigravityauth.ValidateAICodeURL(baseURL); err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
-		credential, err = s.antigravityService.CompleteCredential(ctx, credential)
+		var models []string
+		usingAICode := antigravityauth.IsAICodeURL(baseURL)
+		if usingAICode {
+			service.Client = s.antigravityClient
+			models, err = service.FetchAvailableModels(ctx, baseURL, credential)
+		} else {
+			if existingName, exists := existingNames[normalizeOAuthCredentialChannelName(antigravityChannelBaseName(credential))]; exists {
+				prepared.Result.Status, prepared.Result.ChannelName = "skipped", existingName
+				return prepared
+			}
+			credential, err = service.CompleteCredential(ctx, credential)
+		}
 		if err != nil {
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
@@ -616,10 +630,14 @@ func (s *Server) prepareOAuthCredentialImportFile(
 			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
 			return prepared
 		}
+		if !usingAICode {
+			models = antigravityAccountModels(ctx, &service, credential)
+		}
 		prepared.ChannelName = antigravityChannelBaseName(credential)
-		prepared.Config = newAntigravityOAuthChannel(
-			prepared.ChannelName, credentialJSON, antigravityAccountModels(ctx, s.antigravityService, credential),
-		)
+		prepared.Config = newAntigravityOAuthChannel(prepared.ChannelName, credentialJSON, models)
+		if usingAICode {
+			prepared.Config.URLs[0].URL = baseURL
+		}
 	case xaiauth.ChannelType:
 		credential, err := xaiauth.ParseCredential(file.Raw)
 		if err != nil {
@@ -809,6 +827,31 @@ func (s *Server) commitPreparedOAuthCredentialImport(
 			}
 			stored, parseErr := accioauth.ParseCredential([]byte(cfg.OAuthCredential))
 			if parseErr == nil && accioIdentityMatches(stored, credential) {
+				prepared.Result.Status, prepared.Result.ChannelName = "skipped", cfg.Name
+				return prepared.Result
+			}
+		}
+		prepared.ChannelName = uniqueChannelName(configs, prepared.ChannelName)
+		prepared.Config.Name = prepared.ChannelName
+	}
+	if prepared.Provider == antigravityauth.ChannelType && usesOnlyAICodeURLs(prepared.Config.URLs) {
+		credential, err := antigravityauth.ParseCredential([]byte(prepared.Config.OAuthCredential))
+		if err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
+			return prepared.Result
+		}
+		configs, err := s.store.ListConfigs(ctx)
+		if err != nil {
+			prepared.Result.Status, prepared.Result.Error = "failed", err.Error()
+			return prepared.Result
+		}
+		urls := prepared.Config.GetURLs()
+		for _, cfg := range configs {
+			if !cfg.UsesAntigravityOAuth() || !slices.Equal(cfg.GetURLs(), urls) || !sameAntigravityRefreshToken(cfg.OAuthCredential, prepared.Config.OAuthCredential) {
+				continue
+			}
+			stored, err := antigravityauth.ParseCredential([]byte(cfg.OAuthCredential))
+			if err == nil && stored.AuthMode == credential.AuthMode && stored.QuotaProject == credential.QuotaProject {
 				prepared.Result.Status, prepared.Result.ChannelName = "skipped", cfg.Name
 				return prepared.Result
 			}

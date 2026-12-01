@@ -556,7 +556,11 @@ func isLargeJSONStringField(key string) bool {
 	return key == "result" || key == "partial_image_b64" || key == "b64_json"
 }
 
-// parseBuffer 解析缓冲区中的SSE事件（增量解析）
+/**
+ * @brief 增量处理缓冲区中的完整 SSE 行。
+ * @return 已处理的事件错误由解析状态保留。
+ * @details 保留尚未接收完整的行；Gemini 也接收 SSE 中的裸 Google RPC JSON 错误。
+ */
 func (p *sseUsageParser) parseBuffer() error {
 	bufData := p.buffer.Bytes()
 	offset := 0
@@ -584,6 +588,12 @@ func (p *sseUsageParser) parseBuffer() error {
 		} else if after0, ok0 := strings.CutPrefix(line, "data:"); ok0 {
 			dataLine := strings.TrimSpace(after0)
 			p.dataLines = append(p.dataLines, dataLine)
+		} else if p.upstreamProtocol == util.ProtocolGemini && len(p.dataLines) == 0 &&
+			strings.HasPrefix(line, "{") && isErrorPayload(line, false) {
+			// Google RPC errors may be bare JSON lines inside a Gemini SSE response.
+			if err := p.parseEvent("error", line); err != nil {
+				log.Printf("[WARN] Gemini 流错误解析失败: %v", err)
+			}
 		} else if line == "" && len(p.dataLines) > 0 {
 			// 事件结束，解析数据
 			if err := p.parseEvent(p.eventType, strings.Join(p.dataLines, "\n")); err != nil {

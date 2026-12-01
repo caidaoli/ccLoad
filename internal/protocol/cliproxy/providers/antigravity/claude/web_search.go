@@ -3,7 +3,9 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
@@ -351,6 +353,9 @@ func parseWebSearchGroundingSupports(groundingMetadata ojson.Result) []webSearch
 		}
 		supports = append(supports, parsed)
 	}
+	sort.SliceStable(supports, func(i, j int) bool {
+		return supports[i].StartIndex < supports[j].StartIndex
+	})
 	return supports
 }
 
@@ -362,51 +367,32 @@ func buildWebSearchCitedTextBlocks(textContent string, supports []webSearchGroun
 		return []webSearchCitedTextBlock{{Text: textContent}}
 	}
 
-	textBytes := []byte(textContent)
 	blocks := make([]webSearchCitedTextBlock, 0, len(supports)+1)
-	lastEnd := int64(0)
+	lastEnd := 0
+	limit := int64(len(textContent))
 	for _, support := range supports {
-		if len(support.ChunkURLs) == 0 || support.EndIndex <= lastEnd {
+		start := int(min(max(support.StartIndex, 0), limit))
+		end := int(min(max(support.EndIndex, 0), limit))
+		if len(support.ChunkURLs) == 0 || end <= start || end <= lastEnd {
 			continue
 		}
-		if support.StartIndex > lastEnd {
-			start := int(lastEnd)
-			end := min(int(support.StartIndex), len(textBytes))
-			if start < end {
-				blocks = append(blocks, webSearchCitedTextBlock{Text: string(textBytes[start:end])})
-			}
+		if start > lastEnd {
+			blocks = append(blocks, webSearchCitedTextBlock{Text: textContent[lastEnd:start]})
 		}
-
-		citedStart := support.StartIndex
-		if citedStart < lastEnd {
-			citedStart = lastEnd
-		}
-		citedText := ""
-		if citedStart < support.EndIndex {
-			start := min(int(citedStart), len(textBytes))
-			end := min(int(support.EndIndex), len(textBytes))
-			if start < end {
-				citedText = string(textBytes[start:end])
-			}
-		}
-		if citedText != "" {
-			citation := map[string]any{
+		citedText := textContent[max(start, lastEnd):end]
+		blocks = append(blocks, webSearchCitedTextBlock{
+			Text: citedText,
+			Citations: []map[string]any{{
 				"type":       "web_search_result_location",
 				"cited_text": citedText,
 				"url":        support.ChunkURLs[0],
 				"title":      support.ChunkTitle,
-			}
-			blocks = append(blocks, webSearchCitedTextBlock{
-				Text:      citedText,
-				Citations: []map[string]any{citation},
-			})
-		}
-		if support.EndIndex > lastEnd {
-			lastEnd = support.EndIndex
-		}
+			}},
+		})
+		lastEnd = end
 	}
-	if int(lastEnd) < len(textBytes) {
-		blocks = append(blocks, webSearchCitedTextBlock{Text: string(textBytes[lastEnd:])})
+	if lastEnd < len(textContent) {
+		blocks = append(blocks, webSearchCitedTextBlock{Text: textContent[lastEnd:]})
 	}
 	return blocks
 }
@@ -507,5 +493,5 @@ func splitRunesForWebSearch(text string, chunkSize int) []string {
 }
 
 func newClaudeWebSearchToolUseID() string {
-	return fmt.Sprintf("srvtoolu_%d", time.Now().UnixNano())
+	return fmt.Sprintf("srvtoolu_%d_%d", time.Now().UnixNano(), atomic.AddUint64(&toolUseIDCounter, 1))
 }

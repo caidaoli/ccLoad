@@ -136,13 +136,15 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | `XAI_BASE_URL` | 空 | xAI OAuth 渠道的全局 API 根地址（通常以 `/v1` 结尾；官方默认 `https://cli-chat-proxy.grok.com/v1`） |
 | `ANTIGRAVITY_URL` | 空 | Antigravity OAuth 渠道的全局上游地址（官方默认 `https://daily-cloudcode-pa.googleapis.com`，备用 `https://cloudcode-pa.googleapis.com`） |
 
+要让单个 Antigravity 渠道使用 AICode v1alpha，在该渠道的 Gemini 上游 URL 填 `https://aicode.googleapis.com`。全局 `ANTIGRAVITY_URL` 非空时优先于渠道 URL。个人账号须通过 Google 的付费许可检查。企业账号使用 `https://businessaicode.googleapis.com`，导入的凭据须包含 `quota_project` 和 `auth_mode`（`business_licensed_enterprise` 或 `business_agent_platform_paygo`）。在渠道页面获取模型，从该账号的目录中选择。若 Google 拒绝 `auth/aicode`，请用同一 OAuth 客户端重新授权该渠道。首段使用仅限 AICode 的令牌；Google 要求续接时，ccLoad 用同一账号访问 Cloud Code。额度查询也走 Cloud Code。
+
 `request_body_memory_budget_bytes` 由所有进行中的 HTTP 代理请求共用，计入保留至 handler 完成的正文缓冲、读取扩容瞬间的新旧缓冲，以及按请求内容编码预留的解码工作区。预算不足返回 HTTP 503 和 `Retry-After: 1`；单请求体积超限仍返回 413。即使未超过单请求上限，请求仍可能超过共享预算。默认 512 MiB 可按部署内存调整。该预算不含协议改写、响应或 WebSocket 会话记录（已有独立预算），也不是进程总堆内存上限。
 
 分协议超时按“实际转发到的上游协议”生效：协议转换后转发到 OpenAI，就读取 `openai_*_timeout`；对应值为 `0` 时回退全局超时。
 
 渠道定时检测是渠道级配置而非全局配置：渠道编辑器持有 `scheduled_check_enabled`、`scheduled_check_interval_minutes`（1–1440，默认 `300`）和 `scheduled_check_start_time`（`HH:MM`，默认 `00:00`），每个渠道可按各自节奏检测。旧的全局设置 `channel_check_interval_hours` 已移除：升级后首次启动会把它的值折算进每个渠道的间隔，并删除该行记录。
 
-四个 OAuth 全局上游地址默认为空，表示使用各提供商官方地址。设置后，对应 OAuth 渠道的数据请求、模型发现、渠道测试和额度查询只使用该全局地址并忽略渠道 URL；OAuth 授权和 Token 交换/刷新仍走提供商官方地址，API Key 渠道不受影响。
+四个 OAuth 全局上游地址默认为空，表示使用各提供商官方地址。设置后，对应 OAuth 渠道的数据请求、模型发现、渠道测试和额度查询（AICode 的 Cloud Code 操作见上文）使用该全局地址并忽略渠道 URL；OAuth 授权和 Token 交换/刷新仍走提供商官方地址，API Key 渠道不受影响。
 
 ### 渠道动态排序说明
 

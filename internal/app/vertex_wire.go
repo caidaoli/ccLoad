@@ -176,12 +176,16 @@ func injectVertexAuthHeaders(req *http.Request, accessToken string) {
 	}
 }
 
-// prepareVertexRequestBody adapts a Gemini body to what Vertex requires but the
-// Gemini API tolerates. Only Responses (Codex) clients carry tool call IDs.
-func prepareVertexRequestBody(body []byte, responsesClient bool) []byte {
+/**
+ * @brief 调整发往 Vertex 的 Gemini 请求正文。
+ * @param body 已转换和应用渠道规则的正文。
+ * @param client 原始客户端协议。
+ * @return 补全 Content 角色，并移除 Chat 和 Responses 转换器附加的 Vertex 不支持的工具 ID。
+ */
+func prepareVertexRequestBody(body []byte, client protocol.Protocol) []byte {
 	body = normalizeVertexContentRoles(body)
-	if responsesClient {
-		body = stripVertexResponsesToolCallIDs(body)
+	if client == protocol.OpenAI || client == protocol.Codex {
+		body = stripVertexOpenAIToolCallIDs(body)
 	}
 	return body
 }
@@ -218,10 +222,12 @@ func normalizeVertexContentRoles(body []byte) []byte {
 	return body
 }
 
-// stripVertexResponsesToolCallIDs removes the OpenAI Responses call IDs the
-// Responses-to-Gemini translator keeps on functionCall/functionResponse parts;
-// Vertex rejects them (CLIProxyAPI StripVertexOpenAIResponsesToolCallIDs).
-func stripVertexResponsesToolCallIDs(body []byte) []byte {
+/**
+ * @brief 移除 Vertex 拒绝的 OpenAI 工具调用和结果 ID。
+ * @param body Gemini 请求正文。
+ * @return 移除 functionCall.id 和 functionResponse.id 后的正文。
+ */
+func stripVertexOpenAIToolCallIDs(body []byte) []byte {
 	contents := gjson.GetBytes(body, "contents")
 	if !contents.IsArray() {
 		return body

@@ -217,12 +217,15 @@ type channelTestWireRequest struct {
 	body    []byte
 }
 
-type channelTestAccioWireContextKey struct{}
+/**
+ * @brief Carries the channel test plan to providers that finalize requests during transport.
+ */
+type channelTestWireContextKey struct{}
 
 // captureAccioWireRequest records the native request after provider identity and
 // body rules have been applied, without changing the logical request used by retries.
 func captureAccioWireRequest(req *http.Request) {
-	plan, _ := req.Context().Value(channelTestAccioWireContextKey{}).(*channelTestRequestPlan)
+	plan, _ := req.Context().Value(channelTestWireContextKey{}).(*channelTestRequestPlan)
 	if plan == nil || req.GetBody == nil {
 		return
 	}
@@ -244,6 +247,17 @@ func captureAccioWireRequest(req *http.Request) {
 	if headers.Get("utdid") != "" {
 		headers.Set("utdid", "******")
 	}
+	plan.captureWireRequest(req, headers, body)
+}
+
+/**
+ * @brief Record the finalized provider request in the channel test view and optional debug capture.
+ * @param req Outbound request supplying the actual HTTP method and URL.
+ * @param headers Final outbound headers. The capture masks credentials.
+ * @param body Final outbound body. The caller masks any credentials embedded in JSON.
+ * @note Stores the body in the test view and clones it for debug capture.
+ */
+func (plan *channelTestRequestPlan) captureWireRequest(req *http.Request, headers http.Header, body []byte) {
 	plan.wireRequest = &channelTestWireRequest{
 		url: req.URL.String(), headers: maskSensitiveHeaderMap(flattenHeader(headers)), body: body,
 	}
@@ -867,7 +881,8 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 	)
 	statusCode, _ := getResultInt(testResult["status_code"])
 	trial := cfg.UsesZAIOAuth() && (testReq.ZAI.Trial || isZAITrialModel(testReq.Model))
-	if cfg.UsesOAuth() && statusCode == http.StatusUnauthorized && canRemintOAuthChannelTest(cfg) && !trial && testResult["response_committed"] != true {
+	scopedAICode := cfg.UsesAntigravityOAuth() && antigravityauth.IsAICodeURL(getResultString(testResult, "base_url"))
+	if cfg.UsesOAuth() && statusCode == http.StatusUnauthorized && !scopedAICode && canRemintOAuthChannelTest(cfg) && !trial && testResult["response_committed"] != true {
 		refreshedCfg, refreshedSelection, handled, refreshErr := s.prepareRejectedOAuthChannelTestAuth(
 			c.Request.Context(), cfg, oauthCredentialTestAccessToken(cfg, runtimeCfg, keySelection),
 		)
@@ -1215,6 +1230,9 @@ func (s *Server) prepareOAuthChannelTestAuthForRejectedToken(
 		selection.requestCredential = credential.AccessToken
 		return runtime, selection, true, nil
 	case cfg.UsesAntigravityOAuth():
+		if usesOnlyAICodeURLs(cfg.URLs) {
+			return cfg, selection, true, nil
+		}
 		var credential *antigravityauth.Credential
 		var err error
 		switch mode {
@@ -2625,7 +2643,7 @@ func (s *Server) buildTestUpstreamRequestPlan(
 		}
 	}
 	if vertexWire {
-		requestPlan.requestBody = prepareVertexRequestBody(requestPlan.requestBody, requestPlan.clientProtocol == string(protocol.Codex))
+		requestPlan.requestBody = prepareVertexRequestBody(requestPlan.requestBody, callerProtocol)
 	} else if upstreamProtocolValue == protocol.Gemini && !cfgForBuild.UsesAntigravityOAuth() && isGeminiAPIURL(parsedTestURL) {
 		requestPlan.requestBody = cliproxysignature.SanitizeVertexSignaturesForNonVertex(requestPlan.requestBody, "contents")
 	}
@@ -2853,8 +2871,8 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 		}
 		requestPlan.debugCapture.markProtocolTransform(extractRequestPath(requestPlan.clientURL), originalHeaders, requestPlan.clientBody)
 	}
-	if cfgForBuild.UsesAccioOAuth() {
-		req = req.WithContext(context.WithValue(req.Context(), channelTestAccioWireContextKey{}, requestPlan))
+	if cfgForBuild.UsesAccioOAuth() || cfgForBuild.UsesAntigravityOAuth() && antigravityauth.IsAICodeURL(req.URL.String()) {
+		req = req.WithContext(context.WithValue(req.Context(), channelTestWireContextKey{}, requestPlan))
 	}
 
 	return req, nil

@@ -1,0 +1,209 @@
+package antigravityauth
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testAICodeCatalog = `{
+	"agySurfaceConfig":{"agentExperiences":{"experienceNames":["agent"],"defaultExperience":"agent"}},
+	"availableExperiences":[
+		{"name":"agent","model":{"modelId":"gemini-4-carbon-high"},"surfaceConfig":{"clientModelEnumName":"MODEL_PLACEHOLDER_M660"}},
+		{"name":"disabled","model":{"model_id":"blocked-model"},"surface_config":{"disabled":true}}
+	],
+	"available_models":[
+		{"modelName":"models/gemini-4-carbon-high"},
+		{"modelId":"blocked-model"},
+		{"model_id":"flash-extra"},
+		{"model_id":"internal-model","visibility":"INTERNAL"}
+	]
+}`
+
+/**
+ * @brief Runs catalog HTTP requests against a controlled transport.
+ */
+type aicodeCatalogTransport func(*http.Request) (*http.Response, error)
+
+/**
+ * @brief Intercepts a catalog HTTP request.
+ * @param req Outbound API or OAuth request.
+ * @return Mocked provider response.
+ * @return Transport error when provided by the test.
+ */
+func (f aicodeCatalogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+/**
+ * @brief Ensure OAuth discovery uses distinct grants on the token, AICode, and Cloud Code endpoints.
+ * @param t Test context.
+ */
+func TestServiceFetchAvailableModelsUsesScopedAICodeGrant(t *testing.T) {
+	var paths []string
+	service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+		paths = append(paths, req.URL.String())
+		var response string
+		switch req.URL.Path {
+		case "/token":
+			if err := req.ParseForm(); err != nil || req.Form.Get("scope") != AICodeScope || req.Form.Get("refresh_token") != "account-grant" {
+				t.Fatalf("invalid scoped token request: %v, %s", err, req.Form)
+			}
+			response = `{"scope":"` + AICodeScope + `","access_token":"scoped-token","expires_in":3600}`
+		case "/v1alpha:fetchLicenses", "/v1alpha:fetchConfig":
+			if req.Method != http.MethodGet || req.URL.Host != "aicode.googleapis.com" || req.Header.Get("Authorization") != "Bearer scoped-token" {
+				t.Fatalf("invalid AICode metadata request: %s %s %v", req.Method, req.URL, req.Header)
+			}
+			if req.URL.Path == "/v1alpha:fetchLicenses" {
+				response = `{"licenses":[{"user_tier":"paid-tier"}]}`
+			} else {
+				response = testAICodeCatalog
+			}
+		case "/v1internal:loadCodeAssist":
+			if req.URL.Host != "daily-cloudcode-pa.googleapis.com" || req.Header.Get("Authorization") != "Bearer broad-token" {
+				t.Fatalf("invalid Cloud Code metadata request: %s %v", req.URL, req.Header)
+			}
+			response = `{"cloudaicompanionProject":"legacy-project"}`
+		default:
+			t.Fatalf("unexpected upstream request to %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response))}, nil
+	})})
+	service.ClientID, service.ClientSecret = "project-client", "synthetic-pass"
+	service.DailyAPIBaseURL = AICodeAPIBaseURL
+	account := &Credential{AccessToken: "broad-token", RefreshToken: "account-grant"}
+	models, err := service.FetchAvailableModels(t.Context(), service.DailyAPIBaseURL, account)
+	if err != nil || !slices.Equal(models, []string{"flash-extra", "gemini-4-carbon-high"}) {
+		t.Fatalf("catalog = %v, err = %v", models, err)
+	}
+	project, err := service.FetchProjectID(t.Context(), account.AccessToken)
+	if err != nil || project != "legacy-project" {
+		t.Fatalf("project = %q, err = %v", project, err)
+	}
+	if len(paths) != 4 {
+		t.Fatalf("requests = %v", paths)
+	}
+}
+
+/**
+ * @brief Verify consumer license, official origin, and business billing boundaries.
+ * @param t Test context.
+ */
+func TestServiceFetchAICodeCatalogAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, mode, project, license, wantHeader string
+		wantCalls                                      int
+		wantError                                      string
+		topLevelLicense                                bool
+	}{
+		{name: "consumer", base: AICodeAPIBaseURL, license: "paid-tier", wantCalls: 2},
+		{name: "consumer top-level tier", base: AICodeAPIBaseURL, license: "paid-tier", wantCalls: 2, topLevelLicense: true},
+		{name: "free consumer", base: AICodeAPIBaseURL, license: "free-tier", wantCalls: 1, wantError: "no verified paid license"},
+		{name: "unknown endpoint", base: "https://aicode.googleapis.com.example.org", wantError: "not an official"},
+		{name: "plaintext endpoint", base: "http://aicode.googleapis.com", wantError: "require HTTPS"},
+		{name: "account lacking enterprise grant", base: BusinessAICodeAPIBaseURL, wantError: "requires a configured business"},
+		{name: "enterprise lacking billing project", base: BusinessAICodeAPIBaseURL, mode: AICodeAuthModeBusinessLicensedEnterprise, wantError: "requires a configured business"},
+		{name: "enterprise licensed", base: BusinessAICodeAPIBaseURL, mode: AICodeAuthModeBusinessLicensedEnterprise, project: "billing-project", wantHeader: "billing-project", wantCalls: 1},
+		{name: "enterprise paygo", base: BusinessAICodeAPIBaseURL, mode: AICodeAuthModeBusinessAgentPlatformPaygo, project: "billing-project", wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if got := req.Header.Get("X-Goog-User-Project"); got != tc.wantHeader {
+					t.Fatalf("user project = %q, want %q", got, tc.wantHeader)
+				}
+				body := testAICodeCatalog
+				if req.URL.Path == "/v1alpha:fetchLicenses" {
+					body = `{"licenses":[{"userTier":"` + tc.license + `"}]}`
+					if tc.topLevelLicense {
+						body = `{"userTier":"` + tc.license + `"}`
+					}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})})
+			credential := &Credential{AuthMode: tc.mode, QuotaProject: tc.project, ProjectID: "legacy-project"}
+			catalog, err := service.FetchAICodeCatalog(t.Context(), tc.base, credential, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+			if tc.wantError == "" {
+				if err != nil || catalog.UserTier != tc.license || catalog.Experiences["gemini-4-carbon-high"] != "agent" {
+					t.Fatalf("catalog = %v, err = %v", catalog, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("error = %v, want %q", err, tc.wantError)
+			}
+			if calls != tc.wantCalls {
+				t.Fatalf("requests = %d, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+/**
+ * @brief Ensure that a redirect from an official endpoint never receives the scoped bearer.
+ * @param t Test context.
+ */
+func TestServiceFetchAICodeCatalogDoesNotFollowRedirect(t *testing.T) {
+	var calls int
+	service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Host != "aicode.googleapis.com" {
+			t.Fatalf("followed credential-bearing redirect: %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"https://aicode.googleapis.com.example.org/catalog"}},
+			Body:       http.NoBody,
+		}, nil
+	})})
+	_, err := service.FetchAICodeCatalog(t.Context(), AICodeAPIBaseURL, &Credential{}, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+	var status *MetadataError
+	if !errors.As(err, &status) || status.HTTPStatus != http.StatusTemporaryRedirect || calls != 1 {
+		t.Fatalf("requests = %d, error = %v", calls, err)
+	}
+}
+
+/**
+ * @brief Verify the catalog requires a live agent experience with a known model enum.
+ * @param t Test context.
+ */
+func TestServiceFetchAICodeCatalogRejectsMissingAgentExperience(t *testing.T) {
+	for _, body := range []string{
+		`{}`,
+		strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_PLACEHOLDER_M99999"),
+		strings.ReplaceAll(testAICodeCatalog, `"modelId":"gemini-4-carbon-high"`, `"modelId":"gemini-4-carbon-high","authorized":false`),
+	} {
+		service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})})
+		account := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project"}
+		catalog, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, account, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+		if err == nil || len(catalog.Models) != 0 {
+			t.Fatalf("invalid catalog published: %+v, err = %v; payload = %s", catalog, err, body)
+		}
+	}
+}
+
+/**
+ * @brief Reject HTTP 200 catalog payloads with an RPC error even when they also list models.
+ * @param t Test context.
+ */
+func TestServiceFetchAICodeCatalogRejectsInBandFailure(t *testing.T) {
+	for _, failure := range []string{
+		`{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private details"},`,
+		`{"response":{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private details"}},`,
+	} {
+		service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(failure + testAICodeCatalog[1:]))}, nil
+		})})
+		credential := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project"}
+		catalog, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, credential, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+		status, ok := errors.AsType[*MetadataError](err)
+		if !ok || status.HTTPStatus != http.StatusForbidden || len(catalog.Models) != 0 || strings.Contains(err.Error(), "private details") {
+			t.Fatalf("catalog = %+v, err = %v", catalog, err)
+		}
+	}
+}

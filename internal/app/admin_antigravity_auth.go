@@ -39,7 +39,7 @@ func createAntigravityChannel(
 		return nil, fmt.Errorf("list channels for Antigravity credential: %w", err)
 	}
 	for _, cfg := range configs {
-		if cfg == nil || !cfg.UsesAntigravityOAuth() || cfg.OAuthCredential == "" {
+		if cfg == nil || !cfg.UsesAntigravityOAuth() || cfg.OAuthCredential == "" || usesOnlyAICodeURLs(cfg.URLs) {
 			continue
 		}
 		existing, parseErr := antigravityauth.ParseCredential([]byte(cfg.OAuthCredential))
@@ -52,7 +52,7 @@ func createAntigravityChannel(
 				return nil, getErr
 			}
 			current, parseErr := antigravityauth.ParseCredential([]byte(currentCfg.OAuthCredential))
-			if parseErr != nil || !currentCfg.UsesAntigravityOAuth() || !sameAntigravityIdentity(current, credential) {
+			if parseErr != nil || !currentCfg.UsesAntigravityOAuth() || usesOnlyAICodeURLs(currentCfg.URLs) || !sameAntigravityIdentity(current, credential) {
 				return nil, errors.New("antigravity credential changed identity during reauthorization")
 			}
 			merged, mergeErr := current.MergeRefresh(credential)
@@ -85,8 +85,10 @@ func createAntigravityChannel(
 					return nil, errors.New("antigravity credential changed during model update")
 				}
 				expected := cfg.Clone()
-				cfg.ModelEntries = preserveConfiguredVariants(cfg.ModelEntries,
-					model.CarryModelPricing(cfg.ModelEntries, oauthModelEntries(models)))
+				if len(models) > 0 {
+					cfg.ModelEntries = preserveConfiguredVariants(cfg.ModelEntries,
+						model.CarryModelPricing(cfg.ModelEntries, oauthModelEntries(models)))
+				}
 				maxConcurrency := antigravityOAuthMaxConcurrency
 				matched, saveErr := store.UpdateModelStateIfSnapshotMatches(
 					ctx, expected, cfg.ModelEntries, cfg.ScheduledCheckModel, &maxConcurrency,
@@ -160,11 +162,21 @@ func antigravityOAuthAvailableModels(upstreamModels []string) []string {
 	return models
 }
 
-// antigravityAccountModels narrows the catalog to the models the account's
-// project serves. Authorization must not depend on discovery, so a failed
-// listing keeps the full catalog.
+/**
+ * @brief Discover model IDs when signing in to an Antigravity account.
+ * @param ctx OAuth flow context.
+ * @param service OAuth service for the configured endpoint.
+ * @param credential Authorized account.
+ * @return Available models, or nil if AICode discovery failed.
+ */
 func antigravityAccountModels(ctx context.Context, service *antigravityauth.Service, credential *antigravityauth.Credential) []string {
 	upstream, err := service.FetchAvailableModels(ctx, service.DailyAPIBaseURL, credential)
+	if antigravityauth.IsAICodeURL(service.DailyAPIBaseURL) || antigravityauth.ValidateAICodeURL(service.DailyAPIBaseURL) != nil {
+		if err != nil {
+			log.Printf("[WARN] Antigravity AICode 模型发现失败: %v", err)
+		}
+		return upstream
+	}
 	if err == nil {
 		if models := antigravityOAuthAvailableModels(upstream); len(models) > 0 {
 			return models
@@ -179,6 +191,9 @@ func sameAntigravityIdentity(a, b *antigravityauth.Credential) bool {
 	if a == nil || b == nil {
 		return false
 	}
+	if a.AuthMode != b.AuthMode || a.QuotaProject != b.QuotaProject {
+		return false
+	}
 	if a.Email != "" && b.Email != "" {
 		return strings.EqualFold(a.Email, b.Email)
 	}
@@ -189,6 +204,9 @@ func antigravityChannelBaseName(credential *antigravityauth.Credential) string {
 	identity := strings.TrimSpace(credential.Email)
 	if identity == "" {
 		identity = strings.TrimSpace(credential.ProjectID)
+	}
+	if identity == "" {
+		identity = credential.QuotaProject
 	}
 	if identity == "" {
 		identity = "OAuth"

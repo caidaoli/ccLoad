@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"ccLoad/internal/protocol"
+
+	"github.com/tidwall/gjson"
 )
 
 // HTTP状态码错误分类器
@@ -597,6 +599,16 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 		}
 	}
 
+	if statusCode == http.StatusTooManyRequests && IsBillingQuotaError(responseBody) {
+		classification := HTTPResponseClassification{
+			Level:             ErrorLevelKey,
+			CredentialScoped:  true,
+			KeyCooldownReason: "billing_quota",
+		}
+		classification.KeyCooldownUntil, classification.HasKeyCooldownUntil = ParseRetryAfter(headers, now)
+		return classification
+	}
+
 	// [INFO] 特殊处理：检测1308错误（可能以SSE error事件形式出现，HTTP状态码是200）
 	// 1308错误表示达到使用上限，应该触发Key级冷却
 	if resetTime, has1308 := ParseResetTimeFrom1308Error(responseBody); has1308 {
@@ -867,6 +879,28 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 	// 包括:认证失败、权限不足、额度用尽、余额不足等
 	// 让handleProxyError根据渠道Key数量决定是否升级为渠道级
 	return HTTPResponseClassification{Level: ErrorLevelKey}
+}
+
+/**
+ * @brief 判断结构化错误是否表示 OpenAI API 账单余额或配额耗尽。
+ * @param body 上游 HTTP、SSE 或 WebSocket 错误 JSON。
+ * @return 顶层或错误对象含账单配额错误码时为 true。
+ */
+func IsBillingQuotaError(body []byte) bool {
+	if !gjson.ValidBytes(body) {
+		return false
+	}
+	for _, path := range [...]string{"", "error.", "body.error.", "response.error."} {
+		code := gjson.GetBytes(body, path+"code").Str
+		switch strings.ToLower(strings.TrimSpace(code)) {
+		case "insufficient_quota", "credit_balance_exhausted":
+			return true
+		}
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, path+"type").Str), "insufficient_quota") {
+			return true
+		}
+	}
+	return false
 }
 
 // IsTransientCapacityError recognizes structured turn/model admission failures.

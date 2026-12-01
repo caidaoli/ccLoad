@@ -268,6 +268,13 @@ func newCodexOAuthManager(service *codexauth.Service, store storage.Store, inval
 	}
 }
 
+/**
+ * @brief Creates a loopback OAuth manager for Antigravity and binds custom-client consent to PKCE.
+ * @param service Antigravity OAuth and account discovery service.
+ * @param store Channel persistence.
+ * @param invalidate Channel cache notification after a committed login.
+ * @return OAuth manager with the Antigravity callback and login flow.
+ */
 func newAntigravityOAuthManager(service *antigravityauth.Service, store storage.Store, invalidate func(int64)) *codexOAuthManager {
 	return &codexOAuthManager{
 		provider: "Antigravity", callbackPath: "/oauth-callback", listenAddr: antigravityOAuthCallbackAddr,
@@ -281,12 +288,19 @@ func newAntigravityOAuthManager(service *antigravityauth.Service, store storage.
 			flowService := *service
 			flowService.RedirectURI = redirectURI
 			flowService.Client = options.clientOr(flowService.Client)
-			authURL, err := flowService.AuthorizationLink(state)
+			var verifier string
+			if flowService.UsesCustomOAuthClient() {
+				verifier, err = antigravityauth.GenerateState()
+				if err != nil {
+					return "", "", nil, nil, err
+				}
+			}
+			authURL, err := flowService.AuthorizationLink(state, verifier)
 			if err != nil {
 				return "", "", nil, nil, err
 			}
 			exchange := func(ctx context.Context, code string) (any, error) {
-				return flowService.ExchangeCode(ctx, code)
+				return flowService.ExchangeCode(ctx, code, verifier)
 			}
 			commit := func(ctx context.Context, raw any) (int64, error) {
 				credential, ok := raw.(*antigravityauth.Credential)

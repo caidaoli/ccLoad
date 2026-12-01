@@ -237,6 +237,9 @@ func convertOpenAIRequestToGemini(modelName string, inputRawJSON []byte, _ bool)
 							continue
 						}
 						part := []byte(`{"functionCall":{"name":""}}`)
+						if functionID != "" {
+							part, _ = ojson.SetBytes(part, "functionCall.id", functionID)
+						}
 						part, _ = ojson.SetBytes(part, "functionCall.name", functionName)
 						part = translatorcommon.SetGeminiFunctionCallArguments(part, tc.Get("function.arguments").String(), "params")
 						part, _ = ojson.SetBytes(part, "thoughtSignature", openAIToolCallGeminiThoughtSignature(tc))
@@ -270,6 +273,9 @@ func convertOpenAIRequestToGemini(modelName string, inputRawJSON []byte, _ bool)
 					responseParts := make([][]byte, 0, len(toolCalls))
 					for _, call := range toolCalls {
 						part := []byte(`{"functionResponse":{"name":"","response":{"result":""}}}`)
+						if call.id != "" {
+							part, _ = ojson.SetBytes(part, "functionResponse.id", call.id)
+						}
 						part, _ = ojson.SetBytes(part, "functionResponse.name", call.name)
 						response := turnToolResponses[call.id]
 						if response == "" {

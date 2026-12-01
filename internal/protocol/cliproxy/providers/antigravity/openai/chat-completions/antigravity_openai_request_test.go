@@ -98,17 +98,11 @@ func TestConvertOpenAIRequestToAntigravity_ClaudeModelDropsEmptyAssistantTurnAft
 		]
 	}`
 
-	result, _ := ConvertOpenAIRequestToAntigravity("claude-sonnet-4-6", []byte(inputJSON), false)
-	contents := ojson.GetBytes(result, "request.contents").Array()
-	if len(contents) != 2 {
-		t.Fatalf("contents length = %d, want 2 (empty model turn dropped). Output: %s", len(contents), result)
+	result, err := ConvertOpenAIRequestToAntigravity("claude-sonnet-4-6", []byte(inputJSON), false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := contents[0].Get("role").String(); got != "user" {
-		t.Fatalf("contents[0].role = %q, want user. Output: %s", got, result)
-	}
-	if got := contents[1].Get("role").String(); got != "user" {
-		t.Fatalf("contents[1].role = %q, want user. Output: %s", got, result)
-	}
+	assertAntigravityOpenAIMergedUserText(t, result)
 }
 
 func TestConvertOpenAIRequestToAntigravityPreservesReasoningContent(t *testing.T) {
@@ -191,10 +185,22 @@ func TestConvertOpenAIRequestToAntigravitySkipsEmptyAssistantMessages(t *testing
 		]
 	}`
 
-	result, _ := ConvertOpenAIRequestToAntigravity("gemini-3-flash", []byte(inputJSON), true)
-	contents := ojson.GetBytes(result, "request.contents").Array()
-	if len(contents) != 2 {
-		t.Fatalf("contents length = %d, want 2. Output: %s", len(contents), result)
+	result, err := ConvertOpenAIRequestToAntigravity("gemini-3-flash", []byte(inputJSON), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAntigravityOpenAIMergedUserText(t, result)
+}
+
+func assertAntigravityOpenAIMergedUserText(t *testing.T, body []byte) {
+	t.Helper()
+	turns := ojson.GetBytesNoCopy(body, "request.contents").Array()
+	if len(turns) != 1 || turns[0].Get("role").String() != "user" {
+		t.Fatalf("expected one user turn after removing the empty assistant turn: %s", body)
+	}
+	parts := turns[0].Get("parts").Array()
+	if len(parts) != 2 || parts[0].Get("text").String() != "hi" || parts[1].Get("text").String() != "say ok" {
+		t.Fatalf("unexpected user text or ordering: %s", body)
 	}
 }
 

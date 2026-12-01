@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"ccLoad/internal/anthropicauth"
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codebuddyauth"
 	"ccLoad/internal/codexauth"
 	"ccLoad/internal/cursorauth"
@@ -1549,10 +1550,6 @@ func (s *Server) fetchAntigravityModelsWithURLFallback(
 		}
 	}
 
-	credential, err := s.antigravityCredentials.credential(ctx, cfg, false)
-	if err != nil {
-		return nil, fmt.Errorf("获取 Antigravity 凭证失败: %w", err)
-	}
 	service := *s.antigravityService
 	if client := s.getClientForChannel(cfg); client != nil {
 		service.Client = client
@@ -1571,6 +1568,7 @@ func (s *Server) fetchAntigravityModelsWithURLFallback(
 	sortedURLs = prioritizeDeclaredProtocolURLs(sortedURLs, cfg.URLs)
 
 	var lastErr error
+	var legacyCredential *antigravityauth.Credential
 	for _, sorted := range sortedURLs {
 		if sorted.idx < 0 || sorted.idx >= len(cfg.URLs) {
 			continue
@@ -1584,8 +1582,25 @@ func (s *Server) fetchAntigravityModelsWithURLFallback(
 		}
 
 		start := time.Now()
+		if err := antigravityauth.ValidateAICodeURL(sorted.url); err != nil {
+			return nil, err
+		}
+		usingAICode := antigravityauth.IsAICodeURL(sorted.url)
+		var credential *antigravityauth.Credential
+		var credentialErr error
+		if usingAICode {
+			credential, credentialErr = antigravityauth.ParseCredential([]byte(cfg.OAuthCredential))
+		} else {
+			if legacyCredential == nil {
+				legacyCredential, credentialErr = s.antigravityCredentials.credential(ctx, cfg, false)
+			}
+			credential = legacyCredential
+		}
+		if credentialErr != nil {
+			return nil, fmt.Errorf("获取 Antigravity 凭证失败: %w", credentialErr)
+		}
 		modelNames, fetchErr := service.FetchAvailableModels(ctx, sorted.url, credential)
-		if fetchErr == nil {
+		if fetchErr == nil && !usingAICode {
 			modelNames = antigravityOAuthAvailableModels(modelNames)
 			if len(modelNames) == 0 {
 				fetchErr = fmt.Errorf("上游未返回受支持的 Antigravity 模型")
@@ -1616,6 +1631,9 @@ func (s *Server) fetchAntigravityModelsWithURLFallback(
 			"获取模型列表失败(上游协议:%s, 规范化协议:%s, 数据来源:api): %w",
 			util.ProtocolGemini, util.ProtocolGemini, fetchErr,
 		)
+		if usingAICode {
+			return nil, lastErr
+		}
 		if selectorEnabled && shouldCooldownURLOnFetchModelsError(lastErr) {
 			s.urlSelector.CooldownURL(cfg.ID, sorted.url)
 		}
@@ -1932,6 +1950,9 @@ func shouldCooldownURLOnFetchModelsError(err error) bool {
 func parseFetchModelsStatus(err error) (statusCode int, headers http.Header, body string, ok bool) {
 	if statusErr, ok := errors.AsType[*util.ModelsHTTPError](err); ok {
 		return statusErr.StatusCode, statusErr.Header, string(statusErr.Body), true
+	}
+	if metadataErr, ok := errors.AsType[*antigravityauth.MetadataError](err); ok {
+		return metadataErr.HTTPStatus, nil, metadataErr.UpstreamResponseBody(), true
 	}
 	errMsg := err.Error()
 	matches := fetchModelsHTTPStatusPattern.FindStringSubmatch(errMsg)

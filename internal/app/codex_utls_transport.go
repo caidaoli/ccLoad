@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"ccLoad/internal/codexauth"
 	"ccLoad/internal/config"
 	"ccLoad/internal/httpwire"
 
@@ -71,6 +72,12 @@ func withChromeUTLS(req *http.Request) *http.Request {
 	return req.WithContext(context.WithValue(req.Context(), chromeUTLSContextKey{}, struct{}{}))
 }
 
+/**
+ * @brief 按上游请求选择 TLS 指纹或标准传输。
+ * @param req 包含传输选择与 OAuth 刷新信息的请求。
+ * @return 上游响应，请求失败时为 nil。
+ * @return 所选传输的错误。
+ */
 func (t *codexUTLSRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if isChromeUTLSRequest(req) {
 		return t.roundTripProtected(req)
@@ -78,7 +85,7 @@ func (t *codexUTLSRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	if isAnthropicNodeUTLSRequest(req) {
 		return t.anthropic.RoundTrip(req)
 	}
-	return t.fallback.RoundTrip(req)
+	return codexauth.RoundTripWithRefreshIsolation(t.fallback, req)
 }
 
 func isChromeUTLSRequest(req *http.Request) bool {

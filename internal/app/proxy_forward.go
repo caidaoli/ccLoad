@@ -355,7 +355,7 @@ func (s *Server) buildProxyRequest(
 		}
 	}
 	if vertexWire {
-		body = prepareVertexRequestBody(body, reqCtx != nil && reqCtx.transformPlan.ClientProtocol == protocol.Codex)
+		body = prepareVertexRequestBody(body, callerProtocol)
 	} else if upstreamProtocol == protocol.Gemini && !cfg.UsesAntigravityOAuth() && isGeminiAPIURL(parsedUpstreamURL) {
 		body = signature.SanitizeVertexSignaturesForNonVertex(body, "contents")
 	}
@@ -697,6 +697,14 @@ func (s *Server) prepareTranslatedUpstreamBody(
 	if !wireBodyRulesApplied && !isCodeBuddyChatRequest(cfg, upstreamProtocol) {
 		body = normalizeOpenAIChatMaxTokens(upstreamProtocol, requestPath, body)
 	}
+	if !wireBodyRulesApplied && cfg.UsesAntigravityOAuth() && target != nil && antigravityauth.IsAICodeURL(target.String()) {
+		business := antigravityauth.IsBusinessAICodeURL(target.String())
+		prepared, err := prepareAICodeEnvelope(requestModel, body, sourceBody, callerProtocol, business, headers.Get("Content-Type"), cfg.BodyRules())
+		if err != nil {
+			return nil, "", &protocol.RequestTranslationError{From: callerProtocol, To: upstreamProtocol, Err: err}
+		}
+		return prepared, "", nil
+	}
 	// Codex OAuth 的契约归一化会删除上游不接受的字段。这类请求的自定义
 	// 规则必须最后执行，才能真正覆盖内置值。
 	// wireBodyRulesApplied：重试路径的 wire body 已经过规则处理，跳过避免
@@ -896,7 +904,7 @@ func (s *Server) handleRequestError(
  * @param hdrClone 上游响应头快照。
  * @param readStats 上游读取统计。
  * @param rules 非 2xx 响应适用的规则，用于在归一前匹配原始错误；不预先匹配时为 nil。
- * @return 保留原始 HTTP 状态的错误响应。
+ * @return 保留原始 HTTP 状态与供故障切换使用的有效状态。
  * @return 尝试耗时，单位秒。
  * @return nil；读取异常作为结果中的诊断保留。
  */
@@ -915,6 +923,10 @@ func (s *Server) handleErrorResponse(
 	}
 
 	status := resp.StatusCode
+	if (reqCtx.transformPlan.UpstreamProtocol == protocol.Codex || reqCtx.transformPlan.UpstreamProtocol == protocol.OpenAI) &&
+		util.IsBillingQuotaError(rb) {
+		status = http.StatusTooManyRequests
+	}
 	var detection *cooldown.DetectionEvaluation
 	if reqCtx.codeBuddyOAuth && status != http.StatusGatewayTimeout && status != util.StatusClientClosedRequest && gjson.ValidBytes(rb) {
 		normalized, mapped := normalizeCodeBuddyBusinessError(gjson.ParseBytes(rb))
@@ -2117,7 +2129,8 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 		return nil
 	}
 	translateEvent := func(rawEvent []byte) ([][]byte, error) {
-		if parser.geminiAbnormalFinish != "" {
+		if parser.geminiAbnormalFinish != "" ||
+			reqCtx.transformPlan.ClientProtocol == protocol.Gemini && parser.GetLastError() != nil {
 			return nil, nil
 		}
 		if reqCtx.codeBuddyOAuth && len(rawEvent) > 0 {
@@ -2250,6 +2263,10 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 			if parser.geminiErrorUsage || parser.isEmptyOpenAIStreamEnd() {
 				return true
 			}
+			if reqCtx.transformPlan.ClientProtocol == protocol.Gemini && parser.geminiAbnormalFinish == "" &&
+				parser.GetLastError() != nil && (!parser.responsesSSE || sseErrorHasDetail(parser.GetLastError())) {
+				return true
+			}
 			if reqCtx.codeBuddyOAuth {
 				return codeBuddyDone
 			}
@@ -2354,14 +2371,8 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 	}
 	if result.ResponseCommitted && result.SSEErrorEvent != nil && translatedError == nil &&
 		parser.responsesSSE && reqCtx.ctx.Err() == nil {
-		message := committedStreamFailureMessage(result.SSEErrorEvent)
-		switch reqCtx.transformPlan.ClientProtocol {
-		case protocol.Anthropic:
-			writeAnthropicStreamErrorEvent(w, http.StatusInternalServerError, message)
-		case protocol.Gemini:
-			if writeErr := writeSSEChunks(w, [][]byte{geminiStreamFailureChunk(message)}); writeErr != nil && streamErr == nil {
-				streamErr = writeErr
-			}
+		if reqCtx.transformPlan.ClientProtocol == protocol.Anthropic {
+			writeAnthropicStreamErrorEvent(w, http.StatusInternalServerError, committedStreamFailureMessage(result.SSEErrorEvent))
 		}
 	}
 	result.ResponsesTurnResult, result.HasResponsesTurnResult = parser.GetResponsesTurnResult()
@@ -2416,7 +2427,7 @@ func writeGeminiPromptBlockStreamError(w http.ResponseWriter, client protocol.Pr
 			"id": cursor.responseID, "object": "response", "status": "failed", "error": errorBody,
 		}}
 	case protocol.Gemini:
-		payload = map[string]any{"error": map[string]any{"code": http.StatusBadRequest, "status": "INVALID_ARGUMENT", "message": message}}
+		return writeGeminiStreamError(w, http.StatusBadRequest, nil, message)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -2620,6 +2631,9 @@ func shouldProbeSoftError(reqCtx *requestContext, resp *http.Response, upstreamP
  * @return 对应 HTTP 状态或 596/597/599 内部错误状态。
  */
 func classifySSEErrorStatus(body []byte) int {
+	if util.IsBillingQuotaError(body) {
+		return http.StatusTooManyRequests
+	}
 	// 加密内容失效与 HTTP 400 同属请求语义错误：按 400 才能触发同渠道修复重试，
 	// 冷却也只限当前模型，而不是冷却整个 Key。内容拒绝按 400 才能让客户端看到请求错误。
 	if util.IsContextLengthExceededError(body) || util.IsRequestContentRejection(body) || isInvalidEncryptedContentError(body) {
@@ -3296,6 +3310,13 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	debugBody := sentBody
 	var websocketDebug codexWebsocketDebugSnapshot
 	debugEnabled := s.configService.GetBool("debug_log_enabled", false)
+	if debugEnabled && cfg.UsesAntigravityOAuth() && resp != nil && resp.Request != nil && antigravityauth.IsAICodeURL(resp.Request.URL.String()) {
+		debugReq = resp.Request
+		if wire, err := debugReq.GetBody(); err == nil {
+			debugBody, _ = io.ReadAll(io.LimitReader(wire, int64(config.DefaultMaxBodyBytes)))
+			_ = wire.Close()
+		}
+	}
 	if usedNativeWebsocket && req != nil && debugEnabled {
 		websocketDebug = native.session.debugSnapshot()
 		debugReq = req.Clone(req.Context())
@@ -3726,8 +3747,9 @@ func (s *Server) handleCommittedAwareProxyError(
 			} else if len(res.SSEErrorEvent) == 0 || cfg.UsesAntigravityOAuth() || geminiZeroOutput {
 				writeAnthropicStreamErrorEvent(w, http.StatusInternalServerError, message)
 			}
-		case reqCtx.clientProtocol == protocol.Gemini && geminiZeroOutput:
-			_ = writeSSEChunks(w, [][]byte{geminiStreamFailureChunk(message)})
+		case reqCtx.clientProtocol == protocol.Gemini &&
+			(len(res.SSEErrorEvent) > 0 || responseContentTypeIsSSE(&http.Response{Header: res.Header}, true)):
+			_ = writeGeminiStreamError(w, res.Status, res.SSEErrorEvent, message)
 		case res.UnterminatedTranslatedStream == nil:
 		case reqCtx.clientProtocol == protocol.OpenAI:
 			writeOpenAIStreamErrorEvent(w, message)
@@ -3738,16 +3760,6 @@ func (s *Server) handleCommittedAwareProxyError(
 		}
 	}
 	return s.handleStreamingErrorNoRetry(ctx, cfg, keyIndex, actualModel, selectedKey, res, duration, reqCtx)
-}
-
-/**
- * @brief 将已提交的 Gemini 流错误编码为 SSE 帧。
- * @param message 要转给客户端的错误原因。
- * @return 带 Gemini 错误正文的完整 SSE 帧。
- */
-func geminiStreamFailureChunk(message string) []byte {
-	encoded, _ := json.Marshal(message)
-	return fmt.Appendf(nil, "data: {\"error\":{\"code\":502,\"status\":\"INTERNAL\",\"message\":%s}}\n\n", encoded)
 }
 
 func (s *Server) handleSuccessfulForwardAnomaly(
@@ -5288,6 +5300,7 @@ func (s *Server) attemptKeyAcrossURLs(
 		}
 
 		if result != nil {
+			result.aicodeScopedUnauthorized = cfg.UsesAntigravityOAuth() && result.status == http.StatusUnauthorized && antigravityauth.IsAICodeURL(attemptBaseURL)
 			if result.deferredLog != nil {
 				deferredFallbackLog = result.deferredLog
 				result.deferredLog = nil
@@ -6179,6 +6192,16 @@ func (s *Server) tryVertexOAuthChannel(
 	})
 }
 
+/**
+ * @brief Routes Antigravity through its broad Cloud Code grant or an independently downscoped AICode grant.
+ * @param ctx Request context.
+ * @param cfg Candidate channel, with paid attempts marked separately.
+ * @param reqCtx Proxy request and account-attempt state.
+ * @param w Client response writer.
+ * @return Attempt result; nil when spent credits are unavailable.
+ * @return Forwarding or channel configuration failure.
+ * @note Paid attempts always validate persisted quota and current account balance, even for AICode-only channels.
+ */
 func (s *Server) tryAntigravityOAuthChannel(
 	ctx context.Context,
 	cfg *model.Config,
@@ -6197,7 +6220,11 @@ func (s *Server) tryAntigravityOAuthChannel(
 	}
 	cfg = withAntigravityDefaultFallbackURLs(cfg)
 	cfg = s.withOAuthBaseURLOverride(cfg)
+	scopedOnly := usesOnlyAICodeURLs(cfg.URLs)
 	return s.tryOAuthChannel(ctx, cfg, reqCtx, w, "Antigravity", true, func(forceRefresh bool, rejectedAccessToken string) (*model.Config, string, error) {
+		if scopedOnly && !cfg.AntigravityCredits {
+			return cfg, "", nil
+		}
 		var credential *antigravityauth.Credential
 		var err error
 		if forceRefresh {
@@ -6236,7 +6263,7 @@ func (s *Server) tryAntigravityOAuthChannel(
 		}
 		return runtimeCfg, credential.AccessToken, err
 	}, func(result *proxyResult) bool {
-		return result != nil && !result.succeeded && result.status == http.StatusUnauthorized
+		return result != nil && !result.succeeded && result.status == http.StatusUnauthorized && !result.aicodeScopedUnauthorized
 	})
 }
 

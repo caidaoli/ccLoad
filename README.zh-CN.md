@@ -113,7 +113,7 @@ curl http://localhost:8080/health
 进入 **渠道管理** 页，点击 **添加渠道**：
 
 - **API Key 类上游**（官方 API、第三方中转站）：最简单的是点 **一键填充渠道配置**，粘贴服务商给你的地址和 Key（例如 `OPENAI_BASE_URL=https://api.example.com` 和 `OPENAI_API_KEY=sk-...`），ccLoad 会检查连通性并自动拉取模型列表。手动填写时，API URL 只填基础地址，不要带 `/v1` 或具体接口路径。OpenCode Zen / Zen Go 有单独的入口，选好后地址已预填，只需填 Key。
-- **订阅账号**（Codex/ChatGPT、Claude、Antigravity、xAI、CodeBuddy、Accio、Qoder、Loomy、Z.ai Coding Plan、Cursor）：在渠道管理中选择对应的账号类型，按页面提示授权或导入凭证。Accio 支持浏览器授权或凭据 JSON，Qoder 还支持 PAT，两者均需选择与账号一致的国内版或国际版；Loomy 使用短信登录，支持每日签到。
+- **订阅账号**（Codex/ChatGPT、Claude、Antigravity、xAI、CodeBuddy、Accio、Qoder、Loomy、Z.ai Coding Plan、Cursor）：在渠道管理中选择对应的账号类型，按页面提示授权或导入凭证。Accio 支持浏览器授权或凭据 JSON，Qoder 还支持 PAT，两者均需选择与账号一致的国内版或国际版；Loomy 使用短信登录，支持每日签到。已获 Google AICode 授权且具备可用许可的 Antigravity 账号，可按[配置指南](docs/guide/configuration.zh-CN.md)启用 v1alpha。
 - **Google Vertex AI**：导入 Google Cloud 服务账号密钥 JSON，ccLoad 自动换取访问令牌，提供 Gemini 模型。
 
 **模型列表决定渠道会不会被选中。** ccLoad 按客户端请求的模型名挑选渠道：客户端要 `claude-sonnet-4-6`，就必须有渠道配置了 `claude-sonnet-4-6`。可以用 **获取模型** 或 **常用模型** 按钮添加；上游的模型名和客户端不一样时，在 **重定向目标** 里填上游的模型名。

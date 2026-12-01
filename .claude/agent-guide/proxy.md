@@ -91,6 +91,9 @@
 - **429** 统计页/健康时间线计入 ErrorCount 与成功率,`rate_limited` 是 ErrorCount 子集;健康度排序(`GetChannelSuccessRates`/effective priority)排除 429,真实渠道级限流交给冷却过滤。全局设置 `codex_map_429_to_503` 默认关闭;开启后只把所有候选耗尽时返回给官方 Codex 客户端的最终 429 改为 503,内部冷却/统计、其他 Responses 客户端和 ccLoad 自身限额仍保留真实状态
 - **无 type 错误帧**(`codex_wire.go:codexResponseEventType`):缺少 type 的错误帧(error/body.error/response.error 为对象或非空字符串,或顶层 code 与 message 均非空)按 error 处理,显式 type 优先;code+message 兜底仅对 Codex 上游启用,避免误判非 Codex 流里每 chunk 携带 code/message 的成功帧。SSE 解析(`isErrorPayload`)、转换流错误收集与 Responses WS 失败判定共用它;原生 Codex WS reader 收到即结束回合进入错误分类。
 
+- **Gemini 已提交流错误**（CLIProxyAPI `249ea68d7`）：SSE 流已输出后，网关发送单行裸 Google RPC JSON，包含数字 `error.code`、`message` 和 `status`，保留上游 Google RPC `details`。Google Go SDK 从裸 JSON 行解码 `APIError`。隐私还原同样处理此帧。
+- **OpenAI/Codex 账单配额**（CLIProxyAPI `b2e331626`）：HTTP、SSE 和原生 WS 的结构化 `insufficient_quota` / `credit_balance_exhausted` 归为 429，冷却当前 Key 或 OAuth 凭证。仅收到元数据时还可切换，收到实际输出后交付流内错误。Responses WS 的账单 `error` 帧携带 429，客户端据此结束当前回合。
+
 ## OAuth 额度输出
 
 - 渠道高级设置 → OAuth 凭证的 `oauth_quota_passthrough`（输出额度信息）默认关闭，旧渠道迁移同样为关闭。仅 Codex、Anthropic 返回账号额度，界面只对二者展示该开关，过滤也只对二者生效；其他 OAuth 渠道隐藏开关并保持原样透传；开启后保留原有透传行为，后台额度查询不受影响；API Key 渠道不受此开关影响。

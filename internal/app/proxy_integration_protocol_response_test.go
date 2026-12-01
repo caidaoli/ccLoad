@@ -1367,6 +1367,9 @@ func TestProxy_GeminiZeroOutputFailover(t *testing.T) {
 					var text string
 					for block := range strings.SplitSeq(response.Body.String(), "\n\n") {
 						_, data := parseSSEEventChunk([]byte(block))
+						if client == "gemini" && json.Valid([]byte(block)) {
+							data = []byte(block)
+						}
 						payload := gjson.ParseBytes(data)
 						if payload.Get("error").Exists() || payload.Get("type").String() == "response.failed" {
 							t.Fatalf("failed attempt leaked into successful stream: %s", data)
@@ -1479,6 +1482,9 @@ func TestProxy_GeminiZeroOutputBoundaries(t *testing.T) {
 					errorsSeen := 0
 					for block := range strings.SplitSeq(response.Body.String(), "\n\n") {
 						_, data := parseSSEEventChunk([]byte(block))
+						if client == "gemini" && json.Valid([]byte(block)) {
+							data = []byte(block)
+						}
 						payload := gjson.ParseBytes(data)
 						if payload.Get("error").Exists() || payload.Get("type").String() == "response.failed" {
 							errorsSeen++
@@ -1501,6 +1507,108 @@ func TestProxy_GeminiZeroOutputBoundaries(t *testing.T) {
 			}
 		}
 	}
+}
+
+/**
+ * @brief 验证已提交的 Gemini 生成流用 Google SDK 可以解析的裸 JSON 行结束错误。
+ * @param t 测试上下文。
+ */
+func TestProxy_GeminiCommittedStreamUsesGoogleRPCError(t *testing.T) {
+	t.Parallel()
+	const googleError = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota exhausted","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXCEEDED"}]}}`
+	for _, tc := range []struct {
+		name, failure, message string
+		code                   int64
+		status                 string
+	}{
+		{"upstream SSE error", "event: error\ndata: " + googleError + "\n\n", "quota exhausted", 429, "RESOURCE_EXHAUSTED"},
+		{"upstream raw error", googleError + "\n\n", "quota exhausted", 429, "RESOURCE_EXHAUSTED"},
+		{"plain SSE error", "event: error\ndata: backend unavailable\n\n", "backend unavailable", 502, "UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}`+"\n\n")
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, tc.failure)
+			}))
+			env := setupProxyTestEnv(t, []testChannel{{name: "gemini-error", upstreamProtocol: "gemini", models: "gemini-3-flash"}}, map[int]string{0: upstream.URL})
+			path, request := geminiOutputTestRequest("gemini", true)
+			response := doProxyRequest(t, env.engine, path, request, nil)
+			frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
+			if response.Code != http.StatusOK || len(frames) != 2 {
+				t.Fatalf("status=%d frames=%q", response.Code, frames)
+			}
+			payload := requireGeminiStreamError(t, frames[1], tc.code, tc.status, tc.message)
+			if tc.code == 429 && payload.Get("details.0.reason").Str != "QUOTA_EXCEEDED" {
+				t.Fatalf("Google RPC details lost: %s", payload.Raw)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 Gemini 首个语义输出前的 Google RPC 错误不会提交响应，可换渠道。
+ * @param t 测试上下文。
+ */
+func TestProxy_GeminiRPCErrorBeforeOutputFailsOver(t *testing.T) {
+	t.Parallel()
+	const failure = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota exhausted"}}`
+	for _, tc := range []struct{ name, prefix string }{{"bare", ""}, {"SSE", "event: error\ndata: "}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var primaryCalls, fallbackCalls atomic.Int32
+			primary := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				primaryCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, ": heartbeat\n\n")
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, tc.prefix+failure+"\n\n")
+			}))
+			fallback := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fallbackCalls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"candidates":[{"content":{"role":"model","parts":[{"text":"recovered"}]},"finishReason":"STOP"}]}`+"\n\n")
+			}))
+			env := setupProxyTestEnv(t, []testChannel{
+				{name: "quota", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 100},
+				{name: "fallback", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 50},
+			}, map[int]string{0: primary.URL, 1: fallback.URL})
+			path, request := geminiOutputTestRequest("gemini", true)
+			response := doProxyRequest(t, env.engine, path, request, nil)
+			frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
+			if response.Code != http.StatusOK || primaryCalls.Load() != 1 || fallbackCalls.Load() != 1 || len(frames) != 1 {
+				t.Fatalf("status=%d calls=%d/%d body=%s, want one fallback frame", response.Code, primaryCalls.Load(), fallbackCalls.Load(), response.Body)
+			}
+			_, data := parseSSEEventChunk([]byte(frames[0]))
+			if got := gjson.GetBytes(data, "candidates.0.content.parts.0.text").Str; got != "recovered" {
+				t.Fatalf("fallback text=%q, want recovered", got)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 校验 Gemini SDK 读取的错误是独立的一行 JSON，且保留 Google RPC 字段类型。
+ * @param t 测试上下文。
+ * @param frame 完整的终止错误行。
+ * @param code 预期 HTTP 错误码。
+ * @param status 预期 Google RPC 错误状态。
+ * @param message 预期错误提示。
+ * @return 已验证的 error 对象，供断言提供商详情。
+ */
+func requireGeminiStreamError(t *testing.T, frame string, code int64, status, message string) gjson.Result {
+	t.Helper()
+	if strings.ContainsAny(frame, "\r\n") || !json.Valid([]byte(frame)) {
+		t.Fatalf("want a single bare Google RPC JSON line, got %q", frame)
+	}
+	payload := gjson.Get(frame, "error")
+	if actualCode := payload.Get("code"); actualCode.Type != gjson.Number || actualCode.Int() != code ||
+		payload.Get("status").Str != status || payload.Get("message").Str != message {
+		t.Fatalf("Google RPC error=%s, want code=%d status=%s message=%q", payload.Raw, code, status, message)
+	}
+	return payload
 }
 
 /**

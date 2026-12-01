@@ -36,8 +36,19 @@ func antigravityCredentialAttempted(tried *map[string]bool, cfg *model.Config, c
 	return false
 }
 
+/**
+ * @brief Identifies Anthropic model IDs and aliases accepted by Antigravity.
+ * @param name Actual Antigravity model ID, optionally qualified by a provider.
+ * @return True for a Claude family or explicit Anthropic provider prefix.
+ */
 func antigravityClaudeModel(name string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "claude-")
+	qualified := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(qualified, "anthropic/") || strings.Contains(qualified, "/anthropic/") {
+		return true
+	}
+	base := anthropicCanonicalModelName(qualified)
+	return strings.HasPrefix(base, "claude-") || strings.HasPrefix(base, "fable-") ||
+		strings.HasPrefix(base, "opus-") || strings.HasPrefix(base, "sonnet-") || strings.HasPrefix(base, "haiku-")
 }
 
 /**

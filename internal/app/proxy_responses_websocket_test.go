@@ -6067,6 +6067,58 @@ func TestNativeCodexWebsocketPreservesFinalFailedEvent(t *testing.T) {
 }
 
 /**
+ * @brief 验证原生 WebSocket 在已输出后保留无状态账单错误，并补齐 HTTP 429 结束回合。
+ * @param t 测试上下文。
+ */
+func TestNativeCodexWebsocketDeliversBillingFailureAfterOutput(t *testing.T) {
+	t.Parallel()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade upstream: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Errorf("read upstream request: %v", err)
+			return
+		}
+		for _, payload := range []string{
+			`{"type":"response.output_text.delta","delta":"partial"}`,
+			`{"type":"error","error":{"code":"credit_balance_exhausted","message":"account cannot pay"}}`,
+		} {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+				t.Errorf("write upstream frame: %v", err)
+				return
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "ws-billing", upstreamProtocol: "codex", websockets: true, models: "gpt-test", apiKey: "primary"},
+	}, map[int]string{0: upstream.URL})
+	downstream := dialResponsesWebsocket(t, env.engine)
+	if err := downstream.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := downstream.WriteJSON(map[string]any{"type": "response.create", "model": "gpt-test", "input": "fail"}); err != nil {
+		t.Fatal(err)
+	}
+	if delta := readWebsocketUntilType(t, downstream, "response.output_text.delta"); delta["delta"] != "partial" {
+		t.Fatalf("output delta=%v", delta)
+	}
+	var event map[string]any
+	if err := downstream.ReadJSON(&event); err != nil {
+		t.Fatalf("read billing error: %v", err)
+	}
+	detail, _ := event["error"].(map[string]any)
+	if event["type"] != "error" || event["status"] != float64(http.StatusTooManyRequests) || detail["code"] != "credit_balance_exhausted" {
+		t.Fatalf("terminal error=%v", event)
+	}
+}
+
+/**
  * @brief 验证原生 WS 的 response.done 失败保留原帧，下一回合切换上游连接。
  * @param t 测试上下文。
  */

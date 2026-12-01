@@ -238,6 +238,96 @@ func writeOpenAIStreamErrorEvent(w http.ResponseWriter, message string) {
 	}
 }
 
+/**
+ * @brief 将已提交的 Gemini 流错误作为单行 Google RPC JSON 写给 SDK。
+ * @param w 已提交流的下游响应。
+ * @param status 网关判定的失败状态。
+ * @param body 原始流错误正文；读流中断时为空。
+ * @param message 没有上游错误文案时的下游提示。
+ * @return 下游写入错误，成功返回 nil。
+ * @details Google Go SDK 从裸 JSON 行解码 APIError；保留上游标准错误中的状态和详情。
+ */
+func writeGeminiStreamError(w http.ResponseWriter, status int, body []byte, message string) error {
+	type rpcError struct {
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Status  string          `json:"status"`
+		Details json.RawMessage `json:"details,omitempty"`
+	}
+	if status < 400 || status >= util.StatusQuotaExceeded {
+		status = http.StatusBadGateway
+	}
+	detail := rpcError{Code: status, Message: message}
+	if len(body) != 0 {
+		if json.Valid(body) {
+			event := parseJSONBytesNoCopy(body)
+			for _, path := range [...]string{"error", "0.error", "response.error", "body.error", "@this"} {
+				source := event.Get(path)
+				msg := source.Get("message").Str
+				if strings.TrimSpace(msg) != "" {
+					detail.Message = msg
+				}
+				if code, ok := jsonIntegerValue(source.Get("code")); ok && code >= 400 && code < util.StatusQuotaExceeded {
+					detail.Code = int(code)
+					detail.Status = strings.TrimSpace(source.Get("status").Str)
+					if details := source.Get("details"); details.IsArray() {
+						detail.Details = json.RawMessage(details.Raw)
+					}
+					break
+				}
+				if strings.TrimSpace(msg) != "" {
+					break
+				}
+			}
+		} else if text := strings.TrimSpace(string(body)); text != "" {
+			detail.Message = text
+		}
+	}
+	if detail.Status == "" {
+		detail.Status = geminiRPCStatus(detail.Code)
+	}
+	frame, err := json.Marshal(struct {
+		Error rpcError `json:"error"`
+	}{Error: detail})
+	if err != nil {
+		return err
+	}
+	return writeSSEChunks(w, [][]byte{append(frame, '\n', '\n')})
+}
+
+/**
+ * @brief 将失败的 HTTP 状态映射到 Google RPC 的 status 名称。
+ * @param code HTTP 错误状态。
+ * @return Google RPC status 名称。
+ */
+func geminiRPCStatus(code int) string {
+	switch code {
+	case http.StatusUnauthorized:
+		return "UNAUTHENTICATED"
+	case http.StatusForbidden:
+		return "PERMISSION_DENIED"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return "DEADLINE_EXCEEDED"
+	case http.StatusConflict:
+		return "ABORTED"
+	case http.StatusTooManyRequests:
+		return "RESOURCE_EXHAUSTED"
+	case util.StatusClientClosedRequest:
+		return "CANCELLED"
+	case http.StatusNotImplemented:
+		return "UNIMPLEMENTED"
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
+		return "UNAVAILABLE"
+	default:
+		if code >= http.StatusInternalServerError {
+			return "INTERNAL"
+		}
+		return "INVALID_ARGUMENT"
+	}
+}
+
 // committedStreamFailureMessage 是已提交流补写错误事件时的提示：上游给过错误事件就用它的原因。
 func committedStreamFailureMessage(sseErrorEvent []byte) string {
 	if len(sseErrorEvent) == 0 {
@@ -486,6 +576,7 @@ func (r *proxyRequestContext) attemptModelOrOriginal() string {
  * @brief 记录一次代理尝试的结果及后续路由动作
  */
 type proxyResult struct {
+	aicodeScopedUnauthorized  bool ///< AICode rejected the single-scope bearer; the broad OAuth grant was not used.
 	status                    int
 	header                    http.Header
 	body                      []byte

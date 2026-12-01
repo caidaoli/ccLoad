@@ -927,8 +927,9 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{forwarded: true}
 	}
 	if lastResult != nil && lastResult.upstreamErrorEvent && isResponsesWebsocketFailurePayload(lastResult.body) {
-		if isResponsesWebsocketTerminalPayload(lastResult.body) {
-			return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{payload: bytes.Clone(lastResult.body)}
+		payload := normalizeResponsesWebsocketBillingError(lastResult.body)
+		if isResponsesWebsocketTerminalPayload(payload) {
+			return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{payload: bytes.Clone(payload)}
 		}
 		// 候选全部失败后剩下的裸 error 事件同样终结不了回合，转发给客户端只会让它
 		// 一直等下去，必须按中断处理。
@@ -1090,6 +1091,20 @@ func isResponsesWebsocketTerminalPayload(payload []byte) bool {
 	return false
 }
 
+/**
+ * @brief 让结构化账单错误在 Responses WebSocket 中携带可终结回合的状态。
+ * @param payload 响应流中的 JSON 消息。
+ * @return 带 HTTP 429 状态的账单 error 帧；其他事件原样返回。
+ */
+func normalizeResponsesWebsocketBillingError(payload []byte) []byte {
+	if gjson.GetBytes(payload, "type").Str == "error" && util.IsBillingQuotaError(payload) {
+		if status, _ := websocketErrorStatusAndHeaders(payload); status != http.StatusTooManyRequests {
+			payload, _ = sjson.SetBytes(payload, "status", http.StatusTooManyRequests)
+		}
+	}
+	return payload
+}
+
 // responsesWebsocketUpstreamErrorMessage 把上游错误事件的原因带进中断提示，
 // 客户端重放前才能看到真实故障，而不是只有一句通用的中断说明。
 func responsesWebsocketUpstreamErrorMessage(payload []byte) string {
@@ -1238,6 +1253,7 @@ func (w *responsesWebsocketBridgeWriter) Write(data []byte) (int, error) {
 			return 0, nil
 		}
 		if eventType == "error" || terminalType == "response.failed" {
+			payload = normalizeResponsesWebsocketBillingError(payload)
 			w.failed = true
 			w.failedPayload = bytes.Clone(payload)
 		}

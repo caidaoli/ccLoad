@@ -315,6 +315,13 @@ func (w *privacyResponseWriter) addFrame(wire []byte) error {
 	w.frames = append(w.frames, frame)
 	w.queuedBytes += len(wire)
 	event, data := parseSSEEventChunk(wire)
+	if len(data) == 0 {
+		// Google SDKs read in-stream API errors from bare JSON lines.
+		raw := bytes.TrimSpace(wire)
+		if bytes.HasPrefix(raw, []byte("{")) && gjson.GetBytes(raw, "error").IsObject() {
+			event, data = "error", raw
+		}
+	}
 	frame.data = data
 	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 		w.releaseChannels("")
@@ -867,6 +874,9 @@ func (f *privacyOutputFrame) restore(observer *privacy.Session) ([]byte, error) 
 	}
 	if bytes.Equal(updated, f.data) {
 		return f.wire, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(f.wire), f.data) {
+		return append(updated, '\n', '\n'), nil
 	}
 	return privacyOutputEventData(f.wire, updated), nil
 }

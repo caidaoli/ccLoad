@@ -96,6 +96,8 @@ type Credential struct {
 	Expired        string               `json:"expired"`
 	Email          string               `json:"email,omitempty"`
 	ProjectID      string               `json:"project_id,omitempty"`
+	AuthMode       string               `json:"auth_mode,omitempty"`     ///< Explicit AICode consumer or business account mode.
+	QuotaProject   string               `json:"quota_project,omitempty"` ///< Operator-provisioned AICode billing project ID.
 	PaidTier       *PaidTier            `json:"paid_tier,omitempty"`
 	OAuthUsage     json.RawMessage      `json:"oauth_usage,omitempty"`
 	QuotaCostUsage *oauthcost.Usage     `json:"quota_cost_usage,omitempty"`
@@ -133,6 +135,18 @@ func (c *Credential) Normalize() error {
 	c.Expired = strings.TrimSpace(c.Expired)
 	c.Email = strings.TrimSpace(c.Email)
 	c.ProjectID = strings.TrimSpace(c.ProjectID)
+	c.AuthMode = strings.ToLower(strings.TrimSpace(c.AuthMode))
+	switch c.AuthMode {
+	case "", AICodeAuthModePersonalConsumer, AICodeAuthModeBusinessLicensedEnterprise, AICodeAuthModeBusinessAgentPlatformPaygo:
+	default:
+		return errors.New("credential: Antigravity data has an unsupported auth_mode")
+	}
+	if c.QuotaProject != "" {
+		c.QuotaProject = normalizeAICodeQuotaProject(c.QuotaProject)
+		if c.QuotaProject == "" {
+			return errors.New("credential: Antigravity data has an invalid quota_project")
+		}
+	}
 	if c.PaidTier != nil {
 		c.PaidTier.ID = strings.TrimSpace(c.PaidTier.ID)
 		c.PaidTier.Name = strings.TrimSpace(c.PaidTier.Name)
@@ -196,6 +210,10 @@ func (c *Credential) MergeRefresh(refreshed *Credential) (*Credential, error) {
 	}
 	if merged.ProjectID == "" {
 		merged.ProjectID = c.ProjectID
+	}
+	if merged.AuthMode == "" {
+		merged.AuthMode = c.AuthMode
+		merged.QuotaProject = c.QuotaProject
 	}
 	if merged.PaidTier == nil && c.PaidTier != nil {
 		paidTier := *c.PaidTier
