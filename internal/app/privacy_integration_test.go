@@ -449,6 +449,31 @@ func TestPrivacyAutomaticReasoningRequestIsMasked(t *testing.T) {
 }
 
 /**
+ * @brief 自动推理判定收到最新工具输出时，保留诊断文本并脱敏凭据。
+ * @param t 测试上下文。
+ */
+func TestPrivacyAutomaticReasoningLatestToolOutputIsMasked(t *testing.T) {
+	t.Parallel()
+	const marker = "Migration probe returned "
+	const secret = "sk-proj-" + "testFixture0123456789ABCDEFG"
+	judge := newReasoningAutoJudge(t, "high")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{name: "private-business", models: "gpt-5.6-sol"}}, []string{business.server.URL})
+	if w := batchUpdateSetting(t, env.server, privacySettingKey, `{"enabled":true}`); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoToolBody("Migration probe completed", marker+secret), nil)
+	requests := judge.snapshot()
+	if len(requests) != 1 {
+		t.Fatalf("judge received %d requests, want 1", len(requests))
+	}
+	conversation := requests[0].Conversation
+	if !strings.Contains(conversation, marker+"{{CCLOAD_API_KEY_") || strings.Contains(conversation, secret) {
+		t.Fatalf("judge did not receive masked latest tool output: %q", conversation)
+	}
+}
+
+/**
  * @brief 判定被本地限流时，不把判定渠道规则注入的敏感内容计入已发送指标。
  * @param t 测试上下文。
  */

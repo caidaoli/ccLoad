@@ -263,6 +263,114 @@ func TestPrivacyResponseWriterParallelToolArguments(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 原生 Gemini 工具参数跨帧还原时独立保留各调用和各参数路径。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterGeminiPartialArguments(t *testing.T) {
+	const secret = "private\"\\value\n中文"
+	session := privacyOutputTestSession(t)
+	token := privacyOutputTestToken(t, session, secret)
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, session)
+	writer.Header().Set("Content-Type", "text/event-stream")
+	frame := func(id, name, path, value string, more bool) string {
+		call := map[string]any{
+			"willContinue": more,
+			"partialArgs":  []map[string]any{{"jsonPath": path, "stringValue": value, "willContinue": more}},
+		}
+		if id != "" {
+			call["id"] = id
+		}
+		if name != "" {
+			call["name"] = name
+		}
+		return `data: {"candidates":[{"content":{"parts":[{"functionCall":` + privacyOutputTestJSON(t, call) + `}]}}]}` + "\n\n"
+	}
+	const split = 15
+	wire := frame("", "lookup", "$.value", token[:split], true) +
+		frame("second", "lookup", "$.value", "other call", false) +
+		frame("first", "", "$.other", "other value", true) +
+		frame("", "", "$.value", token[split:], false)
+	privacyOutputTestWrite(t, writer, wire, 13)
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	arguments := make(map[[2]string]string)
+	events := privacyOutputTestEvents(t, recorder.Body.String())
+	if len(events) != 4 {
+		t.Fatalf("received %d Gemini events, want 4", len(events))
+	}
+	for i, event := range events {
+		call := event.Get("candidates.0.content.parts.0.functionCall")
+		arg := call.Get("partialArgs.0")
+		id := call.Get("id").String()
+		if i == 0 || i == 3 {
+			if call.Get("id").Exists() {
+				t.Fatalf("restoration added an ID to event %d: %s", i, call.Raw)
+			}
+			id = "first"
+		}
+		key := [2]string{id, arg.Get("jsonPath").String()}
+		arguments[key] += arg.Get("stringValue").String()
+	}
+	if arguments[[2]string{"first", "$.value"}] != secret ||
+		arguments[[2]string{"first", "$.other"}] != "other value" ||
+		arguments[[2]string{"second", "$.value"}] != "other call" {
+		t.Fatalf("restored Gemini arguments = %q", arguments)
+	}
+}
+
+/**
+ * @brief 验证 Gemini 使用空对象结束调用后，后续同名调用不会继承参数分片。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterGeminiEmptyCallTerminator(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	token := privacyOutputTestToken(t, session, "private value")
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, session)
+	writer.Header().Set("Content-Type", "text/event-stream")
+	const split = 15
+	const prefix = `data: {"candidates":[{"content":{"parts":[{"function_call":`
+	const suffix = "}]}}]}\n\n"
+	first := `{"name":"lookup","will_continue":true,"partial_args":[{"json_path":"$.value","will_continue":true,"string_value":` + privacyOutputTestJSON(t, token[:split]) + `}]}`
+	second := `{"name":"lookup","partial_args":[{"json_path":"$.value","string_value":` + privacyOutputTestJSON(t, token[split:]) + `}]}`
+	wire := prefix + first + suffix + prefix + `{}` + suffix + prefix + second + suffix
+	privacyOutputTestWrite(t, writer, wire, len(wire))
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	events := privacyOutputTestEvents(t, recorder.Body.String())
+	if len(events) != 3 {
+		t.Fatalf("received %d Gemini events, want 3", len(events))
+	}
+	const valuePath = "candidates.0.content.parts.0.function_call.partial_args.0.string_value"
+	if first, second := events[0].Get(valuePath).String(), events[2].Get(valuePath).String(); first != token[:split] || second != token[split:] {
+		t.Fatalf("tool arguments joined across the terminator: %q, %q", first, second)
+	}
+}
+
+/**
+ * @brief 验证无路径的 Gemini 参数结束标记在工具调用结束前就释放挂起帧。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterGeminiEmptyArgumentTerminator(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, privacyOutputTestSession(t))
+	writer.Header().Set("Content-Type", "text/event-stream")
+	first := `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","willContinue":true,"partialArgs":[{"jsonPath":"$.value","stringValue":"literal {","willContinue":true}]}}]}}]}` + "\n\n"
+	marker := `data: {"candidates":[{"content":{"parts":[{"functionCall":{"willContinue":true,"partialArgs":[{}]}}]}}]}` + "\n\n"
+	privacyOutputTestWrite(t, writer, first+marker, len(first))
+	events := privacyOutputTestEvents(t, recorder.Body.String())
+	if len(events) != 2 || events[0].Get("candidates.0.content.parts.0.functionCall.partialArgs.0.stringValue").String() != "literal {" {
+		t.Fatalf("parameter terminator did not release both events: %q", recorder.Body.String())
+	}
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrivacyResponseWriterProtocolChannels(t *testing.T) {
 	secret := "private\"\\value\n值"
 	session := privacyOutputTestSession(t)

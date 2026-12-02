@@ -28,13 +28,22 @@ type privacyResponseWriter struct {
 	pending       []byte
 	frames        []*privacyOutputFrame
 	channels      map[string]*privacyOutputChannel
-	detailAliases map[string]string ///< 同一 Chat choice 内同时出现的 reasoning detail ID 与索引。
+	detailAliases map[string]string            ///< 同一 Chat choice 内同时出现的 reasoning detail ID 与索引。
+	geminiTools   map[string]privacyGeminiTool ///< 正在接收参数的原生 Gemini 工具调用。
 	queuedBytes   int
 	modeKnown     bool
 	streaming     bool
 	emitted       bool
 	finished      bool
 	err           error
+}
+
+/**
+ * @brief 用于识别原生 Gemini 工具调用的续片及无路径结束标记。
+ */
+type privacyGeminiTool struct {
+	name     string ///< 调用首片的工具名。
+	lastPath string ///< 最近出现的字符串参数路径。
 }
 
 func newPrivacyResponseWriter(w http.ResponseWriter, session *privacy.Session) *privacyResponseWriter {
@@ -551,6 +560,13 @@ func (w *privacyResponseWriter) collectGeminiFields(frame *privacyOutputFrame, c
 	for candidateIndex, candidate := range candidates.Array() {
 		channel := "gemini/" + privacyOutputIndex(candidate.Get("index"), candidateIndex) + "/"
 		for _, part := range candidate.Get("content.parts").Array() {
+			call := part.Get("functionCall")
+			if !call.Exists() {
+				call = part.Get("function_call")
+			}
+			if call.IsObject() {
+				w.collectGeminiToolArguments(frame, channel+"tool/", call)
+			}
 			key, kind := "text", privacyOutputText
 			var signature gjson.Result
 			if part.Get("thought").Type == gjson.True {
@@ -569,6 +585,111 @@ func (w *privacyResponseWriter) collectGeminiFields(frame *privacyOutputFrame, c
 		}
 	}
 	return nil
+}
+
+/**
+ * @brief 在原生 Gemini 流中按工具调用与 JSON 路径拼接字符串参数。
+ * @param frame 当前响应事件。
+ * @param prefix 当前候选的工具通道前缀。
+ * @param call 工具调用或其参数分片。
+ * @details 对于省略 ID 的续片，只关联能唯一匹配的进行中调用。完整 args 仍按单帧还原。
+ */
+func (w *privacyResponseWriter) collectGeminiToolArguments(frame *privacyOutputFrame, prefix string, call gjson.Result) {
+	args := call.Get("partialArgs")
+	if !args.Exists() {
+		args = call.Get("partial_args")
+	}
+	more := call.Get("willContinue")
+	if !more.Exists() {
+		more = call.Get("will_continue")
+	}
+	arguments := args.Array()
+	if len(arguments) == 0 && call.Get("args").Exists() && !more.Bool() {
+		return
+	}
+	id := call.Get("id").String()
+	if id == "" {
+		id = call.Get("call_id").String()
+	}
+	if id == "" {
+		id = call.Get("callId").String()
+	}
+	tool := prefix + strconv.Quote(id) + "/"
+	name := call.Get("name").String()
+	if id == "" {
+		var match string
+		for candidate, active := range w.geminiTools {
+			if strings.HasPrefix(candidate, prefix) && (name == "" || name == active.name) {
+				if match != "" {
+					return
+				}
+				match = candidate
+			}
+		}
+		if match != "" {
+			tool = match
+		} else if _, active := w.geminiTools[tool]; active {
+			return
+		}
+	} else if _, active := w.geminiTools[tool]; !active && name == "" {
+		anonymous := prefix + strconv.Quote("") + "/"
+		if previous, active := w.geminiTools[anonymous]; active {
+			for key, state := range w.channels {
+				if path, ok := strings.CutPrefix(key, anonymous); ok {
+					w.channels[tool+path] = state
+					delete(w.channels, key)
+				}
+			}
+			delete(w.geminiTools, anonymous)
+			w.geminiTools[tool] = previous
+		}
+	}
+	active := w.geminiTools[tool]
+	if name != "" {
+		active.name = name
+	}
+	for _, arg := range arguments {
+		path := arg.Get("jsonPath").String()
+		if path == "" {
+			path = arg.Get("json_path").String()
+		}
+		argMore := arg.Get("willContinue")
+		if !argMore.Exists() {
+			argMore = arg.Get("will_continue")
+		}
+		if path == "" && arg.IsObject() && !argMore.Bool() {
+			fields := len(arg.Map())
+			if fields == 0 || (fields == 1 && argMore.Exists()) {
+				path = active.lastPath
+			}
+		}
+		if path == "" {
+			continue
+		}
+		channel := tool + path
+		value := arg.Get("stringValue")
+		if !value.Exists() {
+			value = arg.Get("string_value")
+		}
+		_ = w.collectField(frame, value, channel, privacyOutputText, gjson.Result{})
+		if value.Type == gjson.String || argMore.Bool() {
+			active.lastPath = path
+		}
+		if !argMore.Bool() {
+			if state := w.channels[channel]; state != nil {
+				state.release()
+				delete(w.channels, channel)
+			}
+		}
+	}
+	if !more.Bool() {
+		w.releaseChannels(tool)
+		return
+	}
+	if w.geminiTools == nil {
+		w.geminiTools = make(map[string]privacyGeminiTool)
+	}
+	w.geminiTools[tool] = active
 }
 
 func (w *privacyResponseWriter) releaseTerminalChannels(event string, root gjson.Result) {
@@ -595,7 +716,7 @@ func (w *privacyResponseWriter) releaseTerminalChannels(event string, root gjson
 }
 
 /**
- * @brief 结束指定协议或 choice 下的通道，并释放同期使用的 detail 别名。
+ * @brief 结束指定前缀下的通道，并释放相关的 detail 别名和工具调用状态。
  * @param prefix 通道前缀；为空时结束全部通道。
  */
 func (w *privacyResponseWriter) releaseChannels(prefix string) {
@@ -608,6 +729,11 @@ func (w *privacyResponseWriter) releaseChannels(prefix string) {
 	for key := range w.detailAliases {
 		if strings.HasPrefix(key, prefix) {
 			delete(w.detailAliases, key)
+		}
+	}
+	for key := range w.geminiTools {
+		if strings.HasPrefix(key, prefix) {
+			delete(w.geminiTools, key)
 		}
 	}
 }
