@@ -666,6 +666,8 @@ window.I18N_LOCALES['zh-CN'] = {
   'channels.addUrl': '添加',
   'channels.batchDeleteUrlsTitle': '批量删除选中的URL',
   'channels.importKeys': '导入',
+  'channels.addKeyTitle': '添加Key',
+  'channels.addKey': '添加',
   'channels.toggleKeyVisibility': '显示/隐藏API Key',
   'channels.batchDeleteKeysTitle': '批量删除选中的Keys',
   'channels.tableApiUrl': 'API URL',
