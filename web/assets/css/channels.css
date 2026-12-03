@@ -5903,8 +5903,8 @@
         width: auto;
         margin-left: 0;
         flex: 0 0 auto;
-        justify-self: end;
         justify-content: flex-end;
+        flex-wrap: wrap;
         overflow-x: visible;
         gap: 4px;
       }

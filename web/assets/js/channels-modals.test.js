@@ -165,6 +165,33 @@ test('editing Key credentials clears automatic model detection only when the cre
   }
 });
 
+test('filling and clearing a second Key updates whether the editor can sort Keys', () => {
+  const sortButton = { disabled: true };
+  const globals = {
+    inlineKeyTableData: [{ api_key: 'sk-first' }, { api_key: '' }],
+    editingChannelAuthType: 'api_key',
+    document: { getElementById: id => id === 'sortKeysBtn' ? sortButton : null },
+    markChannelFormDirty: () => {}
+  };
+  const previous = new Map();
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(global, name));
+    Object.defineProperty(global, name, { configurable: true, writable: true, value });
+  }
+  try {
+    updateInlineKey(1, ' sk-second ');
+    assert.equal(sortButton.disabled, false);
+
+    updateInlineKey(1, '  ');
+    assert.equal(sortButton.disabled, true);
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(global, name, descriptor);
+      else delete global[name];
+    }
+  }
+});
+
 test('removing configured models prunes every restricted Key scope', () => {
   const rows = [
     { api_key: 'sk-primary', model_scope_auto: true, allowed_models: ['GPT-5', 'claude-opus'] },

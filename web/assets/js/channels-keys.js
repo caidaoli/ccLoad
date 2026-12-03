@@ -191,11 +191,17 @@ function countConfiguredInlineKeys(rows) {
   return count;
 }
 
-function updateInlineKeyHiddenInput() {
+/**
+ * @brief 根据当前有效 Key 同步表单隐藏字段和排序按钮状态。
+ */
+function syncInlineKeyControls() {
+  const validRows = getValidInlineKeyRows();
   const hiddenInput = document.getElementById('channelApiKey');
   if (hiddenInput) {
-    hiddenInput.value = getInlineKeyValues().filter(Boolean).join(',');
+    hiddenInput.value = validRows.map(row => row.api_key).join(',');
   }
+  const sortButton = document.getElementById('sortKeysBtn');
+  if (sortButton) sortButton.disabled = isChannelKeyEditorReadOnly() || validRows.length < 2;
 }
 
 function setInlineKeyTableDataFromAPI(apiKeys) {
@@ -1116,12 +1122,8 @@ function initKeyTableEventDelegation() {
 function renderInlineKeyTable() {
   const tbody = document.getElementById('inlineKeyTableBody');
 
-  normalizeInlineKeyTableData();
+  syncInlineKeyControls();
   tbody.innerHTML = '';
-  const sortButton = document.getElementById('sortKeysBtn');
-  if (sortButton) sortButton.disabled = isChannelKeyEditorReadOnly() || getValidInlineKeyRows().length < 2;
-
-  updateInlineKeyHiddenInput();
 
   // 初始化事件委托
   initKeyTableEventDelegation();
@@ -1253,7 +1255,7 @@ function updateInlineKey(index, value) {
   row.model_scope_auto = false;
   inlineKeyTableData[index] = row;
   markChannelFormDirty();
-  updateInlineKeyHiddenInput();
+  syncInlineKeyControls();
 }
 
 function updateInlineKeyNote(index, value) {
