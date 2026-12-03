@@ -1359,6 +1359,14 @@
                 <span class="models-hint channel-key-priority-hint" data-i18n="channels.keyPriorityHint">优先请求高优先级 Key，同优先级轮询</span>
             </div>
             <div class="channel-editor-section-actions channel-editor-section-actions--keys">
+              <button type="button" id="addKeyBtn" class="btn btn-secondary btn-sm channel-editor-action-btn" data-action="add-inline-key"
+                data-i18n-title="channels.addKeyTitle" title="添加Key">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                    stroke-linejoin="round" />
+                </svg>
+                <span data-i18n="channels.addKey">添加</span>
+              </button>
               <button type="button" id="importKeysBtn" class="btn btn-secondary btn-sm channel-editor-action-btn" data-action="open-key-import-modal">
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                   <path d="M8 3.5V12M8 12L5 9M8 12L11 9" stroke="currentColor" stroke-width="1.5"

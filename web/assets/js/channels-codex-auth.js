@@ -288,6 +288,7 @@ function applyChannelAuthEditorMode(
   const keyTable = document.getElementById('channelAPIKeyTable');
   const hiddenKey = document.getElementById('channelApiKey');
   const importButton = document.getElementById('importKeysBtn');
+  const addButton = document.getElementById('addKeyBtn');
   const batchDeleteButton = document.getElementById('batchDeleteKeysBtn');
   const selectAll = document.getElementById('selectAllKeys');
   const credentialTab = document.getElementById('codexCredentialTab');
@@ -325,6 +326,7 @@ function applyChannelAuthEditorMode(
     if (oauth) hiddenKey.value = '';
   }
   if (importButton) importButton.disabled = oauth;
+  if (addButton) addButton.disabled = oauth;
   if (batchDeleteButton) batchDeleteButton.disabled = oauth;
   if (selectAll) selectAll.disabled = oauth;
   if (credentialTab) credentialTab.hidden = !credentialVisible;

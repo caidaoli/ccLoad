@@ -1203,6 +1203,29 @@ function renderInlineKeyTable() {
   }
 }
 
+/**
+ * @brief 在渠道草稿中添加一个空 Key，并将新行滚动到可见范围后聚焦。
+ * @note 凭证渠道不添加；重置状态筛选以显示新行，保留已有 Key 与选中状态，并标记草稿未保存。
+ */
+function addInlineKey() {
+  if (isChannelKeyEditorReadOnly()) return;
+  const newIndex = inlineKeyTableData.length;
+  inlineKeyTableData.push(makeInlineKeyRow());
+  resetModalKeyStatusFilter();
+  renderInlineKeyTable();
+  markChannelFormDirty();
+
+  setTimeout(() => {
+    const container = getKeyTableContainer();
+    if (container && virtualScrollState.enabled) {
+      const position = virtualScrollState.filteredIndices.indexOf(newIndex);
+      container.scrollTop = position * VIRTUAL_SCROLL_CONFIG.ROW_HEIGHT;
+      refreshVirtualKeyRows(container);
+    }
+    document.querySelector(`.inline-key-input[data-index="${newIndex}"]`)?.focus();
+  }, 0);
+}
+
 function toggleInlineKeyVisibility() {
   inlineKeyVisible = !inlineKeyVisible;
   const eyeIcon = document.getElementById('inlineEyeIcon');

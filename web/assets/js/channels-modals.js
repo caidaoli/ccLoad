@@ -433,6 +433,7 @@ function initChannelEditorActions() {
         'close-quick-add-channel': () => closeQuickAddChannelModal(),
         'add-inline-url': () => invokeChannelEditorAction('addInlineURL'),
         'batch-delete-urls': () => invokeChannelEditorAction('batchDeleteSelectedURLs'),
+        'add-inline-key': () => invokeChannelEditorAction('addInlineKey'),
         'open-key-import-modal': () => invokeChannelEditorAction('openKeyImportModal'),
         'open-key-export-modal': () => invokeChannelEditorAction('openKeyExportModal'),
         'open-key-sort-modal': () => invokeChannelEditorAction('openKeySortModal'),

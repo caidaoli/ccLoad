@@ -667,6 +667,8 @@ window.I18N_LOCALES['en'] = {
   'channels.addUrl': 'Add',
   'channels.batchDeleteUrlsTitle': 'Batch delete selected URLs',
   'channels.importKeys': 'Import',
+  'channels.addKeyTitle': 'Add Key',
+  'channels.addKey': 'Add',
   'channels.toggleKeyVisibility': 'Show/Hide API Key',
   'channels.batchDeleteKeysTitle': 'Batch delete selected Keys',
   'channels.tableApiUrl': 'API URL',
