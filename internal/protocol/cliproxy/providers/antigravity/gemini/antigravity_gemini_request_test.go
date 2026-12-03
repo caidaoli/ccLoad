@@ -2129,6 +2129,11 @@ func TestSanitizeAntigravityClaudeGeminiRequestSignatures_CanonicalizesUnchanged
 			checkDrop: "extra_content.google.thought_signature",
 		},
 		{
+			name:      "extra_content.google.thoughtSignature",
+			partJSON:  `{"text":"reasoning","thought":true,"extra_content":{"google":{"thoughtSignature":"` + canonicalSig + `"}}}`,
+			checkDrop: "extra_content.google.thoughtSignature",
+		},
+		{
 			name:      "canonical thoughtSignature with extra thought_signature",
 			partJSON:  `{"text":"reasoning","thought":true,"thoughtSignature":"` + canonicalSig + `","thought_signature":"stale"}`,
 			checkDrop: "thought_signature",
@@ -2207,6 +2212,85 @@ func TestSanitizeAntigravityClaudeGeminiRequestSignatures_PrunesEmptyExtraConten
 		}
 		if got := p1.Get("extra_content.sibling").String(); got != "keep" {
 			t.Fatalf("p1 extra_content.sibling = %q, want keep; part=%s", got, p1.Raw)
+		}
+	})
+}
+
+func TestSanitizeAntigravityClaudeGeminiRequestSignatures_CamelCaseExtraContentThoughtSignature(t *testing.T) {
+	model := "claude-opus-5-5-high"
+	canonicalSig, ok := signature.CompatibleAntigravityClaudeThinkingSignature(testAntigravityGeminiClaudeSignature(t))
+	if !ok {
+		t.Fatal("expected a compatible Claude thinking signature")
+	}
+
+	for _, tc := range []struct {
+		name  string
+		snake string
+		camel string
+	}{
+		{"camel_only", "", canonicalSig},
+		{"empty_camel", canonicalSig, ""},
+		{"snake_precedence", canonicalSig, "invalid-camel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"request":{"contents":[{"role":"model","parts":[{"thought":true,"text":"reasoning","extra_content":{"google":{"thought_signature":%q,"thoughtSignature":%q}}}]}]}}`, tc.snake, tc.camel)
+			out := SanitizeAntigravityClaudeGeminiRequestSignatures(model, body)
+			part := ojson.GetBytesNoCopy(out, "request.contents.0.parts.0")
+			if part.Get("text").String() != "reasoning" || part.Get("thoughtSignature").String() != canonicalSig || part.Get("extra_content").Exists() {
+				t.Fatalf("expected canonical reasoning part with empty alias container removed: %s", out)
+			}
+		})
+	}
+
+	body := []byte(`{"request":{"contents":[{"role":"model","parts":[
+		{"functionCall":{"name":"first","args":{"n":9007199254740993}},"extra_content":{"google":{"thoughtSignature":"sig-fc","other":"keep"}}},
+		{"functionCall":{"name":"second","args":{}},"extra_content":{"google":{"thoughtSignature":"sig-fc"}}},
+		{"text":"answer","extra_content":{"google":{"thoughtSignature":"sig-text"},"sibling":"keep"}}
+	]}]}}`)
+	out := SanitizeAntigravityClaudeGeminiRequestSignatures(model, body)
+	parts := ojson.GetBytesNoCopy(out, "request.contents.0.parts")
+	if first := parts.Get("0"); first.Get("thoughtSignature").String() != signature.GeminiSkipThoughtSignatureValidator ||
+		first.Get("functionCall.args.n").Raw != "9007199254740993" || first.Get("extra_content.google.other").String() != "keep" ||
+		first.Get("extra_content.google.thoughtSignature").Exists() {
+		t.Fatalf("expected first tool's bypass, exact numeric argument, and other metadata: %s", first.Raw)
+	}
+	if second := parts.Get("1"); second.Get("functionCall.name").String() != "second" || second.Get("thoughtSignature").Exists() || second.Get("extra_content").Exists() {
+		t.Fatalf("expected unsigned second tool with empty alias container removed: %s", second.Raw)
+	}
+	if text := parts.Get("2"); text.Get("text").String() != "answer" || text.Get("extra_content.google").Exists() ||
+		text.Get("extra_content.sibling").String() != "keep" {
+		t.Fatalf("expected text with sibling metadata and without its signature: %s", text.Raw)
+	}
+}
+
+func TestConvertGeminiRequestToAntigravity_AnthropicAliasesSanitizeUnsignedThoughts(t *testing.T) {
+	body := []byte(`{"contents":[
+		{"role":"user","parts":[{"text":"hi"}]},
+		{"role":"model","parts":[{"thought":true,"text":"unsigned thought"},{"text":"hello"},
+			{"functionCall":{"name":"lookup","args":{}},"thoughtSignature":"gemini_sig_123"}]}
+	]}`)
+	for _, model := range []string{"claude-opus-5-5-high", "fable-5", "opus-4-6", "sonnet-4-6", "haiku-4-5", "anthropic/custom", "anthropic/custom-gpt"} {
+		t.Run(model, func(t *testing.T) {
+			out, err := ConvertGeminiRequestToAntigravity(model, body, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := ojson.GetBytesNoCopy(out, "request.contents.1.parts").Array()
+			if len(parts) != 2 || parts[0].Get("text").String() != "hello" ||
+				parts[1].Get("functionCall.name").String() != "lookup" ||
+				parts[1].Get("thoughtSignature").String() != signature.GeminiSkipThoughtSignatureValidator {
+				t.Fatalf("expected visible content and tool with bypass after removing unsigned thought: %s", out)
+			}
+		})
+	}
+	t.Run("colon_prefix", func(t *testing.T) {
+		out, err := ConvertGeminiRequestToAntigravity("provider:opus-4-6", body, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := ojson.GetBytesNoCopy(out, "request.contents.1.parts").Array()
+		if len(parts) != 3 || !parts[0].Get("thought").Bool() {
+			t.Fatalf("expected Gemini thought handling for a colon-qualified model: %s", out)
 		}
 	})
 }

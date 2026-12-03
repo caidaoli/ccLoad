@@ -10,6 +10,55 @@ import (
 	translatorcommon "ccLoad/internal/protocol/cliproxy/common"
 )
 
+func TestConvertClaudeRequestToAntigravity_AnthropicAliasesInterleavedHintAndTurnSplit(t *testing.T) {
+	body := []byte(`{
+		"thinking":{"type":"adaptive"},
+		"tools":[{"name":"lookup","input_schema":{"type":"object"}}],
+		"messages":[
+			{"role":"user","content":"find x"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"q":"x"}}]},
+			{"role":"user","content":[
+				{"type":"tool_result","tool_use_id":"toolu_1","content":"result_x"},
+				{"type":"text","text":"now summarize"}
+			]}
+		]
+	}`)
+	for _, tc := range []struct {
+		model string
+		hint  bool
+		split bool
+	}{
+		{"claude-opus-4-6-thinking", true, true},
+		{"fable-5-thinking", true, true},
+		{"opus-4-6-thinking", true, true},
+		{"sonnet-4-6-thinking", true, true},
+		{"haiku-4-5-thinking", true, true},
+		{"anthropic/custom-thinking", true, true},
+		{"anthropic/custom-gpt-thinking", true, true},
+		{"fable-5", false, true},
+		{"provider:opus-4-6-thinking", false, false},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			out, err := ConvertClaudeRequestToAntigravity(tc.model, body, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hint := ojson.GetBytesNoCopy(out, "request.systemInstruction.parts.0.text").String()
+			if strings.HasPrefix(hint, "Interleaved thinking is enabled.") != tc.hint {
+				t.Fatalf("thinking hint disagrees with the model: %s", out)
+			}
+			turns := ojson.GetBytesNoCopy(out, "request.contents").Array()
+			if tc.split {
+				if len(turns) != 4 || !turns[2].Get("parts.0.functionResponse").Exists() || turns[3].Get("parts.0.text").String() != "now summarize" {
+					t.Fatalf("expected the tool result and user text in separate turns: %s", out)
+				}
+			} else if len(turns) != 3 || !turns[2].Get("parts.0.functionResponse").Exists() || turns[2].Get("parts.1.text").String() != "now summarize" {
+				t.Fatalf("expected the tool result and user text in one turn: %s", out)
+			}
+		})
+	}
+}
+
 func TestAntigravityClaudeCurrentThinkingDoesNotTrustUnsignedHistory(t *testing.T) {
 	const model = "claude-sonnet-4-5-thinking"
 	const prefix = `{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":[{"type":"thinking","thinking":"unsigned historical thought"},{"type":"text","text":"visible history"}]},{"role":"user","content":"next"}],"system":"original prompt","tools":[{"name":"ping","input_schema":{"type":"object"}}],"thinking":`

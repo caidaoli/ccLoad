@@ -882,33 +882,54 @@ func TestRegistry_TranslateResponseStream_AnthropicStructuredOutbound(t *testing
 
 	t.Run("openai", func(t *testing.T) {
 		var state any
-		start := []byte("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"lookup\"}}\n\n")
-		if out, err := reg.TranslateResponseStream(context.Background(), protocol.Anthropic, protocol.OpenAI, "gpt-4o", nil, nil, start, &state); err != nil || out != nil {
-			t.Fatalf("content_block_start = %#v, %v", out, err)
+		translate := func(event string) [][]byte {
+			t.Helper()
+			out, err := reg.TranslateResponseStream(context.Background(), protocol.Anthropic, protocol.OpenAI, "gpt-4o", nil, nil, []byte("data: "+event+"\n\n"), &state)
+			if err != nil {
+				t.Fatalf("translate %s: %v", event, err)
+			}
+			return out
 		}
-		delta := []byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\":\\\"go\\\"}\"}}\n\n")
-		if out, err := reg.TranslateResponseStream(context.Background(), protocol.Anthropic, protocol.OpenAI, "gpt-4o", nil, nil, delta, &state); err != nil || out != nil {
-			t.Fatalf("content_block_delta = %#v, %v", out, err)
+		parseChunk := func(out [][]byte) map[string]any {
+			t.Helper()
+			if len(out) != 1 {
+				t.Fatalf("expected one OpenAI chunk, got %q", out)
+			}
+			return mustSSEEventData(t, string(out[0]), "")
 		}
-		toolChunk, err := reg.TranslateResponseStream(context.Background(), protocol.Anthropic, protocol.OpenAI, "gpt-4o", nil, nil, []byte("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"), &state)
-		if err != nil {
-			t.Fatalf("content_block_stop failed: %v", err)
+		toolCall := func(out [][]byte) map[string]any {
+			t.Helper()
+			chunk := parseChunk(out)
+			choice := mustMap(t, mustSlice(t, chunk["choices"])[0])
+			delta := mustMap(t, choice["delta"])
+			calls := mustSlice(t, delta["tool_calls"])
+			if len(calls) != 1 {
+				t.Fatalf("expected one tool call, got %#v", calls)
+			}
+			return mustMap(t, calls[0])
 		}
-		joined := string(toolChunk[0])
-		if len(toolChunk) != 1 || !strings.Contains(joined, `"tool_calls"`) || !strings.Contains(joined, `"id":"toolu_1"`) || !strings.Contains(joined, `"name":"lookup"`) || !strings.Contains(joined, `"arguments":"{\"query\":\"go\"}"`) {
-			t.Fatalf("unexpected OpenAI tool chunk: %#v", toolChunk)
+		opening := toolCall(translate(`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}`))
+		function := mustMap(t, opening["function"])
+		if mustInt(t, opening["index"]) != 0 || opening["id"] != "toolu_1" || opening["type"] != "function" || function["name"] != "lookup" || function["arguments"] != "" {
+			t.Fatalf("unexpected OpenAI tool start: %#v", opening)
 		}
-		finish, err := reg.TranslateResponseStream(context.Background(), protocol.Anthropic, protocol.OpenAI, "gpt-4o", nil, nil, []byte("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":5}}\n\n"), &state)
-		if err != nil {
-			t.Fatalf("message_delta failed: %v", err)
+		for _, fragment := range []string{`{"query":`, `"go"}`} {
+			delta := toolCall(translate(fmt.Sprintf(`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":%q}}`, fragment)))
+			function := mustMap(t, delta["function"])
+			if mustInt(t, delta["index"]) != 0 || delta["id"] != nil || delta["type"] != nil || function["name"] != nil || function["arguments"] != fragment {
+				t.Fatalf("unexpected OpenAI tool argument delta: %#v", delta)
+			}
 		}
-		if len(finish) != 1 || !strings.Contains(string(finish[0]), `"finish_reason":"tool_calls"`) || !strings.Contains(string(finish[0]), `"prompt_tokens":3`) {
+		if out := translate(`{"type":"content_block_stop","index":2}`); len(out) != 0 {
+			t.Fatalf("tool stop repeated streamed arguments: %q", out)
+		}
+		finish := parseChunk(translate(`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":3,"output_tokens":5}}`))
+		choice := mustMap(t, mustSlice(t, finish["choices"])[0])
+		usage := mustMap(t, finish["usage"])
+		if choice["finish_reason"] != "tool_calls" || mustInt(t, usage["prompt_tokens"]) != 3 {
 			t.Fatalf("unexpected OpenAI finish chunk: %#v", finish)
 		}
-		done, err := reg.TranslateResponseStream(context.Background(), protocol.Anthropic, protocol.OpenAI, "gpt-4o", nil, nil, []byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"), &state)
-		if err != nil {
-			t.Fatalf("message_stop failed: %v", err)
-		}
+		done := translate(`{"type":"message_stop"}`)
 		if len(done) != 1 || string(done[0]) != "data: [DONE]\n\n" {
 			t.Fatalf("unexpected OpenAI done chunk: %#v", done)
 		}

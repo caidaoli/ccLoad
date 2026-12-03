@@ -61,7 +61,7 @@ func TestServiceFetchAvailableModelsUsesScopedAICodeGrant(t *testing.T) {
 			if req.URL.Path == "/v1alpha:fetchLicenses" {
 				response = `{"licenses":[{"user_tier":"paid-tier"}]}`
 			} else {
-				response = testAICodeCatalog
+				response = strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_GEMINI_NEW_VARIANT")
 			}
 		case "/v1internal:loadCodeAssist":
 			if req.URL.Host != "daily-cloudcode-pa.googleapis.com" || req.Header.Get("Authorization") != "Bearer broad-token" {
@@ -167,13 +167,15 @@ func TestServiceFetchAICodeCatalogDoesNotFollowRedirect(t *testing.T) {
 }
 
 /**
- * @brief Verify the catalog requires a live agent experience with a known model enum.
+ * @brief Verify the catalog requires an authorized agent experience with a valid model enum.
  * @param t Test context.
  */
 func TestServiceFetchAICodeCatalogRejectsMissingAgentExperience(t *testing.T) {
 	for _, body := range []string{
 		`{}`,
-		strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_PLACEHOLDER_M99999"),
+		strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_UNSPECIFIED"),
+		strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_LOWERCASE_invalid"),
+		strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_"+strings.Repeat("X", 256)),
 		strings.ReplaceAll(testAICodeCatalog, `"modelId":"gemini-4-carbon-high"`, `"modelId":"gemini-4-carbon-high","authorized":false`),
 	} {
 		service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(_ *http.Request) (*http.Response, error) {

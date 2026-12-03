@@ -183,7 +183,7 @@ func writeAnthropicStreamErrorEvent(w http.ResponseWriter, status int, message s
 }
 
 /**
- * @brief 记录转换流的事件位置和可供下一轮恢复的 Responses 终态。
+ * @brief 记录 Responses 流的事件位置和可供下一轮恢复的终态。
  */
 type responsesStreamCursor struct {
 	responseID   string                       ///< 最先观察到的响应 ID，补写失败事件时沿用。
@@ -193,7 +193,7 @@ type responsesStreamCursor struct {
 
 /**
  * @brief 从下游 Responses 事件更新流位置并保存成功终态。
- * @param event 已转换的 Responses 事件；不保留其输入缓冲。
+ * @param event 下游 Responses 事件；不保留其输入缓冲。
  * @param terminalType 规范化终态名，普通事件为空。
  */
 func (c *responsesStreamCursor) observe(event gjson.Result, terminalType string) {
@@ -474,9 +474,9 @@ type fwResult struct {
 
 	ResponsesTurnResult    responsesWebsocketTurnResult
 	HasResponsesTurnResult bool
-	// UnterminatedTranslatedStream 非空表示发给 Responses/OpenAI Chat 客户端的转换流既没有终态
+	// UnterminatedStream 非空表示发给 Responses/OpenAI Chat 客户端的流既没有终态
 	// 也没有错误事件；Responses 补写终态时沿用其中的 response id 与 sequence_number。
-	UnterminatedTranslatedStream *responsesStreamCursor
+	UnterminatedStream *responsesStreamCursor
 }
 
 // ForwardObserver 封装转发过程中的观测回调（遵循SRP，避免函数签名膨胀）

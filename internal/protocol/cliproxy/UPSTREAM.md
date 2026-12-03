@@ -2,10 +2,10 @@
 
 - Repository: `https://github.com/caidaoli/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `bdf40d5214b32a449547cca11cd53a1361ede83d` (official `v8.1.9`)
+- Last synchronized commit: `1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd` (official `v8.1.12`)
 - Snapshot target repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Stable fork tag series: `fork/v` (no new fork release is claimed)
-- Synchronized at: `2026-12-01`
+- Synchronized at: `2026-12-03`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -105,25 +105,21 @@ Antigravity is the first eligible provider adapter:
 
 ## Runtime review
 
-The runtime path filter returned 37 commits since official `v8.1.6`. The
-Gemini schema cleaner in `54ed2ba20` belongs entirely to the core snapshot.
-The other 36 commits are accounted for below. Entries refer to the behavior
-applicable to ccLoad's channels and storage model.
+The official `v8.1.9..v8.1.12` interval contains 43 non-merge commits.
+The fork's merge `cb8bb89ef` is a distinct source tree.
 
 | Ported commit | ccLoad entry point and behavior |
 | --- | --- |
-| `b90c5a587` | `internal/antigravityauth/aicode.go` and `internal/app/antigravity_aicode.go` implement account-scoped AICode grants, trusted endpoints and flat v1alpha inference. |
-| `99bc00014` | `internal/antigravityauth/service.go` updates the Hub version and changelist to 2.36.0 and polls the named onboarding operation. |
-| `f5d017afa` | `internal/antigravityauth/aicode_catalog.go` and `internal/app/antigravity_aicode_response.go` implement account eligibility, catalog lookup, wire enums and same-account continuation. |
-| `bdf40d521` | `internal/antigravityauth`, `internal/app/admin_models.go` and `internal/app/antigravity_wire.go` handle scoped grant validation, model discovery, request fields and structured RPC failures. |
-| `249ea68d7` | `internal/app/proxy_util.go` and SSE handling return a single Google RPC error after a Gemini stream has committed. |
-| `b2e331626` | `internal/util/classifier.go` and `internal/app/proxy_responses_websocket.go` recognize billing exhaustion in Codex HTTP/SSE/WebSocket responses, retrying only before output is committed. |
-| `2d992d12e` | `internal/codexauth/refresh_transport.go` and `internal/app/codex_utls_transport.go` distinguish verified zero-byte writes from ambiguous refresh failures. |
-| `eca828559` | `internal/app/vertex_wire.go` removes function call/result IDs for Vertex while ordinary Gemini retains them. |
+| `021b7555f` | The HTTP Responses passthrough in `internal/app/proxy_forward.go` treats a clean EOF after partial output and without a terminal event as a stream failure. |
+| `95392e51f` | `internal/antigravityauth/service.go` uses the verified Hub version and changelist pair `2.37.0 / 1033035865`. |
+| `d30609e11` | `internal/app/anthropic_wire.go` keeps native Claude billing attribution aligned with the outbound UA for string system prompts and retains the native entrypoint when selecting the baseline software profile. |
+| `f270c7919` | The final Responses WebSocket HTTP error preserves retry hints carried in the upstream error body. The existing close and replay policy remains in force. |
+| `d41b2b833` | The AICode OAuth exchange distinguishes a malformed token response from a denied scope. Account catalogs can expose enabled experiences using well-formed new model enum names. Antigravity normalizes local project placeholders at credential boundaries and keeps them off upstream requests. The snapshot deduplicates schema `required` arrays. |
 
-- **Already covered (7).** Request-body allocation (`40beca02c`, proxy request buffering), accepting out-of-order parallel results (`6d4e9057e`, converter pairing without an executor precheck), and countTokens without strict pairing (`84bc68d7f`, Antigravity count handler). A successful operator test releases the applicable cooldown (`37caab7d7`, `applyChannelTestResultCooldown`); ccLoad has no separate upstream credential-quota record. Refresh persistence drains at shutdown (`32c0c459b`, server lifecycle), credentials are written atomically to SQL (`6021aba94`), and channel enablement is separate from transient availability (`42b13fff4`).
-- **Declined (1).** Native Gemini turn rewriting in `13e064209` conflicts with the Registry's same-protocol byte passthrough. Converted tool histories use the converter's pairing rules.
-- **Not applicable (20).** Eight Copilot-only commits (`ab58efda5`, `c1483b0e8`, `40471d862`, `c288bf93b`, `fa24a8e9b`, `81f52375d`, `abcfd1cd6`, `daecdc90a`); Home dispatch and scheduler plugins (`c023f9f50`, `7b4b35036`, `47f18e4d8`); the Copilot/Kimi stream helper (`6bfc65689`); executor thinking logs (`9af1ab62c`); an intermediate Hub version change and its revert (`69db2b0e5`, `b0e846fcc`); private allocation assertions (`3481c031e`); watched credential files (`ee8b3f0ca`); dynamic registry isolation (`1cf870b4c`, `402d45866`); and an upstream session-cache test clock (`e1e87409f`).
+- **Snapshot changes.** `b5978ab21`, `6101a906d`, `3d444a02b`, `44d8cf4fb` and `e08c8860c` apply to the mapped converters. `4ddebdd4b` also adds top-level `additional_tools` to tool lookup. The app summarizes compactions with text and omits executable tools. `309a4a380` only adds a Copilot-only entry to the static catalog, which already omits that provider.
+- **Equivalent ccLoad behavior.** `91dedfc5d` uses local token estimation for custom Anthropic origins, including system-role messages. `e427d6be9` maps to HTTP Responses handling selected by request family. `4fba8f1ad` maps to channel cache invalidation on updates. `fcf3cfc2d` maps to preserving Vertex signatures for compatible or unknown Gemini targets. `a446c2c98` uses an AI Studio relay absent here, while the proxy already retains usage and errors read before cancellation. `e9b7e9acf` maps to profile-based plan detection and persisted plan labels, including Team. Raw organization and rate-limit fields in the upstream credential list are an upstream management API feature.
+- **Local routing and wire contracts.** `dfeb3a86a` adds optional Hub transport behaviors. ccLoad already refreshes on demand and shares account-scoped pools with discovery. Its configured model routes, default upload encoding, and stream commit threshold govern dynamic discovery, compression, and early usage. `d149c75ee` would switch explicitly selected AICode routes to a different grant and endpoint. `a643ba2a6` reads live thinking-level enums from an upstream catalog, while ccLoad uses a static capability catalog. `3d0350034`, `46fbdb6ea`, `774a50a05`, `e4c08be1c`, `22bc4bb7a` and `4d5d054b9` use the upstream account scheduler, session rebinding rules, or inferred session fingerprints. ccLoad binds explicit sessions to their last successful channel and uses its own paid-credit admission and ordering. `26f5bf0f7` and the ownership portions of `d41b2b833` depend on an upstream proof index. Local replay remains scoped and expires independently. ccLoad keeps its Google RPC classification and serializes combined AICode responses as JSON with equivalent string values. `63eb891f5` adds optional cloaking controls outside the local fingerprint contract.
+- **Upstream-only features and fixtures.** `1c0d1cd5f` is Devin-specific. `ca27db63d` is Interactions-specific. `6164b6c1b` scrubs a network CountTokens request, which ccLoad handles locally for Antigravity. `cf3a12d48`, `5a7bc0623` and `0da49b773` depend on the upstream plugin runtime. `73bd198bd` adds an upstream affinity management endpoint and `dee47b32c` handles a file refresh journal. `52532d8f3`, `c79b3ece5` and `522f29be9` are Copilot-only. `835ecbd5d`, `1d2fcdb66` and `6ec39992e` update upstream runtime test infrastructure.
 
 ## Synchronized tests
 

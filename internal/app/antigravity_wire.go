@@ -406,7 +406,7 @@ func antigravityBareFilterNotice(payload []byte) bool {
  * @param headers 客户端会话头，用于稳定会话标识。
  * @param matcher 可选系统敏感词匹配器；nil 不影响已知客户端身份中和。
  * @return 最终出站 JSON；失败时为 nil。
- * @return 项目缺失、请求格式无效、积分模式不适用或 JSON 写入失败时返回错误。
+ * @return 项目缺失或为本地占位符、请求格式无效、积分模式不适用或 JSON 写入失败时返回错误。
  */
 func prepareAntigravityRequestBody(
 	cfg *model.Config,
@@ -437,6 +437,20 @@ func prepareAntigravityRequestBody(
 				request = setJSONRaw(request, "toolConfig", outer.Raw)
 			}
 		}
+	}
+	var project, parent string
+	gjson.ParseBytes(request).ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "project":
+			project = value.Str
+		case "parent":
+			parent = value.Str
+		}
+		return true
+	})
+	if antigravityauth.IsLocalProjectID(cfg.AntigravityProjectID) ||
+		antigravityauth.IsLocalProjectID(project) || antigravityauth.IsLocalProjectID(parent) {
+		return nil, &protocol.RequestTranslationError{Err: errors.New("local Antigravity project placeholder cannot be sent upstream")}
 	}
 
 	for _, key := range []string{"model", "stream", "serviceAccount", "service_account"} {
@@ -1685,6 +1699,17 @@ func injectAntigravityOAuthHeaders(req *http.Request, cfg *model.Config, userAge
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.AntigravityAccessToken)
 	req.Header.Set("User-Agent", strings.TrimSpace(userAgent))
+}
+
+/**
+ * @brief Remove the quota project header when any configured value is a local workspace placeholder.
+ * @param headers Antigravity wire headers after custom header rules have run.
+ */
+func stripAntigravityLocalProjectHeader(headers http.Header) {
+	const header = "X-Goog-User-Project"
+	if slices.ContainsFunc(headers.Values(header), antigravityauth.IsLocalProjectID) {
+		headers.Del(header)
+	}
 }
 
 func unwrapAntigravityResponse(raw []byte) ([]byte, error) {

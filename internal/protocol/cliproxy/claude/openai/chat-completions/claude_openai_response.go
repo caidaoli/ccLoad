@@ -48,12 +48,13 @@ type claudeUsageTokens struct {
 	HasUsage                 bool
 }
 
-// ToolCallAccumulator holds the state for accumulating tool call data
+// ToolCallAccumulator tracks emitted argument deltas for streams and buffers arguments for non-streaming responses.
 type ToolCallAccumulator struct {
-	ID        string
-	Name      string
-	Index     int
-	Arguments strings.Builder
+	ID               string
+	Name             string
+	Index            int
+	Arguments        strings.Builder
+	ArgumentsEmitted bool
 }
 
 // ReasoningAccumulator collects one streamed Anthropic reasoning block.
@@ -188,6 +189,7 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 
 	root := ojson.ParseBytes(rawJSON)
 	eventType := root.Get("type").String()
+	p := (*param).(*ConvertAnthropicResponseToOpenAIParams)
 
 	// Base OpenAI streaming response template
 	template := []byte(`{"id":"","object":"chat.completion.chunk","created":0,"model":"","choices":[{"index":0,"delta":{},"finish_reason":null}]}`)
@@ -235,8 +237,6 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 
 			switch blockType {
 			case "tool_use":
-				// Start of tool call - initialize accumulator to track arguments
-				p := (*param).(*ConvertAnthropicResponseToOpenAIParams)
 				if !p.ToolNameMapResolved {
 					p.ToolNameMap = buildClaudeOpenAIToolNameRestoreMap(originalRequestRawJSON)
 					p.ToolNameMapResolved = true
@@ -245,21 +245,20 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 				toolName := restoreClaudeOpenAIToolName(contentBlock.Get("name").String(), p.ToolNameMap)
 				index := int(root.Get("index").Int())
 
-				if (*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator == nil {
-					(*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator = make(map[int]*ToolCallAccumulator)
+				if p.ToolCallsAccumulator == nil {
+					p.ToolCallsAccumulator = make(map[int]*ToolCallAccumulator)
 				}
 
-				toolCallIndex := (*param).(*ConvertAnthropicResponseToOpenAIParams).NextToolCallIndex
-				(*param).(*ConvertAnthropicResponseToOpenAIParams).NextToolCallIndex++
+				toolCallIndex := p.NextToolCallIndex
+				p.NextToolCallIndex++
+				p.ToolCallsAccumulator[index] = &ToolCallAccumulator{Index: toolCallIndex}
 
-				(*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator[index] = &ToolCallAccumulator{
-					ID:    toolCallID,
-					Name:  toolName,
-					Index: toolCallIndex,
-				}
-
-				// Don't output anything yet - wait for complete tool call
-				return [][]byte{}
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.index", toolCallIndex)
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.id", toolCallID)
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.type", "function")
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.function.name", toolName)
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.function.arguments", "")
+				return [][]byte{template}
 			case "thinking", "redacted_thinking":
 				if (*param).(*ConvertAnthropicResponseToOpenAIParams).ReasoningAccumulator == nil {
 					(*param).(*ConvertAnthropicResponseToOpenAIParams).ReasoningAccumulator = make(map[int]*ReasoningAccumulator)
@@ -306,17 +305,15 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 				}
 				return [][]byte{}
 			case "input_json_delta":
-				// Tool use input delta - accumulate arguments for tool calls
-				if partialJSON := delta.Get("partial_json"); partialJSON.Exists() {
-					index := int(root.Get("index").Int())
-					if (*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator != nil {
-						if accumulator, exists := (*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator[index]; exists {
-							accumulator.Arguments.WriteString(partialJSON.String())
-						}
-					}
+				partialJSON := delta.Get("partial_json").String()
+				accumulator, exists := p.ToolCallsAccumulator[int(root.Get("index").Int())]
+				if partialJSON == "" || !exists {
+					return [][]byte{}
 				}
-				// Don't output anything yet - wait for complete tool call
-				return [][]byte{}
+				accumulator.ArgumentsEmitted = true
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.index", accumulator.Index)
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.function.arguments", partialJSON)
+				return [][]byte{template}
 			}
 		}
 		if hasContent {
@@ -326,7 +323,6 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 		}
 
 	case "content_block_stop":
-		// End of content block - output complete tool call if it's a tool_use block
 		index := int(root.Get("index").Int())
 		if (*param).(*ConvertAnthropicResponseToOpenAIParams).ReasoningAccumulator != nil {
 			if accumulator, exists := (*param).(*ConvertAnthropicResponseToOpenAIParams).ReasoningAccumulator[index]; exists {
@@ -346,22 +342,11 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 				return [][]byte{template}
 			}
 		}
-		if (*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator != nil {
-			if accumulator, exists := (*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator[index]; exists {
-				// Build complete tool call with accumulated arguments
-				arguments := accumulator.Arguments.String()
-				if arguments == "" {
-					arguments = "{}"
-				}
+		if accumulator, exists := p.ToolCallsAccumulator[index]; exists {
+			delete(p.ToolCallsAccumulator, index)
+			if !accumulator.ArgumentsEmitted {
 				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.index", accumulator.Index)
-				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.id", accumulator.ID)
-				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.type", "function")
-				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.function.name", accumulator.Name)
-				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.function.arguments", arguments)
-
-				// Clean up the accumulator for this index
-				delete((*param).(*ConvertAnthropicResponseToOpenAIParams).ToolCallsAccumulator, index)
-
+				template, _ = ojson.SetBytes(template, "choices.0.delta.tool_calls.0.function.arguments", "{}")
 				return [][]byte{template}
 			}
 		}
@@ -394,7 +379,6 @@ func ConvertClaudeResponseToOpenAI(_ context.Context, modelName string, original
 		return [][]byte{template}
 
 	case "message_stop":
-		p := (*param).(*ConvertAnthropicResponseToOpenAIParams)
 		if p.Done {
 			return [][]byte{}
 		}

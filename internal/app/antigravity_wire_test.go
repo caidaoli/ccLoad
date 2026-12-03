@@ -30,6 +30,59 @@ import (
 const antigravitySchemaTestModel = "gemini-3-pro"
 
 /**
+ * @brief Verifies Cloud Code requests cannot send local workspace placeholders from channel rules.
+ * @param t Test context.
+ */
+func TestProxyAntigravityRejectsLocalProjectPlaceholders(t *testing.T) {
+	const target = "gemini-3-flash"
+	for _, tc := range []struct {
+		name, header, parent, wantHeader string
+		wantStatus                       int
+	}{
+		{"local header", " Projects/DEFAULT-CLI-PROJECT ", "projects/real-parent", "", http.StatusOK},
+		{"real header", "billing-project", "projects/real-parent", "billing-project", http.StatusOK},
+		{"local parent", "billing-project", "projects/agy-sobi-project", "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if got := r.Header.Get("X-Goog-User-Project"); got != tc.wantHeader {
+					t.Errorf("upstream quota project = %q, want %q", got, tc.wantHeader)
+				}
+				wire, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if got := gjson.GetBytes(wire, "request.parent").Str; got != tc.parent {
+					t.Errorf("upstream body parent = %q, want %q", got, tc.parent)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
+			}))
+			t.Cleanup(upstream.Close)
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "antigravity", upstreamProtocol: "gemini", models: target, authType: model.AuthTypeAntigravityOAuth,
+				oauthCredential: antigravityProxyTestCredential(t, "project-rule"),
+				customRequestRules: &model.CustomRequestRules{
+					Headers: []model.CustomHeaderRule{{Name: "X-Goog-User-Project", Action: model.RuleActionOverride, Value: tc.header}},
+					Body:    []model.CustomBodyRule{{Path: "request.parent", Action: model.RuleActionOverride, Value: json.RawMessage(strconv.Quote(tc.parent))}},
+				},
+			}}, map[int]string{0: upstream.URL})
+			request := map[string]any{"model": target, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
+			response := doProxyRequest(t, env.engine, "/v1/chat/completions", request, nil)
+			if response.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d. Body: %s", response.Code, tc.wantStatus, response.Body.String())
+			}
+			if (calls.Load() == 1) != (tc.wantStatus == http.StatusOK) {
+				t.Errorf("unexpected number of upstream requests: %d", calls.Load())
+			}
+		})
+	}
+}
+
+/**
  * @brief 代理出站中和系统指令中的已知身份及精确触发句，工具描述保持原样。
  * @param t 测试上下文。
  */

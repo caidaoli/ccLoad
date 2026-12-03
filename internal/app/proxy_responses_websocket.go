@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -974,6 +975,9 @@ func (s *Server) executeResponsesWebsocketTurn(
 				headers[name] = values[0]
 			}
 		}
+		if !lastResult.upstreamErrorEvent {
+			addResponsesWebsocketRetryHeaders(headers, lastResult.body)
+		}
 	}
 	if errorBody == nil {
 		errorBody = openAIProxyErrorBody{Type: errorType, Code: "upstream_error", Message: message}
@@ -987,6 +991,25 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return responsesWebsocketTurnResult{}, err
 	}
 	return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{payload: payload}
+}
+
+/**
+ * @brief 补充最终 HTTP 错误正文携带的有效重试提示。
+ * @param headers 已保留的 HTTP 响应头；同名 HTTP 头优先。
+ * @param body 上游 HTTP 错误正文。
+ */
+func addResponsesWebsocketRetryHeaders(headers map[string]string, body []byte) {
+	_, embedded := websocketErrorStatusAndHeaders(body)
+	for name := range headers {
+		embedded.Del(name)
+	}
+	if _, valid := util.ParseRetryAfterHint(embedded, time.Now()); valid {
+		headers["Retry-After"] = embedded.Get("Retry-After")
+	}
+	millisValue := embedded.Get("Retry-After-Ms")
+	if millis, err := strconv.ParseUint(millisValue, 10, 64); err == nil && millis <= uint64((1<<63-1)/time.Millisecond) {
+		headers["Retry-After-Ms"] = millisValue
+	}
 }
 
 func isNativeCodexWebsocketCandidate(candidate *model.Config) bool {

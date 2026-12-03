@@ -49,7 +49,7 @@ var hubReleases = [...]struct {
 	version    string ///< Version published in the Hub manifest.
 	changelist string ///< Changelist reported by this release's build metadata.
 }{
-	{"2.36.0", "1031268331"},
+	{"2.37.0", "1033035865"},
 }
 
 /**
@@ -659,7 +659,7 @@ func (s *Service) FetchAvailableModels(ctx context.Context, baseURL string, cred
 	if credential == nil || strings.TrimSpace(credential.AccessToken) == "" {
 		return nil, errors.New("models: Antigravity credential is missing access_token")
 	}
-	projectID := strings.TrimSpace(credential.ProjectID)
+	projectID := normalizeProjectID(credential.ProjectID)
 	if projectID == "" {
 		return nil, errors.New("models: Antigravity credential is missing project_id")
 	}
@@ -1048,16 +1048,22 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+/**
+ * @brief Select the first valid companion project from a Cloud Code response.
+ * @param data Decoded loadCodeAssist or completed onboarding response.
+ * @return Bare project ID, or empty when the response has no usable project.
+ */
 func extractProjectID(data map[string]any) string {
 	for _, key := range []string{"cloudaicompanionProject", "projectId", "project"} {
 		switch value := data[key].(type) {
 		case string:
-			if value = strings.TrimSpace(value); value != "" {
-				return value
+			if id := normalizeProjectID(value); id != "" {
+				return id
 			}
 		case map[string]any:
-			if id, _ := value["id"].(string); strings.TrimSpace(id) != "" {
-				return strings.TrimSpace(id)
+			rawID, _ := value["id"].(string)
+			if id := normalizeProjectID(rawID); id != "" {
+				return id
 			}
 		}
 	}

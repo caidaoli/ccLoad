@@ -32,6 +32,25 @@ func TestCredentialPreservesAICodeBillingOnRefresh(t *testing.T) {
 }
 
 /**
+ * @brief Cloud Code can discover a replacement for a local project, while AICode requires a real billing project.
+ * @param t Test context.
+ */
+func TestParseCredentialRejectsLocalBillingProjects(t *testing.T) {
+	const required = `"access_token":"at","refresh_token":"rt","expired":"2026-12-03T03:00:00Z"`
+	for _, project := range []string{"outside-of-project", " Projects/DEFAULT-CLI-PROJECT ", "agy-sobi-project"} {
+		t.Run(project, func(t *testing.T) {
+			credential, err := ParseCredential(fmt.Appendf(nil, `{%s,"project_id":%q}`, required, project))
+			if err != nil || credential.ProjectID != "" {
+				t.Fatalf("local workspace project was not cleared: %v", err)
+			}
+			if _, err := ParseCredential(fmt.Appendf(nil, `{%s,"quota_project":%q}`, required, project)); err == nil {
+				t.Fatal("accepted a local workspace as the billing project")
+			}
+		})
+	}
+}
+
+/**
  * @brief Verifies whether cached credit snapshots can authorize spending.
  * @param t Test context.
  */

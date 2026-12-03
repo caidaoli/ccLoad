@@ -2661,7 +2661,7 @@ func (s *Server) buildTestUpstreamRequestPlan(
 		}
 		if requestPlan.anthropicOAuthFingerprint != nil {
 			requestPlan.requestBody = syncAnthropicOAuthBillingVersion(
-				requestPlan.requestBody, requestPlan.anthropicOAuthFingerprint.UserAgent)
+				requestPlan.requestBody, requestPlan.anthropicOAuthFingerprint.UserAgent, callerWire.nativeClaudeCode)
 		}
 	}
 	requestPlan.requestBody, requestPlan.openCodeResponses = prepareOpenCodeResponsesRequest(
@@ -2836,6 +2836,8 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 		applyHeaderRules(req.Header, cfgForBuild.HeaderRules())
 		if cfgForBuild.UsesAnthropicOAuth() {
 			applyAnthropicOAuthFingerprint(req, oauthFingerprint)
+		} else if cfgForBuild.UsesAntigravityOAuth() {
+			stripAntigravityLocalProjectHeader(req.Header)
 		}
 	}
 	// anyrouter 渠道：确保 anthropic-beta 包含 context-1m，与代理链路步骤 6.2 对齐。

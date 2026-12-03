@@ -379,7 +379,7 @@ func (s *Server) buildProxyRequest(
 			return nil, err
 		}
 		if oauthFingerprint != nil {
-			body = syncAnthropicOAuthBillingVersion(body, oauthFingerprint.UserAgent)
+			body = syncAnthropicOAuthBillingVersion(body, oauthFingerprint.UserAgent, callerWire.nativeClaudeCode)
 		}
 	}
 	if xaiResponsesRequest {
@@ -531,6 +531,8 @@ func (s *Server) buildProxyRequest(
 		applyHeaderRules(req.Header, cfg.HeaderRules())
 		if cfg.UsesAnthropicOAuth() {
 			applyAnthropicOAuthFingerprint(req, oauthFingerprint)
+		} else if cfg.UsesAntigravityOAuth() {
+			stripAntigravityLocalProjectHeader(req.Header)
 		}
 	}
 
@@ -962,6 +964,7 @@ func (s *Server) handleErrorResponse(
  * @param w 本次转发的响应写入器。
  * @param contentType 上游声明的媒体类型。
  * @param upstreamProtocol 本次尝试的上游协议。
+ * @param responsesCursor 非空时为原生 HTTP Responses 按完整 SSE 事件转发并记录位置。
  * @param beforeWrite 解析数据后、写入前的回调，可中止转发。
  * @return 本次使用的解析器，含已接收到的用量与结束状态。
  * @return 读取、解析、回调、取消或写入产生的错误。
@@ -972,6 +975,7 @@ func streamAndParseResponse(
 	w http.ResponseWriter,
 	contentType string,
 	upstreamProtocol string,
+	responsesCursor *responsesStreamCursor,
 	beforeWrite func(usageParser) error,
 ) (usageParser, error) {
 	makeFeed := func(parser usageParser) func([]byte) error {
@@ -988,6 +992,29 @@ func streamAndParseResponse(
 	copySSE := func(stream io.Reader, parser *sseUsageParser) error {
 		parser.advisor = reqCtx.advisor
 		feed := makeFeed(parser)
+		stopAtTerminal := func() bool {
+			if !parser.IsStreamEnded() {
+				return false
+			}
+			if parser.GetLastError() == nil {
+				// 协议正常终止：响应处理返回后、关闭上游前排空剩余正文，让
+				// HTTP/1.1 连接回到空闲池。错误事件与取消不置位。
+				reqCtx.upstreamStreamTerminated = true
+			}
+			return true
+		}
+		if responsesCursor != nil {
+			parser.observeEvent = func(data string, _ map[string]any) {
+				responsesCursor.observe(gjson.Parse(data), "")
+			}
+			// 只有完整事件才写给客户端，避免干净 EOF 留下的半帧污染随后的失败事件。
+			return streamTransformSSEEventsUntil(reqCtx.ctx, stream, w, nil, func(event []byte) ([][]byte, error) {
+				if err := feed(event); err != nil {
+					return nil, err
+				}
+				return [][]byte{event}, nil
+			}, stopAtTerminal)
+		}
 		if upstreamProtocol == util.ProtocolOpenAI && reqCtx.isStreaming {
 			return streamCopySSE(reqCtx.ctx, stream, w, func(data []byte) error {
 				if err := feed(data); err != nil {
@@ -1013,12 +1040,7 @@ func streamAndParseResponse(
 					return err
 				}
 				offset = end
-				if parser.IsStreamEnded() {
-					if parser.GetLastError() == nil {
-						// 协议正常终止：响应处理返回后、关闭上游前排空剩余正文，让
-						// HTTP/1.1 连接回到空闲池。错误事件与取消不置位。
-						reqCtx.upstreamStreamTerminated = true
-					}
+				if stopAtTerminal() {
 					return &stopStreamAfterWriteError{writeBytes: offset}
 				}
 			}
@@ -1225,7 +1247,7 @@ func synthesizedStreamTerminator(upstream, client protocol.Protocol, upstreamCom
 // Claude 客户端靠 message_stop、Responses 客户端靠 response.completed、OpenAI Chat 客户端靠
 // finish_reason 或 [DONE] 判完成；上游与转换输出都没有终态就 EOF，客户端拿到的是半截回复
 // （Claude Code 与 OpenAI SDK 会当成完成）。转换器拿到上游终态就会输出客户端终态，
-// 两边都缺才判截断。Gemini 客户端与同协议直通一样只按传输错误判定。
+// 两边都缺才判截断。Gemini 客户端只按传输错误判定，直通流由各协议分别处理。
 func translatedStreamTruncationDiagnostics(client protocol.Protocol, readStats *streamReadStats, upstreamProtocol, contentType string) string {
 	if readStats == nil || readStats.totalBytes == 0 || (client != protocol.Anthropic && client != protocol.Codex && client != protocol.OpenAI) {
 		return ""
@@ -1502,6 +1524,24 @@ func isCodexSSEEventType(value string) bool {
 }
 
 /**
+ * @brief 识别经过响应写入器包装的 Responses WebSocket 桥接端。
+ * @param w 客户端响应写入端。
+ * @return 下游是 Responses WebSocket 时为 true。
+ */
+func isResponsesWebsocketResponseWriter(w http.ResponseWriter) bool {
+	for {
+		if _, ok := w.(*responsesWebsocketBridgeWriter); ok {
+			return true
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = unwrapper.Unwrap()
+	}
+}
+
+/**
  * @brief 转发成功的上游响应并保留流内业务错误及已消耗用量
  * @param reqCtx 当前请求及协议转换状态
  * @param resp 上游 HTTP 响应
@@ -1713,8 +1753,15 @@ func (s *Server) handleSuccessResponse(
 
 	// 流式传输并解析usage
 	contentType := resp.Header.Get("Content-Type")
+	var responsesCursor *responsesStreamCursor
+	if reqCtx.isStreaming && upstreamProtocol == util.ProtocolCodex &&
+		reqCtx.transformPlan.ClientProtocol == protocol.Codex &&
+		reqCtx.transformPlan.RequestFamily == protocol.RequestFamilyResponses &&
+		!isResponsesWebsocketResponseWriter(w) {
+		responsesCursor = &responsesStreamCursor{}
+	}
 	parser, streamErr := streamAndParseResponse(
-		reqCtx, resp.Body, streamWriter, contentType, upstreamProtocol,
+		reqCtx, resp.Body, streamWriter, contentType, upstreamProtocol, responsesCursor,
 		func(parser usageParser) error {
 			if deferredWriter == nil || deferredWriter.Committed() {
 				return nil
@@ -1741,8 +1788,17 @@ func (s *Server) handleSuccessResponse(
 			return nil
 		},
 	)
+	nativeResponsesTruncated := false
 	if sseParser, ok := parser.(*sseUsageParser); ok {
 		streamErr = sseParser.geminiFilterBlockError(streamErr)
+		if responsesCursor != nil && streamErr == nil && parser.GetLastError() == nil &&
+			!parser.IsStreamComplete() && (parser.HasStreamOutput() || sseParser.HasStreamMetadata()) {
+			streamErr = context.Cause(reqCtx.ctx)
+			if streamErr == nil {
+				nativeResponsesTruncated = true
+				streamErr = fmt.Errorf("upstream stream closed before terminal event: %w", io.ErrUnexpectedEOF)
+			}
+		}
 	}
 	abortedBeforeCommit := errors.Is(streamErr, errAbortStreamBeforeWrite) ||
 		(reqCtx.isStreaming && !deferredWriter.Committed() && parser.GetLastError() != nil)
@@ -1827,6 +1883,9 @@ func (s *Server) handleSuccessResponse(
 				streamErr = writeErr
 			}
 		}
+	}
+	if nativeResponsesTruncated && result.ResponseCommitted {
+		result.UnterminatedStream = responsesCursor
 	}
 
 	// 生成流诊断消息（仅流请求）
@@ -2382,7 +2441,7 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 	}
 	if (reqCtx.transformPlan.ClientProtocol == protocol.Codex || reqCtx.transformPlan.ClientProtocol == protocol.OpenAI) &&
 		result.ResponseCommitted && !translatedComplete && translatedError == nil {
-		result.UnterminatedTranslatedStream = &responsesCursor
+		result.UnterminatedStream = &responsesCursor
 	}
 	streamComplete := translationErr == nil && toolInputErr == nil && (parser.IsStreamComplete() || translatedComplete)
 	result.codeBuddyStreamComplete = reqCtx.codeBuddyOAuth && parser.IsStreamComplete()
@@ -2754,7 +2813,7 @@ func websocketErrorStatusAndHeaders(body []byte) (int, http.Header) {
 func isForwardableWebsocketErrorHeader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
-	case "retry-after", "request-id", "x-request-id", "openai-request-id":
+	case "retry-after", "retry-after-ms", "request-id", "x-request-id", "openai-request-id":
 		return true
 	default:
 		return strings.HasPrefix(lower, "ratelimit-") || strings.HasPrefix(lower, "x-ratelimit-")
@@ -3735,7 +3794,7 @@ func (s *Server) handleCommittedAwareProxyError(
 	// 上游断流时客户端只看到半截流：没有终态也没有错误，Claude Code 与 OpenAI SDK
 	// 会把残缺回复当成完成。补一条协议内的错误终态让客户端报错并自行重试。
 	// Anthropic：上游已经发过 error 事件的不重复补；Antigravity 转换器不转发后端错误帧，按未发过处理。
-	// Responses/OpenAI Chat：只补转换输出里没有终态与错误的流；Responses WebSocket 回合改由
+	// Responses/OpenAI Chat：只补下游没有终态与错误的流；Responses WebSocket 回合改由
 	// close 1011 通知客户端重放，补终态会让客户端把回合当作失败结束。
 	if reqCtx.isStreaming && ctx.Err() == nil && w != nil {
 		message := committedStreamFailureMessage(res.SSEErrorEvent)
@@ -3750,12 +3809,12 @@ func (s *Server) handleCommittedAwareProxyError(
 		case reqCtx.clientProtocol == protocol.Gemini &&
 			(len(res.SSEErrorEvent) > 0 || responseContentTypeIsSSE(&http.Response{Header: res.Header}, true)):
 			_ = writeGeminiStreamError(w, res.Status, res.SSEErrorEvent, message)
-		case res.UnterminatedTranslatedStream == nil:
+		case res.UnterminatedStream == nil:
 		case reqCtx.clientProtocol == protocol.OpenAI:
 			writeOpenAIStreamErrorEvent(w, message)
 		case reqCtx.clientProtocol == protocol.Codex:
-			if _, isWebsocket := w.(*responsesWebsocketBridgeWriter); !isWebsocket {
-				writeResponsesStreamFailedEvent(w, *res.UnterminatedTranslatedStream, message)
+			if !isResponsesWebsocketResponseWriter(w) {
+				writeResponsesStreamFailedEvent(w, *res.UnterminatedStream, message)
 			}
 		}
 	}

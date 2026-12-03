@@ -1686,8 +1686,8 @@ func TestWebsocketErrorStatusAndHeaders_NestedHeaders(t *testing.T) {
 		if got := headers.Get("Retry-After"); got != "326" {
 			t.Fatalf("Retry-After=%q, want 326", got)
 		}
-		if got := headers.Get("Retry-After-Ms"); got != "" {
-			t.Fatalf("Retry-After-Ms=%q, want non-allowlisted header dropped", got)
+		if got := headers.Get("Retry-After-Ms"); got != "326000" {
+			t.Fatalf("Retry-After-Ms=%q, want 326000", got)
 		}
 	})
 	t.Run("outer_level_wins", func(t *testing.T) {

@@ -163,7 +163,7 @@ func convertGeminiRequestToAntigravity(modelName string, inputRawJSON []byte, al
 	}
 	rawJSON = rewriteGeminiFunctionNames(rawJSON, functionNameMap)
 
-	if strings.Contains(strings.ToLower(modelName), "claude") {
+	if util.IsClaudeModel(modelName) {
 		rawJSON = SanitizeAntigravityClaudeGeminiRequestSignatures(modelName, rawJSON)
 	} else {
 		rawJSON = signature.SanitizeGeminiRequestThoughtSignatures(rawJSON, "request.contents")
@@ -666,6 +666,7 @@ var antigravityClaudeGeminiThoughtSignaturePaths = [][]string{
 	{"function_response", "thoughtSignature"},
 	{"function_response", "thought_signature"},
 	{"extra_content", "google", "thought_signature"},
+	{"extra_content", "google", "thoughtSignature"},
 }
 
 // antigravityClaudeGeminiPartSignatureFields distinguishes a single canonical

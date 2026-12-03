@@ -9,6 +9,36 @@ import (
 	"ccLoad/internal/protocol/cliproxy/signature"
 )
 
+func TestConvertOpenAIRequestToAntigravity_AnthropicAliasesSanitizeUnsignedReasoning(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"user","content":"hi"},
+		{"role":"assistant","reasoning_content":"unsigned thought","content":"hello"},
+		{"role":"user","content":"continue"}
+	]}`)
+	for _, model := range []string{"claude-opus-5-5-high", "fable-5", "opus-4-6", "sonnet-4-6", "haiku-4-5", "anthropic/custom", "anthropic/custom-gpt"} {
+		t.Run(model, func(t *testing.T) {
+			out, err := ConvertOpenAIRequestToAntigravity(model, body, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := ojson.GetBytesNoCopy(out, "request.contents.1.parts").Array()
+			if len(parts) != 1 || parts[0].Get("thought").Bool() || parts[0].Get("text").String() != "hello" {
+				t.Fatalf("expected only visible assistant text after removing unsigned thought: %s", out)
+			}
+		})
+	}
+	t.Run("colon_prefix", func(t *testing.T) {
+		out, err := ConvertOpenAIRequestToAntigravity("provider:opus-4-6", body, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := ojson.GetBytesNoCopy(out, "request.contents.1.parts").Array()
+		if len(parts) != 2 || !parts[0].Get("thought").Bool() || parts[1].Get("text").String() != "hello" {
+			t.Fatalf("expected reasoning and visible text for a colon-qualified model: %s", out)
+		}
+	})
+}
+
 func TestConvertOpenAIRequestToAntigravitySkipsEmptyTextPartsWithoutNulls(t *testing.T) {
 	inputJSON := `{
 		"model": "gemini-3-flash",

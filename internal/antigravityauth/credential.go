@@ -127,6 +127,20 @@ func ParseCredential(raw []byte) (*Credential, error) {
 	return &credential, nil
 }
 
+/**
+ * @brief Identifies Antigravity workspace placeholders that cannot be sent as upstream project IDs.
+ * @param value Bare project ID or projects/ resource name.
+ * @return True for a known local workspace placeholder, regardless of case.
+ */
+func IsLocalProjectID(value string) bool {
+	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "projects/") {
+	case "outside-of-project", "default-cli-project", "agy-sobi-project":
+		return true
+	default:
+		return false
+	}
+}
+
 // Normalize validates and canonicalizes a credential in place.
 func (c *Credential) Normalize() error {
 	c.Type = strings.ToLower(strings.TrimSpace(c.Type))
@@ -134,7 +148,7 @@ func (c *Credential) Normalize() error {
 	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
 	c.Expired = strings.TrimSpace(c.Expired)
 	c.Email = strings.TrimSpace(c.Email)
-	c.ProjectID = strings.TrimSpace(c.ProjectID)
+	c.ProjectID = normalizeProjectID(c.ProjectID)
 	c.AuthMode = strings.ToLower(strings.TrimSpace(c.AuthMode))
 	switch c.AuthMode {
 	case "", AICodeAuthModePersonalConsumer, AICodeAuthModeBusinessLicensedEnterprise, AICodeAuthModeBusinessAgentPlatformPaygo:
@@ -142,7 +156,7 @@ func (c *Credential) Normalize() error {
 		return errors.New("credential: Antigravity data has an unsupported auth_mode")
 	}
 	if c.QuotaProject != "" {
-		c.QuotaProject = normalizeAICodeQuotaProject(c.QuotaProject)
+		c.QuotaProject = normalizeProjectID(c.QuotaProject)
 		if c.QuotaProject == "" {
 			return errors.New("credential: Antigravity data has an invalid quota_project")
 		}

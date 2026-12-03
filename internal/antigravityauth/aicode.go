@@ -89,13 +89,13 @@ func (s *Service) ExchangeAICodeAccessToken(ctx context.Context, refreshToken st
 		len(grant.Response.Error) > 0 && string(grant.Response.Error) != "null" {
 		return AICodeAccessToken{}, errors.New("aicode: token exchange returned an invalid grant")
 	}
-	scopes := strings.Fields(grant.Scope)
-	if len(scopes) != 1 || scopes[0] != AICodeScope {
-		return AICodeAccessToken{}, ErrAICodeScopeMissing
-	}
 	token := strings.TrimSpace(grant.AccessToken)
 	if token == "" || grant.ExpiresIn <= 0 {
 		return AICodeAccessToken{}, errors.New("aicode: token exchange returned an invalid token or lifetime")
+	}
+	scopes := strings.Fields(grant.Scope)
+	if len(scopes) != 1 || scopes[0] != AICodeScope {
+		return AICodeAccessToken{}, ErrAICodeScopeMissing
 	}
 	expiresAt := requestedAt.Add(time.Duration(min(grant.ExpiresIn, int64(maxOAuthTokenTTL/time.Second))) * time.Second)
 	if !expiresAt.After(time.Now()) {

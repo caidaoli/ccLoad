@@ -6250,12 +6250,16 @@ func TestResponsesWebsocketMapsFinal429To503ForCodexRetry(t *testing.T) {
 func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name      string
-		status    int
-		body      string
-		userAgent string
-		map429    string
-		wantType  string
+		name             string
+		status           int
+		body             string
+		userAgent        string
+		map429           string
+		wantType         string
+		omitRetryAfter   bool
+		retryAfterMS     string
+		wantRetryAfter   string
+		wantRetryAfterMS string
 	}{
 		{
 			name: "other client keeps 429", status: http.StatusTooManyRequests,
@@ -6288,6 +6292,26 @@ func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 			userAgent: "openai-python/2.21.0", map429: "true",
 		},
 		{
+			name: "overload with retry hints in JSON", status: http.StatusBadGateway,
+			body:           `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"overloaded","headers":{"retry-after-ms":347000}},"headers":{"retry-after":"347","x-request-id":"untrusted"}}`,
+			omitRetryAfter: true, wantRetryAfter: "347", wantRetryAfterMS: "347000",
+		},
+		{
+			name: "overload with retry hints outside an error object", status: http.StatusBadGateway,
+			body:           `{"status":503,"message":"upstream busy","headers":{"Retry-After":"347"}}`,
+			omitRetryAfter: true, wantRetryAfter: "347", wantType: "server_error",
+		},
+		{
+			name: "overload with real HTTP retry headers", status: http.StatusBadGateway,
+			body:         `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"overloaded"},"headers":{"retry-after":"347","retry-after-ms":"347000"}}`,
+			retryAfterMS: "120000", wantRetryAfterMS: "120000",
+		},
+		{
+			name: "overload with invalid retry hints in JSON", status: http.StatusBadGateway,
+			body:           `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"overloaded"},"headers":{"retry-after":"347\r\nSet-Cookie: private","retry-after-ms":"9223372036854775807"}}`,
+			omitRetryAfter: true,
+		},
+		{
 			name: "unstructured body", status: http.StatusServiceUnavailable, body: "upstream busy",
 			userAgent: "openai-python/2.21.0", map429: "true", wantType: "server_error",
 		},
@@ -6300,7 +6324,12 @@ func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 			t.Parallel()
 			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", "120")
+				if !tt.omitRetryAfter {
+					w.Header().Set("Retry-After", "120")
+				}
+				if tt.retryAfterMS != "" {
+					w.Header().Set("Retry-After-Ms", tt.retryAfterMS)
+				}
 				w.Header().Set("X-Request-Id", "request-final-error")
 				w.Header().Set("X-Ratelimit-Remaining-Requests", "0")
 				w.Header().Set("Set-Cookie", "private=value")
@@ -6355,7 +6384,15 @@ func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 				t.Fatalf("unstructured upstream error=%#v", event.Error)
 			}
 			wantHeaders := map[string]string{
-				"Retry-After": "120", "X-Request-Id": "request-final-error", "X-Ratelimit-Remaining-Requests": "0",
+				"X-Request-Id": "request-final-error", "X-Ratelimit-Remaining-Requests": "0",
+			}
+			if !tt.omitRetryAfter {
+				wantHeaders["Retry-After"] = "120"
+			} else if tt.wantRetryAfter != "" {
+				wantHeaders["Retry-After"] = tt.wantRetryAfter
+			}
+			if tt.wantRetryAfterMS != "" {
+				wantHeaders["Retry-After-Ms"] = tt.wantRetryAfterMS
 			}
 			if tt.status == http.StatusTooManyRequests {
 				seconds, err := strconv.Atoi(event.Headers["Retry-After"])

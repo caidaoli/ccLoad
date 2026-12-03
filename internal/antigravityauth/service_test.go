@@ -33,12 +33,12 @@ func TestServiceRefreshUserAgentFromHubManifest(t *testing.T) {
 	}))
 	defer server.Close()
 
-	const fallbackUserAgent = "antigravity/hub/2.36.0 (aidev_client; os_type=darwin; arch=arm64; cl=1031268331)"
+	const fallbackUserAgent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64; cl=1033035865)"
 	service := NewService(server.Client())
 	if got := service.RequestUserAgent(); got != fallbackUserAgent {
 		t.Fatalf("fallback User-Agent = %q, want %q", got, fallbackUserAgent)
 	}
-	for _, version := range []string{"2.25.0", "2.35.2", "2.36.0", "2.37.0"} {
+	for _, version := range []string{"2.35.2", "2.36.0", "2.37.0", "2.38.0"} {
 		t.Run(version, func(t *testing.T) {
 			service.ManifestURL = server.URL + "/latest-arm64-mac.yml?version=" + version
 			if err := service.RefreshUserAgent(t.Context()); err != nil {
@@ -49,6 +49,15 @@ func TestServiceRefreshUserAgentFromHubManifest(t *testing.T) {
 			}
 		})
 	}
+	t.Run("invalid manifest", func(t *testing.T) {
+		service.ManifestURL = server.URL + "/latest-arm64-mac.yml?version=invalid"
+		if err := service.RefreshUserAgent(t.Context()); err == nil {
+			t.Fatal("RefreshUserAgent accepted an invalid manifest version")
+		}
+		if got := service.RequestUserAgent(); got != fallbackUserAgent {
+			t.Fatalf("User-Agent after manifest failure = %q, want %q", got, fallbackUserAgent)
+		}
+	})
 }
 
 /**
@@ -230,7 +239,7 @@ func TestServiceOnboardsWhenProjectIsMissing(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1internal:loadCodeAssist":
-			_, _ = w.Write([]byte(`{"currentTier":{"id":"current-tier"}}`))
+			_, _ = w.Write([]byte(`{"currentTier":{"id":"current-tier"},"cloudaicompanionProject":{"id":"Projects/DEFAULT-CLI-PROJECT"}}`))
 		case "/v1internal:onboardUser":
 			onboardCalls++
 			var request struct {
@@ -254,7 +263,7 @@ func TestServiceOnboardsWhenProjectIsMissing(t *testing.T) {
 				_, _ = w.Write([]byte(`{"done":false}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"done":true,"response":{"project":{"id":"project-onboard"}}}`))
+			_, _ = w.Write([]byte(`{"done":true,"response":{"project":{"id":"projects/project-onboard"}}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -286,6 +295,8 @@ func TestServiceExchangeAICodeAccessToken(t *testing.T) {
 		{"broader scope", 200, `{"access_token":"scoped","expires_in":3600,"scope":"` + AICodeScope + ` https://www.googleapis.com/auth/cloud-platform"}`, false, true},
 		{"missing scope", 200, `{"access_token":"scoped","expires_in":3600}`, false, true},
 		{"missing token", 200, `{"scope":"` + AICodeScope + `","expires_in":3600}`, false, false},
+		{"empty grant", 200, `{}`, false, false},
+		{"invalid lifetime without scope", 200, `{"access_token":"scoped","expires_in":0}`, false, false},
 		{"string lifetime", 200, `{"access_token":"scoped","expires_in":"3600","scope":"` + AICodeScope + `"}`, false, false},
 		{"truncated successful body", 200, `{"access_token":"scoped","expires_in":3600,"scope":"` + AICodeScope + `"}` + strings.Repeat(" ", 1<<16), false, false},
 		{"denied scope", 400, `{"error":"invalid_scope"}`, false, true},

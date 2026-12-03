@@ -2411,8 +2411,80 @@ func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t
 			} else {
 				headers[testCase.field] = testCase.value
 			}
-			assertBaseline(t, send(t, "/v1/messages", body, headers))
+			entrypoint := "claude-vscode"
+			if testCase.field == "User-Agent" {
+				entrypoint = "cli"
+			}
+			assertProfile(t, send(t, "/v1/messages", body, headers),
+				"claude-cli/"+anthropicCLIVersion+" (external, "+entrypoint+")", anthropicCLIVersion,
+				anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
 		})
+	}
+
+	olderVersion := anthropicTestCLIVersion(t, 0, 0, -1)
+	olderHeaders := softwareHeaders(olderVersion, "0.127.0", "v26.12.0")
+	olderHeaders["User-Agent"] = "claude-cli/" + olderVersion + " (external, sdk-cli, agent-sdk/0.3.0, req-agent/compact)"
+	const prompt = "Review the Claude billing request."
+	const attribution = "; cc_entrypoint=sdk-cli; cc_workload=cron;"
+	const billingPrefix = "x-anthropic-billing-header: cc_version="
+	oldFingerprint := anthropicBillingFingerprint(prompt, olderVersion)
+	oldBilling := billingPrefix + olderVersion + "." + oldFingerprint + attribution
+	newBilling := billingPrefix + anthropicCLIVersion + "." + anthropicBillingFingerprint(prompt, anthropicCLIVersion) + attribution
+	stringBody := maps.Clone(body)
+	stringBody["messages"] = []map[string]any{{"role": "user", "content": []map[string]string{
+		{"type": "text", "text": "<system-reminder>Injected context</system-reminder>"},
+		{"type": "text", "text": prompt},
+	}}}
+	stringBody["system"] = oldBilling + " cch=abcde;"
+	wantUA := "claude-cli/" + anthropicCLIVersion + " (external, sdk-cli, req-agent/compact)"
+	signed := send(t, "/v1/messages", stringBody, olderHeaders)
+	assertProfile(t, signed, wantUA, anthropicCLIVersion, anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
+	system := gjson.GetBytes(signed.body, "system")
+	billing := system.Get("0.text").String()
+	if !system.IsArray() || len(system.Array()) != 1 || !strings.HasPrefix(billing, newBilling+" cch=") || strings.Contains(billing, "cch=abcde;") {
+		t.Fatalf("rewritten system = %s", system.Raw)
+	}
+	resigned, err := finalizeAnthropicCCH(bytes.Clone(signed.body))
+	if err != nil || !bytes.Equal(resigned, signed.body) {
+		t.Fatalf("outgoing CCH mismatch: %v, body=%s", err, signed.body)
+	}
+	stringBody["system"] = oldBilling
+	oldCount := send(t, "/v1/messages/count_tokens", stringBody, olderHeaders)
+	assertProfile(t, oldCount, wantUA, anthropicCLIVersion, anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
+	if got := gjson.GetBytes(oldCount.body, "system.0.text").String(); got != newBilling {
+		t.Fatalf("count_tokens billing = %q, want %q", got, newBilling)
+	}
+	invalidEntrypoint := maps.Clone(olderHeaders)
+	invalidEntrypoint["User-Agent"] = "claude-cli/" + olderVersion + " (external, invalid entrypoint, req-agent/compact)"
+	assertProfile(t, send(t, "/v1/messages", stringBody, invalidEntrypoint),
+		"claude-cli/"+anthropicCLIVersion+" (external, cli, req-agent/compact)", anthropicCLIVersion,
+		anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
+	mismatch := "000"
+	if oldFingerprint == mismatch {
+		mismatch = "001"
+	}
+	for _, untouched := range []string{
+		billingPrefix + olderVersion + ".zzz" + attribution,
+		billingPrefix + olderVersion + "." + mismatch + attribution,
+		billingPrefix + olderVersion + "." + oldFingerprint + ".extra" + attribution,
+		billingPrefix + olderVersion + attribution,
+		newBilling,
+		"Keep this system prompt.",
+	} {
+		stringBody["system"] = untouched
+		sent := send(t, "/v1/messages", stringBody, olderHeaders)
+		if got := gjson.GetBytes(sent.body, "system"); got.Type != gjson.String || got.String() != untouched {
+			t.Fatalf("system = %s, want original string %q", got.Raw, untouched)
+		}
+	}
+	delete(stringBody, "metadata")
+	stringBody["system"] = oldBilling
+	stringBody["messages"] = []map[string]any{{"role": "user", "content": []map[string]any{
+		{"type": "text", "text": prompt, "cache_control": map[string]string{"type": "ephemeral"}},
+	}}}
+	mimicCount := send(t, "/v1/messages/count_tokens", stringBody, nil)
+	if got := gjson.GetBytes(mimicCount.body, "system"); got.Type != gjson.String || got.String() != oldBilling {
+		t.Fatalf("simulated count_tokens system = %s, want original string %q", got.Raw, oldBilling)
 	}
 
 	newer := softwareHeaders(newerVersion, "0.129.0", "v26.13.0")
@@ -15648,6 +15720,58 @@ func TestProxy_StreamingAnthropicClientNormalizesOpenAISSEFromUpstreamMode(t *te
 	}
 }
 
+/**
+ * @brief 验证 Claude 客户端经过 OpenAI 渠道时，中途用量不结束回复，截断会收到错误。
+ * @param t 测试上下文。
+ */
+func TestProxy_AnthropicStreamWaitsForOpenAIFinishAfterUsage(t *testing.T) {
+	t.Parallel()
+	const prefix = `data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}` + "\n\n" +
+		`data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}` + "\n\n"
+	const suffix = `data: {"id":"chatcmpl-1","model":"gpt-4o","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":"stop"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	for _, tc := range []struct {
+		name, stream, wantText, terminal string
+	}{
+		{"finish follows usage", prefix + suffix, "hello world", "message_stop"},
+		{"EOF follows usage", prefix, "hello", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.stream)
+			}))
+			env := setupProxyTestEnv(t, []testChannel{
+				{name: "openai", upstreamProtocol: "openai", models: "gpt-4o", apiKey: "sk-test"},
+			}, map[int]string{0: upstream.URL})
+			response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+				"model": "gpt-4o", "max_tokens": 64, "stream": true,
+				"messages": []map[string]string{{"role": "user", "content": "hi"}},
+			}, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			var text strings.Builder
+			var eventTypes []string
+			for frame := range strings.SplitSeq(response.Body.String(), "\n\n") {
+				_, data := parseSSEEventChunk([]byte(frame))
+				if len(data) == 0 {
+					continue
+				}
+				event := gjson.ParseBytes(data)
+				eventTypes = append(eventTypes, event.Get("type").String())
+				if event.Get("delta.type").String() == "text_delta" {
+					text.WriteString(event.Get("delta.text").String())
+				}
+			}
+			if text.String() != tc.wantText || len(eventTypes) == 0 ||
+				eventTypes[len(eventTypes)-1] != tc.terminal || slices.Contains(eventTypes[:len(eventTypes)-1], "message_stop") {
+				t.Fatalf("events=%v text=%q body=%s", eventTypes, text.String(), response.Body.String())
+			}
+		})
+	}
+}
+
 func TestProxy_StreamingGeminiClientNormalizesOpenAISSEFromUpstreamMode(t *testing.T) {
 	t.Parallel()
 
@@ -17690,6 +17814,83 @@ func TestProxy_TranslatedStreamCleanEOFRequiresTerminal(t *testing.T) {
 				if stopReason != testCase.wantStop {
 					t.Fatalf("stop_reason=%q, want %q; body=%s", stopReason, testCase.wantStop, body)
 				}
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证原生 Responses HTTP 流的终态、部分用量与断流错误。
+ * @param t 测试上下文。
+ */
+func TestProxy_NativeResponsesStreamCleanEOFRequiresTerminal(t *testing.T) {
+	t.Parallel()
+
+	const created = "event: response.created\ndata: " +
+		`{"sequence_number":5,"response":{"id":"resp-native","status":"in_progress","usage":{"input_tokens":7,"output_tokens":2}}}` + "\n\n"
+	const delta = "event: response.output_text.delta\ndata: " +
+		`{"type":"response.output_text.delta","sequence_number":6,"delta":"partial"}` + "\n\n"
+	const failed = "event: response.failed\ndata: " +
+		`{"sequence_number":7,"response":{"id":"resp-native","status":"failed","error":{"type":"server_error","code":"upstream_failure","message":"generation failed"}}}` + "\n\n"
+	tests := []struct {
+		name, tail       string
+		wantStatus       int
+		wantDisconnected bool
+		metadataOnly     bool
+		crlf             bool
+	}{
+		{name: "missing terminal", wantStatus: util.StatusStreamIncomplete, wantDisconnected: true},
+		{name: "metadata only", wantStatus: util.StatusStreamIncomplete, metadataOnly: true},
+		{name: "unfinished frame", tail: "event: response.completed\ndata: {\"type\":", wantStatus: util.StatusStreamIncomplete, wantDisconnected: true},
+		{name: "CRLF", wantStatus: util.StatusStreamIncomplete, wantDisconnected: true, crlf: true},
+		{name: "header-typed completed", tail: "event: response.completed\ndata: " +
+			`{"sequence_number":7,"response":{"id":"resp-native","status":"completed","output":[]}}` + "\n\n", wantStatus: http.StatusOK},
+		{name: "valid incomplete", tail: "event: response.incomplete\ndata: " +
+			`{"sequence_number":7,"response":{"id":"resp-native","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n", wantStatus: http.StatusOK},
+		{name: "upstream failure", tail: failed, wantStatus: util.StatusSSEError},
+		{name: "legacy done", tail: "data: [DONE]\n\n", wantStatus: http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "native-responses", upstreamProtocol: util.ProtocolCodex, models: "gpt-test",
+			}}, map[int]string{0: "https://responses-upstream.example.com"})
+			upstream := created + delta + tc.tail
+			if tc.metadataOnly {
+				upstream = created
+			}
+			if tc.crlf {
+				upstream = strings.ReplaceAll(upstream, "\n", "\r\n")
+			}
+			env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/v1/responses" {
+					t.Errorf("upstream path=%q, want /v1/responses", req.URL.Path)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(upstream)),
+				}, nil
+			})}
+			rec := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+				"model": "gpt-test", "input": "hi", "stream": true,
+			}, nil)
+			wantHTTPStatus := http.StatusOK
+			if tc.metadataOnly {
+				wantHTTPStatus = http.StatusBadGateway
+			}
+			if rec.Code != wantHTTPStatus {
+				t.Fatalf("http status=%d, want %d; body=%s", rec.Code, wantHTTPStatus, rec.Body.String())
+			}
+			if tc.wantDisconnected {
+				assertResponsesStreamEndsFailed(t, strings.ReplaceAll(rec.Body.String(), "\r\n", "\n"), "upstream_stream_interrupted", "upstream stream interrupted before completion")
+			} else if got := rec.Body.String(); !tc.metadataOnly && got != upstream {
+				t.Fatalf("response body=%q, want upstream stream unchanged", got)
+			}
+			entry := waitForProxyLog(t, env, "gpt-test")
+			if entry.StatusCode != tc.wantStatus || entry.InputTokens != 7 || entry.OutputTokens != 2 {
+				t.Fatalf("log status=%d usage=(%d,%d), want %d usage=(7,2)", entry.StatusCode, entry.InputTokens, entry.OutputTokens, tc.wantStatus)
 			}
 		})
 	}

@@ -13,6 +13,7 @@
 - 转换核心丢弃无法发送的内容块后,若某个 user turn 不再有可发送内容(`common.UserTurnDrops` → `UnsupportedPartError`),必须返回错误并由 Registry 包装为 `RequestTranslationError`,不得静默发出空回合;同回合仍有实际文本或附件时只丢弃该块。ccLoad 保留远程 URL、`file_id`、`file_url` 等可透传引用,只有既无字节也无引用的块才算无法发送
 - Registry 边界测试定义 ccLoad 线协议契约,上游同步测试守住转换行为;改协议后先跑命令区快照审计,再跑全量 `internal/...`
 - Anthropic 转 Responses 的原生 JSON 与 SSE 都把 `max_tokens` 映射为 `incomplete`;流式 output item 在下一个内容块或 message stop 时确定最终状态,不得在得知截断原因前报告完成
+- Claude 转 Chat 时，工具块开始即输出调用身份与空参数，后续参数片段按同一索引逐片发送。结束前没有任何参数片段的调用补 `{}`，截断仍保留原始片段并以 `length` 结束。
 - OpenAI Chat JSON/SSE 的 DeepSeek `prompt_cache_hit_tokens` 在自有 `builtin/cliproxy_adapter.go` 边界归一化到 `prompt_tokens_details.cached_tokens`，标准数字字段含 0 优先；不修改 CLIProxyAPI 快照，同协议原文继续透传，app 计量独立识别同一字段。
 - 转 Anthropic usage 时,未缓存输入量须扣除 cache read 和 cache creation;保留 ccLoad 的缓存写入字段及上游别名,避免缓存写入重复计量
 - Gemini/Antigravity 的会话中途提醒不能拆散工具调用与结果配对;保留 model turn 与签名索引,Responses 入口含 functionResponse 的 user turn 不与普通提醒合并
@@ -40,6 +41,7 @@
 - Responses 转 Claude 时，支持中途系统消息的模型将会话开始后的纯文本 system/developer 项放在下一个输出的 user／完整工具结果组之后，保留缓存前缀、内容块和 cache_control；初始 instructions、旧模型、不支持的内容及无可放置 user 回合的项保持顶层路径。模型判定由 cliproxy/util 与 app 共用；API Key Haiku 仅实际携带中途 system 时补对应 beta，OpenCode 与 Z.ai Anthropic wire 在转换前保持原顶层路径。不导入上游 executor 上下文。
 - Responses 并行工具结果之间的 developer/system 提醒不能拆散同一批结果；按 call_id 恢复调用顺序并保留图片附件，提醒放到结果组之后；不得跨越真实 user/assistant 回合、新工具调用或 reasoning 边界收集结果，也不得把孤立结果跨提醒搬移。
 - Gemini 工具参数转换为 JSON Schema 时，将 minLength/maxLength、minItems/maxItems、minProperties/maxProperties 的规范非负整数字符串转为 JSON 数字。转 Claude、Codex 或 OpenAI Chat 时，将 Schema 节点的字符串 `type` 转为小写，将 protobuf 数字类型 1–7 转为对应的 JSON Schema 类型名，保留联合类型数组、布尔子模式、名为 `type` 的属性及 const、default、enum、examples 和扩展元数据中的字面值。普通 Gemini 同协议请求仍遵循原样透传契约。
+- 清理 Gemini 工具 Schema 时去掉子模式中字符串 `required` 数组的重复名称，保留首次出现顺序和实例数据。
 - Antigravity Gemini 历史含多余工具结果时，优先按调用 ID 选择当前组结果，再按名称及顺序补齐；当前待配对组已全部完成后的多余结果丢弃，不得带入后续 model turn。
 - Gemini/Antigravity 请求清理 `systemInstruction.parts` / `system_instruction.parts` 中的空对象 `{}`，保留其他 Part 及顺序；全部为空时删除该系统指令字段。清理不扩大 Vertex 思考签名的既有端点边界；未知 Gemini 中继的原生请求继续透传，Antigravity 先清理空 Part 再选有效的系统指令别名，两种写法都有效时优先驼峰，身份提示仍按原规则注入。
 - Claude 请求转 Antigravity Claude 模型时，工具结果须独立成 user turn 并紧跟 model 工具调用；夹在中间的文本/提醒后移，同轮并行结果合并。Gemini 模型保持原有合并规则。
@@ -57,6 +59,7 @@
 - Claude 会话中 system 消息的 `tool_addition` 转 Responses 为 `additional_tools`，转 Chat 合并工具声明；内联工具参与长名称缩短及响应反向映射。工具声明与文本提醒不能拆散待完成的调用/结果配对；不因此启用 Claude `tool_search`。
 - OpenAI Chat 转 Codex 时，`service_tier` 的 `fast`/`priority` 规范为 `priority`，保留 `ultrafast`，忽略其他值；匹配时忽略大小写与首尾空白。`input_audio` 输出 Responses 规范的嵌套 `input_audio.{data,format}`，不拍平到顶层。
 - Responses 工具历史转换按原始 call_id 配对；孤立 output 转普通用户内容，Claude 缺失工具结果按中断错误补齐并保持结果先于文本。Responses → Chat 的工具声明、历史、tool_choice 和反向映射共用命名空间及长度/碰撞规则。原生 Codex OAuth 的 HTTP/WS 共用 normalizer 也处理缺少调用引用的 `function_call_output/custom_tool_call_output`：能配对则补 call_id，否则保留文本与附件为 user 内容；显式 continuation 引用和 `codex_app` 委托输出不降级，不把 item id 当成未知远端调用引用。参照 CLIProxyAPI `05e668cf`。
+- Responses 工具声明依次从顶层 `tools`、历史 `additional_tools` 项、顶层 `additional_tools` 收集。相同身份沿用前面优先的声明。
 - Responses → Claude 回放相邻 thinking 时按来源回复和块索引保留顺序，重复尾索引只替换该块。工具输出取最后一个有效 part 的缓存断点，缺失时取输出项的断点，写到 Claude 外层 `tool_result`；孤立结果转成普通内容时保留有效断点。
 - Responses → Chat 保留 developer 角色、消息内容和相对位置；不降级为 user，无法表示附件的拒绝判定仍仅针对真实 user 回合。Claude → Responses 的长 MCP gateway 工具名保留可读的工具后缀并消除碰撞，声明、历史、tool_choice 与响应原名恢复使用一致映射。
 - 跨协议 `custom apply_patch` 转函数工具时，保留补丁语法并使用唯一字符串 `input` 参数；反向转换按原始获胜声明识别工具，普通同名 function 不升级为 custom。OpenAI Chat 嵌套 `custom` 声明与 tool_choice 转 Codex 时拍平为 Responses 形状；这类工具的调用以原生 `type:"custom"` tool_calls 和原始 input 返回，扁平声明保持函数包装。补丁正文的空白、转义和 Unicode 必须在历史回放、增量、done 与最终 output 中一致。
@@ -69,6 +72,7 @@
 - Gemini 转 Anthropic 遇到无工具调用的 `MALFORMED_FUNCTION_CALL` 时，流式发 `error` 事件，非流返回转换错误；不得把错误体当 2xx 成功响应输出。
 
 - Codex commentary 转 Claude 为携带内部 `cpa:commentary:v1` 标记的 thinking 块，最终答案按独立消息输出；回到 Codex 恢复 commentary phase，其他目标恢复普通 assistant 文本。该标记不是提供商签名，不得发送上游；原生 Anthropic 最终化与 OpenCode vendor-reasoning 特殊入口同样恢复。
+- Claude 历史转 Codex 时，对 GPT、Codex 和未映射部署别名推断 assistant 文本阶段：前置文本用 `commentary`，助手回合末尾的文本用 `final_answer`。已识别为其他模型族的目标保留原有阶段处理。
 - Vertex `functionCall.partialArgs` 在 Claude/Chat/Responses 三方向按调用身份组装 JSONPath 与字符串续片；无效/未完成参数通过既有 ToolInputError/FinalizeToolInput 报错，Responses 至多一个 response.failed，不伪造成功工具终态。未完成调用中插入非空 text/thought 时统一报错，不再打开普通内容块；调用 ID 与续片匹配按 id/call_id/callId 优先级识别。参数清理前的临时 JSON 同样限制为 4 MiB，包含稀疏数组 null 空洞与转义后的字节数。
 - Gemini/Antigravity 转 Responses 的 tool_search item 使用 tsc_；Codex HTTP/WS 出站同时规范旧 ts_ 和无前缀 ID，处理碰撞并保留 call_id。Claude thinking 用量细分接受 output_tokens_details.thinking_tokens，保留总输出用量与旧别名。
 

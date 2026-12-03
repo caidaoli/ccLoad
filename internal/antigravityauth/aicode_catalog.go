@@ -105,11 +105,11 @@ func (s *Service) cloudCodeBaseURL() string {
 }
 
 /**
- * @brief Validate and strip the optional projects/ resource prefix.
- * @param raw Operator-supplied Google Cloud billing project.
+ * @brief Validate a Google project ID and strip its optional projects/ resource prefix.
+ * @param raw Cloud Code companion project or AICode billing project.
  * @return Bare project ID, or empty for invalid input.
  */
-func normalizeAICodeQuotaProject(raw string) string {
+func normalizeProjectID(raw string) string {
 	if strings.ContainsFunc(raw, unicode.IsControl) {
 		return ""
 	}
@@ -118,7 +118,7 @@ func normalizeAICodeQuotaProject(raw string) string {
 	if len(project) >= len(prefix) && strings.EqualFold(project[:len(prefix)], prefix) {
 		project = project[len(prefix):]
 	}
-	if strings.ContainsFunc(project, func(r rune) bool {
+	if IsLocalProjectID(project) || strings.ContainsFunc(project, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-_.:", r)
 	}) {
 		return ""
@@ -145,7 +145,7 @@ func (c *Credential) ValidateAICodeRoute(baseURL string) error {
 	if host == "businessaicode.googleapis.com" {
 		switch c.AuthMode {
 		case AICodeAuthModeBusinessLicensedEnterprise, AICodeAuthModeBusinessAgentPlatformPaygo:
-			if c.QuotaProject != "" {
+			if c.QuotaProject != "" && !IsLocalProjectID(c.QuotaProject) {
 				return nil
 			}
 		}
@@ -444,7 +444,7 @@ func parseAICodeCatalog(body []byte) (AICodeCatalog, error) {
 		if enum == "" {
 			enum = aicodeField(exp, "clientModelEnumName", "client_model_enum_name").Str
 		}
-		if _, known := aicodeCatalogModelEnums[enum]; known && (modelExperiences[id] == "" || name == defaultAgent) {
+		if validAICodeModelEnum(enum) && (modelExperiences[id] == "" || name == defaultAgent) {
 			modelExperiences[id] = name
 		}
 	}
@@ -459,113 +459,14 @@ func parseAICodeCatalog(body []byte) (AICodeCatalog, error) {
 }
 
 /**
- * @brief Known model enum names from CLIProxyAPI v8.1.9 sdk/auth/antigravity_models.go.
+ * @brief Validate an enum declared by an account's AICode agent experience.
+ * @param value Upstream clientModelEnumName as returned by fetchConfig.
+ * @return True for a bounded MODEL_* enum with uppercase ASCII letters, digits or underscores.
  */
-var aicodeCatalogModelEnums = map[string]struct{}{
-	"MODEL_GOOGLE_GEMINI_2_0_FLASH":          {},
-	"MODEL_GOOGLE_GEMINI_2_5_PRO":            {},
-	"MODEL_GOOGLE_GEMINI_2_5_FLASH":          {},
-	"MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE":     {},
-	"MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING": {},
-	"MODEL_GOOGLE_GEMINI_3_0_FLASH":          {},
-	"MODEL_GOOGLE_GEMINI_3_0_FLASH_MINIMAL":  {},
-	"MODEL_GOOGLE_GEMINI_3_0_FLASH_LOW":      {},
-	"MODEL_GOOGLE_GEMINI_3_0_FLASH_MEDIUM":   {},
-	"MODEL_GOOGLE_GEMINI_3_0_FLASH_HIGH":     {},
-	"MODEL_GOOGLE_GEMINI_3_0_PRO":            {},
-	"MODEL_GOOGLE_GEMINI_3_0_PRO_LOW":        {},
-	"MODEL_GOOGLE_GEMINI_3_0_PRO_HIGH":       {},
-	"MODEL_GOOGLE_GEMINI_3_0_PRO_IMAGE":      {},
-	"MODEL_GEMINI_2_5_PRO":                   {},
-	"MODEL_GEMINI_2_5_FLASH":                 {},
-	"MODEL_GEMINI_2_5_FLASH_LITE":            {},
-	"MODEL_GEMINI_2_5_FLASH_THINKING":        {},
-	"MODEL_GEMINI_3_FLASH":                   {},
-	"MODEL_GEMINI_3_FLASH_PREVIEW":           {},
-	"MODEL_GEMINI_3_PRO":                     {},
-	"MODEL_GEMINI_3_PRO_LOW":                 {},
-	"MODEL_GEMINI_3_PRO_HIGH":                {},
-	"MODEL_GEMINI_3_PRO_IMAGE":               {},
-	"MODEL_GEMINI_3_1_PRO_LOW":               {},
-	"MODEL_GEMINI_3_1_PRO_HIGH":              {},
-	"MODEL_GEMINI_3_1_PRO_LOW_THINKING":      {},
-	"MODEL_GEMINI_3_1_FLASH_IMAGE":           {},
-	"MODEL_GEMINI_3_1_FLASH_LITE":            {},
-	"MODEL_GEMINI_3_1_FLASH_LITE_PREVIEW":    {},
-	"MODEL_GEMINI_3_5_FLASH_LITE":            {},
-	"MODEL_GEMINI_3_6_FLASH":                 {},
-	"MODEL_GEMINI_3_7_FLASH_MEDIUM":          {},
-	"MODEL_GEMINI_3_8_FLASH_HIGH":            {},
-	"MODEL_GEMINI_3_8_FLASH_TIERED":          {},
-	"MODEL_GEMINI_4_ARGON_LOW":               {},
-	"MODEL_GEMINI_4_ARGON_MEDIUM":            {},
-	"MODEL_GEMINI_4_ARGON_HIGH":              {},
-	"MODEL_GEMINI_4_CARBON_LOW":              {},
-	"MODEL_GEMINI_4_CARBON_MEDIUM":           {},
-	"MODEL_GEMINI_4_CARBON_HIGH":             {},
-	"MODEL_GEMINI_4_HYDROGEN_LOW":            {},
-	"MODEL_GEMINI_4_HYDROGEN_MEDIUM":         {},
-	"MODEL_GEMINI_4_HYDROGEN_HIGH":           {},
-	"MODEL_GEMINI_4_HYDROGEN_XHIGH":          {},
-	"MODEL_GEMINI_4_NEON_LOW":                {},
-	"MODEL_GEMINI_4_NEON_MEDIUM":             {},
-	"MODEL_GEMINI_4_NEON_HIGH":               {},
-	"MODEL_GEMINI_4_NEON_XHIGH":              {},
-	"MODEL_CLAUDE_3_5_SONNET":                {},
-	"MODEL_CLAUDE_3_7_SONNET":                {},
-	"MODEL_CLAUDE_3_7_SONNET_THINKING":       {},
-	"MODEL_CLAUDE_4_SONNET":                  {},
-	"MODEL_CLAUDE_4_SONNET_THINKING":         {},
-	"MODEL_CLAUDE_4_OPUS":                    {},
-	"MODEL_CLAUDE_4_OPUS_THINKING":           {},
-	"MODEL_CLAUDE_4_5_SONNET":                {},
-	"MODEL_CLAUDE_4_5_SONNET_THINKING":       {},
-	"MODEL_CLAUDE_4_5_OPUS":                  {},
-	"MODEL_CLAUDE_4_5_OPUS_THINKING":         {},
-	"MODEL_CLAUDE_4_6_SONNET":                {},
-	"MODEL_CLAUDE_4_6_SONNET_THINKING":       {},
-	"MODEL_CLAUDE_4_6_OPUS":                  {},
-	"MODEL_CLAUDE_4_6_OPUS_THINKING":         {},
-	"MODEL_CLAUDE_SONNET_4_5":                {},
-	"MODEL_CLAUDE_SONNET_4_5_THINKING":       {},
-	"MODEL_CLAUDE_OPUS_4_5":                  {},
-	"MODEL_CLAUDE_OPUS_4_5_THINKING":         {},
-	"MODEL_CLAUDE_SONNET_4_6":                {},
-	"MODEL_CLAUDE_SONNET_4_6_THINKING":       {},
-	"MODEL_CLAUDE_OPUS_4_6":                  {},
-	"MODEL_CLAUDE_OPUS_4_6_THINKING":         {},
-	"MODEL_CLAUDE_SONNET_5_5_LOW":            {},
-	"MODEL_CLAUDE_SONNET_5_5_MEDIUM":         {},
-	"MODEL_CLAUDE_SONNET_5_5_HIGH":           {},
-	"MODEL_CLAUDE_SONNET_5_5_MAX":            {},
-	"MODEL_CLAUDE_OPUS_5_5_LOW":              {},
-	"MODEL_CLAUDE_OPUS_5_5_MEDIUM":           {},
-	"MODEL_CLAUDE_OPUS_5_5_HIGH":             {},
-	"MODEL_CLAUDE_OPUS_5_5_MAX":              {},
-	"MODEL_OPENAI_GPT_OSS_120B_MEDIUM":       {},
-	"MODEL_GPT_OSS_120B_MEDIUM":              {},
-	"MODEL_CHAT_GPT_4_1_2025_04_14":          {},
-	"MODEL_CHAT_20706":                       {},
-	"MODEL_CHAT_23310":                       {},
-	"MODEL_PLACEHOLDER_M18":                  {},
-	"MODEL_PLACEHOLDER_M35":                  {},
-	"MODEL_PLACEHOLDER_M36":                  {},
-	"MODEL_PLACEHOLDER_M37":                  {},
-	"MODEL_PLACEHOLDER_M47":                  {},
-	"MODEL_PLACEHOLDER_M50":                  {},
-	"MODEL_PLACEHOLDER_M99":                  {},
-	"MODEL_PLACEHOLDER_M260":                 {},
-	"MODEL_PLACEHOLDER_M354":                 {},
-	"MODEL_PLACEHOLDER_M417":                 {},
-	"MODEL_PLACEHOLDER_M418":                 {},
-	"MODEL_PLACEHOLDER_M419":                 {},
-	"MODEL_PLACEHOLDER_M422":                 {},
-	"MODEL_PLACEHOLDER_M468":                 {},
-	"MODEL_PLACEHOLDER_M526":                 {},
-	"MODEL_PLACEHOLDER_M650":                 {},
-	"MODEL_PLACEHOLDER_M660":                 {},
-	"MODEL_PLACEHOLDER_M667":                 {},
-	"MODEL_PLACEHOLDER_M669":                 {},
-	"MODEL_PLACEHOLDER_M700":                 {},
-	"MODEL_PLACEHOLDER_M701":                 {},
+func validAICodeModelEnum(value string) bool {
+	name, found := strings.CutPrefix(value, "MODEL_")
+	return found && name != "" && len(value) <= 256 && name != "UNSPECIFIED" &&
+		!strings.ContainsFunc(name, func(r rune) bool {
+			return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_'
+		})
 }

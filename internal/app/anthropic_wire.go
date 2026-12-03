@@ -30,6 +30,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -58,6 +59,11 @@ var anthropicUserAgentRequestFieldPattern = regexp.MustCompile("^[!#$%&'*+.^_`|~
 
 var anthropicBillingVersionPattern = regexp.MustCompile(`cc_version=([0-9]+\.[0-9]+\.[0-9]+)`)
 var anthropicBillingFingerprintPattern = regexp.MustCompile(`cc_version=[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-fA-F]{3}\b`)
+
+/**
+ * @brief 验证原生 billing 字符串中的完整 cc_version 和指纹字段。
+ */
+var anthropicStringBillingFingerprintPattern = regexp.MustCompile(`[:; \t]cc_version=([0-9]+\.[0-9]+\.[0-9]+)\.([0-9a-f]{3})(?:$|[; \t\r\n])`)
 
 // anthropicClaudeCodeLegacyMetadataUserIDPattern 对齐 sub2api 的 legacy
 // metadata.user_id 格式。新版 Claude Code 使用 JSON 字符串格式，见
@@ -1923,14 +1929,22 @@ func anthropicBillingVersion(body []byte) string {
 	return ""
 }
 
-// syncAnthropicOAuthBillingVersion keeps native billing attribution in step
-// with the account fingerprint applied to the outgoing User-Agent header.
-func syncAnthropicOAuthBillingVersion(body []byte, userAgent string) []byte {
+/**
+ * @brief 将 OAuth 请求现有 billing 版本与出站 UA 对齐，保留其他标签。
+ * @param body 已应用渠道规则的请求正文。
+ * @param userAgent 本次请求选定的出站 UA。
+ * @param nativeCaller 是否为已确认的 Claude Code 原生请求。
+ * @return 同步账单版本后的正文，原生 billing 字符串仅在可验证并改写时转为单个文本块。
+ */
+func syncAnthropicOAuthBillingVersion(body []byte, userAgent string, nativeCaller bool) []byte {
 	version := anthropicUserAgentVersion(http.Header{"User-Agent": {userAgent}})
 	if version == "" {
 		return body
 	}
 	system := gjson.GetBytes(body, "system")
+	if nativeCaller && system.Type == gjson.String {
+		return syncAnthropicOAuthStringBillingVersion(body, system.String(), version)
+	}
 	if !system.IsArray() {
 		return body
 	}
@@ -1949,6 +1963,45 @@ func syncAnthropicOAuthBillingVersion(body []byte, userAgent string) []byte {
 		}
 	}
 	return body
+}
+
+/**
+ * @brief 按原生指纹验证字符串 billing，改写时转为 CCH 签名器可读取的单个文本块。
+ * @param body 账单所属请求正文，使用首条 user 消息采样。
+ * @param billing 原始字符串形式的 system。
+ * @param version 本次出站 Claude Code 软件版本。
+ * @return 只有可复算且需要切换版本时才改写，否则返回原正文。
+ */
+func syncAnthropicOAuthStringBillingVersion(body []byte, billing, version string) []byte {
+	if !strings.HasPrefix(billing, "x-anthropic-billing-header:") {
+		return body
+	}
+	match := anthropicStringBillingFingerprintPattern.FindStringSubmatchIndex(billing)
+	if match == nil {
+		return body
+	}
+	clientVersion := billing[match[2]:match[3]]
+	if clientVersion == version {
+		return body
+	}
+	content := gjson.GetBytes(body, `messages.#(role=="user").content`)
+	text := jsonStringValue(content)
+	if content.IsArray() {
+		for _, block := range content.Array() {
+			if block.Get("type").String() != "text" {
+				continue
+			}
+			if candidate := jsonStringValue(block.Get("text")); !claudeCodeInjectedContext(candidate) {
+				text = candidate
+				break
+			}
+		}
+	}
+	if billing[match[4]:match[5]] != anthropicBillingFingerprint(text, clientVersion) {
+		return body
+	}
+	updated := billing[:match[2]] + version + "." + anthropicBillingFingerprint(text, version) + billing[match[5]:]
+	return setJSONRaw(body, "system", "["+anthropicTextBlockRaw(updated, "")+"]")
 }
 
 func anthropicUserAgentVersion(headers http.Header) string {
@@ -2036,14 +2089,18 @@ type anthropicOAuthPlatform struct {
 }
 
 /**
- * @brief 选择完整原生软件组合；回退基线时只带回本次 UA 请求扩展。
+ * @brief 选择完整原生软件组合；回退基线时保留本次 UA 入口与请求扩展。
  * @param incoming 已确认原生调用方的原始软件头，模拟调用方传空头。
  * @return 本次请求的软件指纹，不从调用方学习账号持久平台。
  */
 func anthropicRequestFingerprint(incoming http.Header) anthropicOAuthFingerprint {
 	fp := defaultAnthropicOAuthFingerprint()
 	ua := strings.TrimSpace(anthropicHeaderValue(incoming, "User-Agent"))
-	if fields := anthropicUserAgentRequestFields(ua); len(fields) != 0 {
+	entrypoint, fields := anthropicUserAgentRequestParts(ua)
+	if entrypoint != "" {
+		fp.UserAgent = "claude-cli/" + anthropicCLIVersion + " (external, " + entrypoint + ")"
+	}
+	if len(fields) != 0 {
 		fp.UserAgent = strings.TrimSuffix(fp.UserAgent, ")") + ", " + strings.Join(fields, ", ") + ")"
 	}
 	if !anthropicAcceptableFingerprintUserAgent(ua) {
@@ -2070,34 +2127,42 @@ func anthropicRequestFingerprint(incoming http.Header) anthropicOAuthFingerprint
 }
 
 /**
- * @brief 从原生 UA 提取仅属于当前请求的扩展，排除 agent-sdk 软件身份。
+ * @brief 从原生 UA 提取当前请求的入口与扩展，排除 agent-sdk 软件身份。
  * @param userAgent 已确认原生调用方的 UA；版本可以低于内置基线。
- * @return 合法扩展的原始字段；UA 或扩展结构无效时返回 nil。
+ * @return 合法入口名；UA 结构无效时返回空字符串。
+ * @return 合法扩展的原始字段；扩展结构无效时返回 nil。
  */
-func anthropicUserAgentRequestFields(userAgent string) []string {
+func anthropicUserAgentRequestParts(userAgent string) (string, []string) {
 	if len(userAgent) > 256 || !anthropicFingerprintUserAgentPattern.MatchString(userAgent) {
-		return nil
+		return "", nil
 	}
 	_, comment, ok := strings.Cut(userAgent, "(")
 	if !ok || !strings.HasSuffix(comment, ")") {
-		return nil
+		return "", nil
 	}
 	fields := strings.Split(strings.TrimSuffix(comment, ")"), ",")
-	if len(fields) < 2 || !strings.EqualFold(strings.TrimSpace(fields[0]), "external") || strings.TrimSpace(fields[1]) == "" {
-		return nil
+	if len(fields) < 2 || !strings.EqualFold(strings.TrimSpace(fields[0]), "external") {
+		return "", nil
+	}
+	entrypoint := strings.TrimSpace(fields[1])
+	if entrypoint == "" {
+		return "", nil
 	}
 	var requestFields []string
 	for _, raw := range fields[2:] {
 		field := strings.TrimSpace(raw)
 		if !anthropicUserAgentRequestFieldPattern.MatchString(field) {
-			return nil
+			return "", nil
 		}
 		name, _, _ := strings.Cut(field, "/")
 		if !strings.EqualFold(name, "agent-sdk") {
 			requestFields = append(requestFields, field)
 		}
 	}
-	return requestFields
+	if !httpguts.ValidHeaderFieldName(entrypoint) {
+		entrypoint = ""
+	}
+	return entrypoint, requestFields
 }
 
 func anthropicOAuthFingerprintKey(cfg *model.Config) string {

@@ -63,6 +63,8 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 	mayHaveToolAddition := claudePayloadMayContainToolAddition(rawJSON)
 	toolNameMap := buildReverseMapFromClaudeOriginalToShortFromResult(rootResult, mayHaveToolAddition)
 	signatureTargetModel := translatorcommon.ResolveCodexReplayTargetModel(modelName, rawJSON)
+	phaseTarget := sigcompat.SignatureProviderFromModelName(thinking.ParseSuffix(signatureTargetModel).ModelName)
+	emitAssistantPhase := phaseTarget == sigcompat.SignatureProviderGPT || phaseTarget == sigcompat.SignatureProviderUnknown
 	template, _ = ojson.SetBytes(template, "model", modelName)
 	maxOutputTokens := rootResult.Get("max_tokens")
 	if !maxOutputTokens.Exists() {
@@ -119,10 +121,20 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 		messageResults := messagesResult.Array()
 		var pendingToolUseIDs []string
 		var pendingSystemReminders [][]byte
+		pendingAssistantIndex := -1
+		finishAssistantPhase := func(phase string) {
+			if pendingAssistantIndex >= 0 {
+				inputItems[pendingAssistantIndex], _ = ojson.SetBytes(inputItems[pendingAssistantIndex], "phase", phase)
+				pendingAssistantIndex = -1
+			}
+		}
 
 		for i := 0; i < len(messageResults); i++ {
 			messageResult := messageResults[i]
 			messageRole := messageResult.Get("role").String()
+			if messageRole != "assistant" {
+				finishAssistantPhase("final_answer")
+			}
 			if messageRole == "system" {
 				systemContent := messageResult.Get("content")
 				if reminderText, ok := translatorcommon.ClaudeMessageSystemReminderText(systemContent); ok {
@@ -207,6 +219,10 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 					message := []byte(`{"type":"message","role":""}`)
 					message, _ = ojson.SetBytes(message, "role", messageRole)
 					message, _ = ojson.SetRawBytes(message, "content", translatorcommon.JoinRawArray(contentItems))
+					if messageRole == "assistant" && emitAssistantPhase {
+						finishAssistantPhase("commentary")
+						pendingAssistantIndex = len(inputItems)
+					}
 					inputItems = append(inputItems, message)
 					contentItems = contentItems[:0]
 				}
@@ -249,6 +265,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 				// came from. The internal marker is consumed here and never
 				// forwarded upstream.
 				flushMessage()
+				finishAssistantPhase("commentary")
 				content := []byte(`{"type":"output_text","text":""}`)
 				content, _ = ojson.SetBytes(content, "text", text)
 				message := []byte(`{"type":"message","role":"assistant","phase":"commentary"}`)
@@ -281,6 +298,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 				}
 
 				flushMessage()
+				finishAssistantPhase("commentary")
 				reasoningItem := []byte(`{"type":"reasoning","summary":[],"content":null}`)
 				reasoningItem, _ = ojson.SetBytes(reasoningItem, "encrypted_content", signature)
 				inputItems = append(inputItems, reasoningItem)
@@ -313,6 +331,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 							continue
 						}
 						flushMessage()
+						finishAssistantPhase("commentary")
 						reasoningItem := []byte(`{"type":"reasoning","summary":[],"content":null}`)
 						reasoningItem, _ = ojson.SetBytes(reasoningItem, "encrypted_content", encryptedContent)
 						inputItems = append(inputItems, reasoningItem)
@@ -362,6 +381,9 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 					case "tool_use":
 						flushTurnDiscoveredTools()
 						flushMessage()
+						if messageRole == "assistant" {
+							finishAssistantPhase("commentary")
+						}
 						if id := messageContentResult.Get("id").String(); id != "" {
 							pendingToolUseIDs = append(pendingToolUseIDs, id)
 						}
@@ -491,6 +513,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 				drops.EndTurn(turnSendable)
 			}
 		}
+		finishAssistantPhase("final_answer")
 
 		if len(pendingSystemReminders) > 0 {
 			inputItems = append(inputItems, pendingSystemReminders...)
