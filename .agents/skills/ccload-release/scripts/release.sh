@@ -92,13 +92,14 @@ find_workflow_run() {
   local workflow_file=$1
   local head_branch=$2
   local head_sha=$3
+  local event=$4
   local run_id=
   local attempt=0
 
   while [[ -z "$run_id" ]] && (( attempt < 60 )); do
     run_id=$(gh run list \
       --workflow "$workflow_file" \
-      --event push \
+      --event "$event" \
       --limit 50 \
       --json databaseId,headBranch,headSha \
       --jq "first(.[] | select(.headBranch == \"$head_branch\" and .headSha == \"$head_sha\")) | .databaseId // empty")
@@ -259,7 +260,7 @@ self_test() {
   local dry_run_output publish_output published_head published_tag_target remote_ahead_error
   local ci_failure_output ci_failure_head
   local small_beta_output large_beta_output collision_beta_output stable_output stable_publish_output invalid_beta_error
-  local breaking_stable_output explicit_stable_output
+  local breaking_stable_output explicit_stable_output dispatch_output
   local www_stable_output
   local stable_commit stable_tree orphan_beta_commit invalid_beta_commit stable_published_head stable_tag_target
   script_path=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -305,9 +306,16 @@ case "${1:-} ${2:-}" in
     fi
     exit 0
     ;;
+  'workflow run')
+    [[ "$*" == 'workflow run test.yml --ref master' ]] || exit 1
+    exit 0
+    ;;
   'run list')
     case " $* " in
       *' --workflow test.yml '*)
+        if [[ "$*" == *'--event push'* && "${RELEASE_SELF_TEST_NO_PUSH_TEST:-}" == 1 ]]; then
+          exit 0
+        fi
         expected_sha=$(git rev-parse HEAD)
         [[ "$*" == *'.headBranch == "master"'* ]] || exit 1
         [[ "$*" == *".headSha == \"$expected_sha\""* ]] || exit 1
@@ -336,7 +344,7 @@ case "${1:-} ${2:-}" in
 esac
 EOF
   chmod +x "$stub_path"
-  for command_name in go make node golangci-lint gh docker; do
+  for command_name in go make node golangci-lint gh docker sleep; do
     ln -s tool-stub "$stub_dir/$command_name"
   done
 
@@ -439,6 +447,13 @@ EOF
     fail "publish did not report the stable container images"
   published_head=$stable_published_head
 
+  printf 'path-filtered change\n' >>"$work_dir/release-test.txt"
+  dispatch_output=$(cd "$work_dir" && PATH="$stub_dir:$PATH" RELEASE_SELF_TEST_NO_PUSH_TEST=1 \
+    "$script_path" beta --publish --commit-message 'docs: path-filtered change')
+  [[ "$dispatch_output" == *'dispatching Test on master'* ]] || \
+    fail "publish did not dispatch Test for a commit without a push-triggered run"
+  published_head=$(git -C "$work_dir" rev-parse HEAD)
+
   other_dir="$self_test_root/other"
   git clone "$remote_dir" "$other_dir" >/dev/null 2>&1
   git -C "$other_dir" config user.name 'Release Self Test'
@@ -462,7 +477,7 @@ EOF
   printf 'pending site change\n' >>"$work_dir/www/index.html"
   www_stable_output=$(cd "$work_dir" && "$script_path" stable --dry-run \
     --commit-message 'feat(www): pending site change')
-  [[ "$www_stable_output" == *'commits:         1'* ]] || \
+  [[ "$www_stable_output" == *'commits:         2'* ]] || \
     fail "stable release counted www-only commits"
   [[ "$www_stable_output" == *'target tag:      v1.1.1'* ]] || \
     fail "www-only feat commits raised the stable version beyond a patch"
@@ -653,8 +668,13 @@ git fetch --prune origin master
 origin_sha=$(git rev-parse refs/remotes/origin/master)
 [[ "$head_sha" == "$origin_sha" ]] || fail "local HEAD does not match origin/master after branch push"
 
-test_run_id=$(find_workflow_run test.yml master "$head_sha") || \
-  fail "Test workflow run was not found for master at $head_sha"
+# Test 的 push 触发按路径过滤，只改文档或 skill 的提交没有 push 运行；对同一提交手动触发。
+if ! test_run_id=$(find_workflow_run test.yml master "$head_sha" push); then
+  printf 'No push-triggered Test run at %s; dispatching Test on master\n' "$head_sha"
+  gh workflow run test.yml --ref master
+  test_run_id=$(find_workflow_run test.yml master "$head_sha" workflow_dispatch) || \
+    fail "Test workflow run was not found for master at $head_sha"
+fi
 printf 'Test workflow run: https://github.com/caidaoli/ccLoad/actions/runs/%s\n' "$test_run_id"
 if ! gh run watch "$test_run_id" --exit-status; then
   fail "Test workflow failed for master at $head_sha; refusing to create a Tag"
@@ -673,7 +693,7 @@ derive_release_plan ""
 git tag -a "$release_tag" -m "Release $release_tag"
 git push origin "refs/tags/$release_tag"
 
-run_id=$(find_workflow_run release.yml "$release_tag" "$head_sha") || \
+run_id=$(find_workflow_run release.yml "$release_tag" "$head_sha" push) || \
   fail "GitHub Actions run was not found for $release_tag"
 
 printf 'GitHub Actions run: https://github.com/caidaoli/ccLoad/actions/runs/%s\n' "$run_id"
