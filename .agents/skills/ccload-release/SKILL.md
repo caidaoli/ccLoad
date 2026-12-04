@@ -13,7 +13,8 @@ description: 发布 ccLoad Beta 或显式 stable 版本，完成提交、推送�
 
 - `$ccload-release`、`/ccload-release`、`ccload-release beta`、`ccload-release preview`：发布下一个 Beta。
 - `ccload-release stable`：发布稳定版。必须有显式 `stable` 参数；禁止根据语气猜测。
-- 其他参数：停止并报告只支持 `beta`、`preview`、`stable`。
+- `ccload-release stable vX.Y.Z`：发布用户显式指定版本的稳定版，向脚本传 `--version vX.Y.Z`；必须高于最近稳定版。这是改变主版本的唯一途径。
+- 其他参数：停止并报告只支持 `beta`、`preview`、`stable`（稳定版可附带显式版本）。
 
 Tag 形状固定：
 
@@ -28,7 +29,7 @@ Tag 形状固定：
 - 已有 `vX.Y.P-beta.N` 时，只检查该 Beta Tag 之后的新提交：
   - 小修改（没有 `feat`、`!` 或 `BREAKING CHANGE`）保持 `X.Y.P`，发布 `vX.Y.P-beta.(N+1)`。
   - 大修改（存在 `feat`、`!` 或 `BREAKING CHANGE`）只把 patch 加一并重置序号，发布 `vX.Y.(P+1)-beta.1`。
-- 只有显式 `stable` 发布才从最近稳定版后的全部提交计算标准 SemVer：breaking change 增加主版本，`feat` 增加次版本，其余增加 patch。Beta 永远不修改主版本或次版本。
+- 只有显式 `stable` 发布才从最近稳定版后的全部提交计算版本：`feat`、`!` 或 `BREAKING CHANGE` 增加次版本，其余增加 patch。用户没有显式指定版本时主版本永远不变，breaking change 也只增加次版本；需要新主版本时由用户给出完整目标版本。Beta 永远不修改主版本或次版本。
 - 最近稳定版之后如果已存在修改主版本或次版本的可达 Beta Tag，立即停止发布并报告非法 Tag；禁止继续制造互相冲突的预览版本。
 
 ## 发布流程
@@ -68,7 +69,7 @@ Tag 形状固定：
    bash .agents/skills/ccload-release/scripts/release.sh beta --dry-run --commit-message 'feat(scope): summary'
    ```
 
-   稳定版把 `beta` 改为 `stable`。
+   稳定版把 `beta` 改为 `stable`；用户显式指定版本时再加 `--version vX.Y.Z`。
 
 3. 核对脚本输出的上一稳定版、上一有效 Beta、版本动作、目标 Tag、工作区动作和分支动作。用户调用本 Skill 已经授权自动提交、非强制推送 `master` 和发布；目标符合参数契约时直接继续。
 
@@ -84,7 +85,7 @@ Tag 形状固定：
    bash .agents/skills/ccload-release/scripts/release.sh beta --publish --commit-message 'feat(scope): summary'
    ```
 
-   稳定版把 `beta` 改为 `stable`。脚本会自动 `git add -A`、创建提交、非强制推送 `master`，等待该提交对应的 `Test` workflow 全部成功，确认远端仍精确一致后再创建并推送 annotated Tag。本地已有未推送提交时不创建额外提交，直接推送并等待 CI。
+   稳定版把 `beta` 改为 `stable`，显式版本同样传入与 dry-run 相同的 `--version`。脚本会自动 `git add -A`、创建提交、非强制推送 `master`，等待该提交对应的 `Test` workflow 全部成功，确认远端仍精确一致后再创建并推送 annotated Tag。本地已有未推送提交时不创建额外提交，直接推送并等待 CI。
 
 5. 报告自动创建的提交（如有）、推送的 `master` 修订、目标 Tag、GitHub Release URL 和 Actions 结果。稳定版报告 `ghcr.io/caidaoli/ccload:<tag>` 和 `ghcr.io/caidaoli/ccload:latest`（该稳定版为 SemVer 最高版本时 `beta` 别名同步指向它，一并报告）；Beta 报告 `ghcr.io/caidaoli/ccload:<tag>` 和 `ghcr.io/caidaoli/ccload:beta`。
 

@@ -3,10 +3,11 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: release.sh [beta|preview|stable] [--dry-run|--publish] [--commit-message <subject>]
+Usage: release.sh [beta|preview|stable] [--dry-run|--publish] [--commit-message <subject>] [--version vX.Y.Z]
        release.sh --self-test
 
 The default channel is beta. Stable releases require the explicit stable argument.
+Stable releases never change the major version unless --version names the target explicitly.
 When the worktree is dirty, --commit-message must be a single-line Conventional Commit subject.
 EOF
 }
@@ -41,6 +42,19 @@ EOF
       fail "invalid bump: $bump"
       ;;
   esac
+}
+
+core_version_greater() {
+  local left_major left_minor left_patch right_major right_minor right_patch
+  IFS=. read -r left_major left_minor left_patch <<EOF
+$1
+EOF
+  IFS=. read -r right_major right_minor right_patch <<EOF
+$2
+EOF
+  (( left_major != right_major )) && { (( left_major > right_major )); return; }
+  (( left_minor != right_minor )) && { (( left_minor > right_minor )); return; }
+  (( left_patch > right_patch ))
 }
 
 assert_equal() {
@@ -179,7 +193,8 @@ EOF
   if printf '%s\n' "$messages" | grep -Eq '(^|[[:space:]])BREAKING([ -]CHANGE)?:' || \
      printf '%s\n' "$subjects" | grep -Eq '^[[:alnum:]_-]+(\([^)]*\))?!:'; then
     if [[ "$channel" == stable ]]; then
-      bump='major'
+      # 主版本只能由 --version 显式指定；隐式破坏性改动按次版本发布。
+      bump='minor'
     else
       large_beta_change=true
     fi
@@ -194,8 +209,15 @@ EOF
   fi
 
   if [[ "$channel" == stable ]]; then
-    next_core=$(next_core_version "$base_version" "$bump")
-    release_tag="v$next_core"
+    if [[ -n "$explicit_version" ]]; then
+      core_version_greater "${explicit_version#v}" "$base_version" || \
+        fail "--version $explicit_version must be greater than ${latest_stable_tag:-v0.0.0}"
+      bump='explicit'
+      release_tag=$explicit_version
+    else
+      next_core=$(next_core_version "$base_version" "$bump")
+      release_tag="v$next_core"
+    fi
     if git rev-parse -q --verify "refs/tags/$release_tag" >/dev/null; then
       fail "tag already exists: $release_tag"
     fi
@@ -237,6 +259,7 @@ self_test() {
   local dry_run_output publish_output published_head published_tag_target remote_ahead_error
   local ci_failure_output ci_failure_head
   local small_beta_output large_beta_output collision_beta_output stable_output stable_publish_output invalid_beta_error
+  local breaking_stable_output explicit_stable_output
   local www_stable_output
   local stable_commit stable_tree orphan_beta_commit invalid_beta_commit stable_published_head stable_tag_target
   script_path=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -372,6 +395,22 @@ EOF
     --commit-message 'feat: stable minor change')
   [[ "$stable_output" == *'target tag:      v1.1.0'* ]] || \
     fail "stable release did not apply the minor increment"
+  breaking_stable_output=$(cd "$work_dir" && "$script_path" stable --dry-run \
+    --commit-message 'feat!: implicit breaking change')
+  [[ "$breaking_stable_output" == *'target tag:      v1.1.0'* ]] || \
+    fail "implicit breaking change changed the stable major version"
+  explicit_stable_output=$(cd "$work_dir" && "$script_path" stable --dry-run --version v2.0.0 \
+    --commit-message 'feat!: explicit major change')
+  [[ "$explicit_stable_output" == *'target tag:      v2.0.0'* ]] || \
+    fail "explicit stable version was not used"
+  if (cd "$work_dir" && "$script_path" stable --dry-run --version v1.0.0 \
+    --commit-message 'fix: stale version' >/dev/null 2>&1); then
+    fail "explicit stable version not greater than the latest stable was accepted"
+  fi
+  if (cd "$work_dir" && "$script_path" beta --dry-run --version v2.0.0 \
+    --commit-message 'fix: beta version' >/dev/null 2>&1); then
+    fail "beta accepted an explicit version"
+  fi
 
   stable_commit=$(git -C "$work_dir" rev-list -n 1 v1.0.0)
   stable_tree=$(git -C "$work_dir" rev-parse 'v1.0.0^{tree}')
@@ -438,6 +477,7 @@ channel=beta
 mode=dry-run
 channel_argument_seen=false
 commit_message=
+explicit_version=
 
 while (( $# > 0 )); do
   case "$1" in
@@ -469,6 +509,14 @@ while (( $# > 0 )); do
     --commit-message=*)
       commit_message=${1#*=}
       ;;
+    --version)
+      (( $# >= 2 )) || fail "--version requires a value"
+      explicit_version=$2
+      shift
+      ;;
+    --version=*)
+      explicit_version=${1#*=}
+      ;;
     --self-test)
       self_test
       exit 0
@@ -484,6 +532,11 @@ while (( $# > 0 )); do
   esac
   shift
 done
+
+if [[ -n "$explicit_version" ]]; then
+  [[ "$channel" == stable ]] || fail "--version is only supported for stable releases"
+  [[ "$explicit_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must look like vX.Y.Z, got $explicit_version"
+fi
 
 require_command git
 
