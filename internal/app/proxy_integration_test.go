@@ -1488,9 +1488,17 @@ func TestProxy_NativeAnthropicAPIKeyRebuildsAndNormalizesWire(t *testing.T) {
 	if strings.Contains(betas, "extended-cache-ttl-2025-04-11") {
 		t.Fatalf("Anthropic-Beta=%q declared extended cache TTL for a caller that never asked", betas)
 	}
-	if upstreamHeaders.Get("X-Claude-Code-Session-Id") != nativeSessionID || headerValueFold(upstreamHeaders, "x-client-request-id") == "" ||
+	if headerValueFold(upstreamHeaders, "x-client-request-id") == "" ||
 		upstreamHeaders.Get("X-Stainless-Runtime-Version") != anthropicStainlessRuntimeVersion {
 		t.Fatalf("Claude Code identity headers=%v", upstreamHeaders)
+	}
+	// 非原生调用方的会话头按凭证派生，不原样外发；头与 body 身份同值，形态同官方 randomUUID。
+	sessionID := upstreamHeaders.Get("X-Claude-Code-Session-Id")
+	parsedSession, err := uuid.Parse(sessionID)
+	if err != nil || parsedSession.Version() != 4 || sessionID == nativeSessionID ||
+		sessionID != anthropicSessionIDFromBody(upstreamBody) {
+		t.Fatalf("session header=%q body=%q, want credential-scoped UUIDv4 distinct from caller %q",
+			sessionID, anthropicSessionIDFromBody(upstreamBody), nativeSessionID)
 	}
 	// 下游 UA 不是 claude-cli，网关按 Claude Code CLI 指纹重写 body：system 换成
 	// 三段式 CLI 提示，调用方原本的 system 降级为 messages 前缀而不是被丢弃。
@@ -1527,6 +1535,30 @@ func TestProxy_NativeAnthropicAPIKeyRebuildsAndNormalizesWire(t *testing.T) {
 	if !gjson.GetBytes(upstreamBody, "messages.4.content.0.cache_control").Exists() ||
 		gjson.GetBytes(upstreamBody, "messages.4.content.0.cache_control.ttl").Exists() {
 		t.Fatalf("rolling cache breakpoint=%s", upstreamBody)
+	}
+}
+
+/**
+ * @brief 验证模拟请求的会话 ID 按凭证隔离且多轮稳定
+ * @param t 测试上下文
+ */
+func TestAnthropicMimicSessionIDScopedByCredential(t *testing.T) {
+	t.Parallel()
+	headers := http.Header{"Session_id": {"client-conversation"}}
+	sessionFor := func(apiKey string, body string) string {
+		t.Helper()
+		out, err := injectAnthropicClaudeCodeMetadata([]byte(body), nil, apiKey, headers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return anthropicSessionIDFromBody(out)
+	}
+	first := sessionFor("sk-a", `{"messages":[{"role":"user","content":"hi"}]}`)
+	next := sessionFor("sk-a", `{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"yo"},{"role":"user","content":"more"}]}`)
+	other := sessionFor("sk-b", `{"messages":[{"role":"user","content":"hi"}]}`)
+	parsed, err := uuid.Parse(first)
+	if err != nil || parsed.Version() != 4 || first != next || first == other {
+		t.Fatalf("sessions first=%q next=%q other=%q, want stable credential-scoped UUIDv4", first, next, other)
 	}
 }
 
@@ -1602,11 +1634,8 @@ func TestProxy_AnthropicCredentialsSeparateCodexThreads(t *testing.T) {
 				if _, err := uuid.Parse(request.sessionID); err != nil {
 					t.Fatalf("Anthropic session ID=%q, want UUID: %v", request.sessionID, err)
 				}
-				if test.authType == model.AuthTypeAnthropicOAuth && request.headerSessionID != "" {
-					t.Fatalf("OAuth mimic added session header=%q", request.headerSessionID)
-				}
-				if test.authType != model.AuthTypeAnthropicOAuth && request.headerSessionID != request.sessionID {
-					t.Fatalf("API-key body session=%q header session=%q body=%s", request.sessionID, request.headerSessionID, request.body)
+				if request.headerSessionID != request.sessionID {
+					t.Fatalf("body session=%q header session=%q body=%s", request.sessionID, request.headerSessionID, request.body)
 				}
 			}
 		})
@@ -22820,6 +22849,7 @@ func TestProxy_AntigravityThinkingSignatureRecovery(t *testing.T) {
 			var bodies [][]byte
 			rejected := false
 			truncated := false
+			replyThought := "private reasoning"
 			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ := io.ReadAll(r.Body)
 				bodies = append(bodies, raw)
@@ -22836,7 +22866,7 @@ func TestProxy_AntigravityThinkingSignatureRecovery(t *testing.T) {
 				}
 				if streaming {
 					w.Header().Set("Content-Type", "text/event-stream")
-					_, _ = fmt.Fprintf(w, "data: %s\n\n", `{"response":{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"private reasoning"}]}}]}}`)
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", `{"response":{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"`+replyThought+`"}]}}]}}`)
 					if truncated {
 						return
 					}
@@ -22845,7 +22875,7 @@ func TestProxy_AntigravityThinkingSignatureRecovery(t *testing.T) {
 					_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 				} else {
 					w.Header().Set("Content-Type", "application/json")
-					data, _ := json.Marshal(map[string]any{"response": map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"thought": true, "text": "private reasoning", "thoughtSignature": signature}, map[string]any{"text": "answer"}}}, "finishReason": "STOP"}}}})
+					data, _ := json.Marshal(map[string]any{"response": map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"thought": true, "text": replyThought, "thoughtSignature": signature}, map[string]any{"text": "answer"}}}, "finishReason": "STOP"}}}})
 					_, _ = w.Write(data)
 				}
 			}))
@@ -22922,6 +22952,16 @@ func TestProxy_AntigravityThinkingSignatureRecovery(t *testing.T) {
 			if hasSignature() {
 				t.Fatal("explicit invalid signature silently replaced")
 			}
+			// 后续轮次的回复不再重写早期签名，只有命中续期才能让它撑过写入后的 3h。
+			replyThought = "later reasoning"
+			for range 2 {
+				now = now.Add(2 * time.Hour)
+				send("session-a", "private reasoning", "", true)
+				if !hasSignature() {
+					t.Fatal("signature replayed within TTL of its last hit expired")
+				}
+			}
+			replyThought = "private reasoning"
 			now = now.Add(4 * time.Hour)
 			send("session-a", "private reasoning", "", true)
 			if hasSignature() {

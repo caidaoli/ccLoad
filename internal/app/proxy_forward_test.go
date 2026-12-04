@@ -3630,7 +3630,7 @@ func TestAnthropicOAuthFinalizerBuildsClaudeCodeWireContract(t *testing.T) {
 	if headerValueFold(request.Header, "authorization") != "Bearer oauth-access" || headerValueFold(request.Header, "x-api-key") != "" ||
 		headerValueFold(request.Header, "anthropic-version") != "2023-06-01" ||
 		!strings.Contains(headerValueFold(request.Header, "anthropic-beta"), "oauth-2025-04-20") ||
-		headerValueFold(request.Header, "X-Claude-Code-Session-Id") != "" || headerValueFold(request.Header, "x-client-request-id") == "" ||
+		headerValueFold(request.Header, "X-Claude-Code-Session-Id") != anthropicSessionIDFromBody(body) || headerValueFold(request.Header, "x-client-request-id") == "" ||
 		headerValueFold(request.Header, "X-Stainless-OS") != "MacOS" ||
 		headerValueFold(request.Header, "X-Stainless-Arch") != "arm64" ||
 		headerValueFold(request.Header, "X-Stainless-Runtime-Version") != anthropicStainlessRuntimeVersion {
@@ -4738,7 +4738,7 @@ func TestAnthropicMimicBillingOmitsCCH(t *testing.T) {
 			t.Fatalf("API key %s is empty: %v", name, apiKeyRequest.Header)
 		}
 	}
-	if headerValueFold(oauthRequest.Header, "X-Claude-Code-Session-Id") != "" ||
+	if headerValueFold(oauthRequest.Header, "X-Claude-Code-Session-Id") != anthropicSessionIDFromBody(oauthBody) ||
 		headerValueFold(oauthRequest.Header, "X-Stainless-Runtime-Version") != anthropicStainlessRuntimeVersion ||
 		!strings.Contains(headerValueFold(oauthRequest.Header, "Anthropic-Beta"), "extended-cache-ttl-2025-04-11") {
 		t.Fatalf("OAuth mimic headers = %v", oauthRequest.Header)
@@ -4919,14 +4919,15 @@ func TestSynthesizedAnthropicAPIKeyIdentityIsStable(t *testing.T) {
 	if first == nil || again == nil || other == nil {
 		t.Fatal("synthesized credential is nil")
 	}
-	if first.DeviceID != again.DeviceID || first.AccountUUID != again.AccountUUID {
+	if first.DeviceID != again.DeviceID {
 		t.Fatalf("identity drifted across calls: %+v vs %+v", first, again)
 	}
-	if first.DeviceID == other.DeviceID || first.AccountUUID == other.AccountUUID {
+	if first.DeviceID == other.DeviceID {
 		t.Fatalf("distinct API keys share an identity: %+v vs %+v", first, other)
 	}
-	if _, err := uuid.Parse(first.AccountUUID); err != nil {
-		t.Fatalf("account_uuid=%q is not a UUID: %v", first.AccountUUID, err)
+	// 真实 CLI 只在订阅 OAuth 登录时写 account_uuid，API Key 用户发空串。
+	if first.AccountUUID != "" {
+		t.Fatalf("account_uuid=%q, want empty for an API key credential", first.AccountUUID)
 	}
 	if synthesizeAnthropicAPIKeyCredential("   ") != nil {
 		t.Fatal("blank API key must not synthesize an identity")

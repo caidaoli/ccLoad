@@ -156,6 +156,7 @@ func (r *antigravityReplay) key(kind, text string) string {
  * @param kind Cache entry kind.
  * @param text Exact client history covered by the entry.
  * @return Cached value, or empty on a miss or expiration.
+ * @note A hit renews the entry for the full protocol TTL.
  */
 func (r *antigravityReplay) lookup(kind, text string) string {
 	c := r.cache
@@ -172,7 +173,21 @@ func (r *antigravityReplay) lookup(kind, text string) string {
 		return ""
 	}
 	r.sequence = max(r.sequence, entry.sequence)
+	// 长会话每轮都会回放早期签名；从写入算固定有效期会让它们在会话中途过期。
+	entry.expires = c.clock().Add(r.ttl())
+	c.entries[key] = entry
 	return entry.value
+}
+
+/**
+ * @brief 返回当前入口协议的签名缓存有效期
+ * @return Anthropic thinking 为 3 小时，其余为 1 小时；写入与命中续期共用
+ */
+func (r *antigravityReplay) ttl() time.Duration {
+	if r.protocol == protocol.Anthropic {
+		return 3 * time.Hour
+	}
+	return time.Hour
 }
 
 func antigravityReasoningText(item gjson.Result) string {
@@ -428,10 +443,7 @@ func (r *antigravityReplay) finish(result *fwResult, err error) {
 			delete(c.entries, key)
 		}
 	}
-	ttl := time.Hour
-	if r.protocol == protocol.Anthropic {
-		ttl = 3 * time.Hour
-	}
+	ttl := r.ttl()
 	for key, value := range r.pending {
 		c.bytes -= len(c.entries[key].value)
 		c.sequence++

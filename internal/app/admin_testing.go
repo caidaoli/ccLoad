@@ -2566,7 +2566,7 @@ func (s *Server) buildTestUpstreamRequestPlan(
 		}
 		applyAnthropicClaudeCodeHeaders(&http.Request{Header: requestPlan.headers},
 			anthropicClaudeCodeMimicBetas(requestPlan.requestBody, cfgForBuild.UsesAnthropicOAuth()),
-			anthropicSessionIDFromBody(requestPlan.requestBody), anthropicCLIVersion, false)
+			anthropicSessionIDFromBody(requestPlan.requestBody), anthropicCLIVersion)
 		requestPlan.anthropicTestBody = requestPlan.requestBody
 	}
 	for key, value := range testReq.Headers {

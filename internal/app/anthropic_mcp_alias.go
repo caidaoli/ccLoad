@@ -41,7 +41,7 @@ type anthropicMCPToolAliases map[string]string
 func anthropicMCPAliasSecret(cfg *model.Config, apiKey string) string {
 	secret := "ccload:anthropic:mcp-alias\x00" + strconv.FormatInt(cfg.ID, 10)
 	if credential := anthropicCredentialForWire(cfg, apiKey); credential != nil {
-		secret += "\x00" + anthropicOAuthIdentitySeed(credential)
+		secret += "\x00" + anthropicWireIdentitySeed(cfg, credential)
 	}
 	return secret
 }

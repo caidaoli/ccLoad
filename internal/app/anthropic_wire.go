@@ -1082,7 +1082,7 @@ func injectAnthropicClaudeCodeMetadata(
 	if credential == nil {
 		return nil, errors.New("finalize Anthropic Claude Code request: credential identity is incomplete")
 	}
-	identitySeed := anthropicOAuthIdentitySeed(credential)
+	identitySeed := anthropicWireIdentitySeed(cfg, credential)
 	if credential.DeviceID == "" || identitySeed == "" {
 		return nil, errors.New("finalize Anthropic Claude Code request: credential identity is incomplete")
 	}
@@ -1091,14 +1091,11 @@ func injectAnthropicClaudeCodeMetadata(
 		// 原生与模拟请求共用同一个账号级 ClientID。
 		deviceID = anthropicSub2APIClientID(cfg.ID, identitySeed)
 	}
-	sessionID := anthropicSessionIDFromHeaders(headers)
-	if sessionID == "" {
-		seed := identitySeed
-		if cfg != nil && cfg.UsesAnthropicOAuth() {
-			seed = strconv.FormatInt(cfg.ID, 10) + "\x00" + deviceID
-		}
-		sessionID = anthropicStableSessionID(seed, anthropicFirstUserText(gjson.GetBytes(body, "messages")))
+	scope := identitySeed
+	if cfg != nil && cfg.UsesAnthropicOAuth() {
+		scope = strconv.FormatInt(cfg.ID, 10) + "\x00" + deviceID
 	}
+	sessionID := anthropicMimicSessionID(scope, headers, body)
 	identity := "{}"
 	var err error
 	for _, field := range []struct{ key, value string }{
@@ -1197,6 +1194,20 @@ func rebaseAnthropicNativeOAuthIdentity(
 	return updated, mappedSession, nil
 }
 
+/**
+ * @brief 返回派生 ClientID、会话 ID 与 MCP 别名所用的凭证身份种子
+ * @param cfg 渠道配置
+ * @param credential anthropicCredentialForWire 返回的非 nil 凭证
+ * @return OAuth 取账号 UUID 或邮箱；API Key 取 Key 派生的 device_id；空串表示身份不完整
+ * @details API Key 凭证没有账号，account_uuid 按真实 CLI 发空，不能再兼作身份种子。
+ */
+func anthropicWireIdentitySeed(cfg *model.Config, credential *anthropicauth.Credential) string {
+	if cfg != nil && cfg.UsesAnthropicOAuth() {
+		return anthropicOAuthIdentitySeed(credential)
+	}
+	return credential.DeviceID
+}
+
 // anthropicOAuthIdentitySeed 是账号级身份：优先账号 UUID，setup-token 等只有邮箱的凭证用邮箱。
 func anthropicOAuthIdentitySeed(credential *anthropicauth.Credential) string {
 	if credential.AccountUUID != "" {
@@ -1212,13 +1223,22 @@ func anthropicSub2APIClientID(channelID int64, accountUUID string) string {
 }
 
 func anthropicSub2APISessionID(channelID int64, originalSession string) string {
-	seed := strconv.FormatInt(channelID, 10) + "::" + originalSession
+	return anthropicDeterministicUUIDv4(strconv.FormatInt(channelID, 10) + "::" + originalSession)
+}
+
+/**
+ * @brief 把派生种子映射为确定性的 RFC 4122 UUIDv4
+ * @param seed 已包含凭证作用域的派生输入
+ * @return 版本位为 4、变体位为 RFC 4122 的 UUID 字符串
+ * @details 官方 Claude Code 的会话 ID 来自 randomUUID；用 UUIDv5 派生会在版本位上暴露网关。
+ */
+func anthropicDeterministicUUIDv4(seed string) string {
 	digest := sha256.Sum256([]byte(seed))
-	var mapped uuid.UUID
-	copy(mapped[:], digest[:len(mapped)])
-	mapped[6] = (mapped[6] & 0x0f) | 0x40
-	mapped[8] = (mapped[8] & 0x3f) | 0x80
-	return mapped.String()
+	var id uuid.UUID
+	copy(id[:], digest[:len(id)])
+	id[6] = (id[6] & 0x0f) | 0x40
+	id[8] = (id[8] & 0x3f) | 0x80
+	return id.String()
 }
 
 type anthropicSub2APIUserIdentity struct {
@@ -1277,14 +1297,28 @@ func synthesizeAnthropicAPIKeyCredential(apiKey string) *anthropicauth.Credentia
 		return nil
 	}
 	device := sha256.Sum256([]byte("ccload:anthropic:device\x00" + apiKey))
-	return &anthropicauth.Credential{
-		AccountUUID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("ccload:anthropic:account\x00"+apiKey)).String(),
-		DeviceID:    hex.EncodeToString(device[:]),
-	}
+	// Claude Code 2.1.335 的 metadata 只在订阅 OAuth 登录时写 account_uuid，API Key 用户发空串。
+	return &anthropicauth.Credential{DeviceID: hex.EncodeToString(device[:])}
 }
 
 func anthropicStableSessionID(accountUUID, firstUserText string) string {
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(accountUUID+"\x00"+firstUserText)).String()
+	return anthropicDeterministicUUIDv4(accountUUID + "\x00" + firstUserText)
+}
+
+/**
+ * @brief 派生模拟请求发往上游的会话 ID
+ * @param scope 渠道账号或 API Key 的身份种子；不同凭证得到不同会话 ID
+ * @param headers 下游请求头，提供客户端会话标识
+ * @param body 请求体；没有会话头时按首条用户消息锚定，多轮保持稳定
+ * @return 确定性 UUIDv4
+ * @details 下游会话标识不原样外发：同一会话切换账号时，上游会看到相同 session_id
+ * 并据此关联账号（对齐 CLIProxyAPI 901b3aa6c）。
+ */
+func anthropicMimicSessionID(scope string, headers http.Header, body []byte) string {
+	if sessionID := anthropicSessionIDFromHeaders(headers); sessionID != "" {
+		return anthropicDeterministicUUIDv4(scope + "\x00session\x00" + sessionID)
+	}
+	return anthropicStableSessionID(scope, anthropicFirstUserText(gjson.GetBytes(body, "messages")))
 }
 
 func anthropicSessionIDFromHeaders(headers http.Header) string {
@@ -2371,7 +2405,7 @@ func injectAnthropicOAuthHeadersWithFingerprint(
 	if clientVersion == "" {
 		clientVersion = anthropicCLIVersion
 	}
-	applyAnthropicClaudeCodeHeaders(req, anthropicClaudeCodeMimicBetas(body, true), "", clientVersion, true)
+	applyAnthropicClaudeCodeHeaders(req, anthropicClaudeCodeMimicBetas(body, true), anthropicSessionIDFromBody(body), clientVersion)
 	applyAnthropicOAuthFingerprint(req, fingerprint)
 }
 
@@ -2401,7 +2435,7 @@ func injectAnthropicAPIKeyHeaders(
 	applyAnthropicAPIKeyAuth(req, apiKey)
 	applyAnthropicClaudeCodeHeaders(
 		req, anthropicClaudeCodeMimicBetas(body, false), resolveAnthropicSessionID(body, cfg, apiKey, incoming),
-		anthropicClientVersion(incoming), false,
+		anthropicClientVersion(incoming),
 	)
 }
 
@@ -2425,7 +2459,7 @@ func injectAnthropicCountTokensHeadersWithFingerprint(req *http.Request, cfg *mo
 				betas = appendAnthropicBeta(betas, beta)
 			}
 			applyAnthropicClaudeCodeHeaders(req, appendAnthropicBeta(betas, "token-counting-2024-11-01"),
-				"", anthropicCLIVersion, true)
+				"", anthropicCLIVersion)
 			applyAnthropicOAuthFingerprint(req, fingerprint)
 		}
 		setRawHeader(req.Header, "Authorization", "Bearer "+strings.TrimSpace(apiKey))
@@ -3069,13 +3103,20 @@ func anthropicHasMessageOutputConfig(body []byte) bool {
 	return false
 }
 
-// applyAnthropicClaudeCodeHeaders 重建模拟路径的 CLI 头。流式请求也不发
-// x-stainless-helper-method：2.1.283 实测 stream:true 时官方不带该头。
-func applyAnthropicClaudeCodeHeaders(req *http.Request, betas, sessionID, clientVersion string, oauthMimic bool) {
+/**
+ * @brief 重建模拟路径的 Claude Code CLI 请求头
+ * @param req 出站请求；直接改写其请求头
+ * @param betas 最终 Anthropic-Beta 值
+ * @param sessionID 写入 X-Claude-Code-Session-Id 的会话 ID，须与 body metadata.user_id 同值；为空时不发该头
+ * @param clientVersion UA 中的 Claude Code 版本，须与 billing cc_version 一致
+ * @details 2.1.335 实测 OAuth 与 API Key 都发会话头（对齐 CLIProxyAPI）；流式请求也不发
+ * x-stainless-helper-method：2.1.283 实测 stream:true 时官方不带该头。
+ */
+func applyAnthropicClaudeCodeHeaders(req *http.Request, betas, sessionID, clientVersion string) {
 	setRawHeader(req.Header, "Accept", "application/json")
 	setRawHeader(req.Header, "Content-Type", "application/json")
 	setRawHeader(req.Header, "User-Agent", "claude-cli/"+clientVersion+" (external, cli)")
-	if !oauthMimic {
+	if sessionID != "" {
 		setRawHeader(req.Header, "X-Claude-Code-Session-Id", sessionID)
 	}
 	// 平台与 OAuth 默认指纹一致固定；取网关宿主机会让同一渠道的指纹随部署机器漂移。
@@ -3114,20 +3155,17 @@ func deleteRawHeader(headers http.Header, name string) {
 
 // resolveAnthropicSessionID 解析写入 X-Claude-Code-Session-Id 的会话 ID。
 //
-// 优先级：下游显式声明的 header → body 的 metadata.user_id.session_id → 凭证身份
-// 与首条用户消息稳定派生 → 随机。body 这一级不能省：finalizeAnthropicOAuthMessages
-// Body 先把 session_id 写进 metadata.user_id，这里读回来才能保证 header 与 body 同值。
+// 优先级：body 的 metadata.user_id.session_id → 凭证作用域内按下游会话头或首条用户
+// 消息派生 → 随机。body 优先：最终化已把按凭证派生的 session_id 写进
+// metadata.user_id，读回来才能保证 header 与 body 同值。
 func resolveAnthropicSessionID(body []byte, cfg *model.Config, apiKey string, headers http.Header) string {
-	if sessionID := anthropicSessionIDFromHeaders(headers); sessionID != "" {
-		return sessionID
-	}
 	if sessionID := anthropicSessionIDFromBody(body); sessionID != "" {
 		return sessionID
 	}
-	if credential := anthropicCredentialForWire(cfg, apiKey); credential != nil && credential.AccountUUID != "" {
-		return anthropicStableSessionID(
-			credential.AccountUUID, anthropicFirstUserText(gjson.GetBytes(body, "messages")),
-		)
+	if credential := anthropicCredentialForWire(cfg, apiKey); credential != nil {
+		if seed := anthropicWireIdentitySeed(cfg, credential); seed != "" {
+			return anthropicMimicSessionID(seed, headers, body)
+		}
 	}
 	return uuid.NewString()
 }
