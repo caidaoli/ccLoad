@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 const testAICodeCatalog = `{
@@ -37,6 +36,89 @@ type aicodeCatalogTransport func(*http.Request) (*http.Response, error)
  */
 func (f aicodeCatalogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+/**
+ * @brief Stub the scoped OAuth exchange while exercising a catalog transport.
+ * @param catalog Catalog endpoint transport.
+ * @return Service with a synthetic scoped grant.
+ */
+func newTestAICodeCatalogService(catalog aicodeCatalogTransport) *Service {
+	return NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/token" {
+			body := `{"scope":"` + AICodeScope + `","access_token":"scoped-token","expires_in":3600}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		return catalog(req)
+	})})
+}
+
+/**
+ * @brief Retry a rejected consumer license probe once and return the grant accepted by the catalog.
+ * @param t Test context.
+ */
+func TestServiceFetchAICodeCatalogRefreshesRejectedLicenseToken(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		secondLicenseStatus int
+	}{
+		{"rotated grant accepted", http.StatusOK},
+		{"rotated grant rejected", http.StatusUnauthorized},
+		{"rotated grant rate limited", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var grants, licenses, configs int
+			service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+				status, body := http.StatusOK, "{}"
+				switch req.URL.Path {
+				case "/token":
+					grants++
+					if err := req.ParseForm(); err != nil || req.Form.Get("refresh_token") != "account-grant" || req.Form.Get("scope") != AICodeScope {
+						t.Fatalf("unexpected OAuth form %v: %v", req.Form, err)
+					}
+					bearer := "first-token"
+					if grants == 2 {
+						bearer = "second-token"
+					}
+					body = `{"scope":"` + AICodeScope + `","access_token":"` + bearer + `","expires_in":3600}`
+				case "/v1alpha:fetchLicenses":
+					licenses++
+					want := "Bearer first-token"
+					status = http.StatusUnauthorized
+					if licenses == 2 {
+						want = "Bearer second-token"
+						status, body = tc.secondLicenseStatus, `{"licenses":[{"userTier":"paid-tier"}]}`
+					}
+					if got := req.Header.Get("Authorization"); got != want || req.URL.Host != "preprod-aicode.sandbox.googleapis.com" {
+						t.Fatalf("license request = %s %q, want %q", req.URL, got, want)
+					}
+				case "/v1alpha:fetchConfig":
+					configs++
+					if got := req.Header.Get("Authorization"); got != "Bearer second-token" || req.URL.Host != "preprod-aicode.sandbox.googleapis.com" {
+						t.Fatalf("config request = %s %q", req.URL, got)
+					}
+					body = testAICodeCatalog
+				default:
+					t.Fatalf("unexpected endpoint: %s", req.URL)
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})})
+			catalog, token, err := service.FetchAICodeCatalog(t.Context(), AICodePreprodAPIBaseURL, &Credential{RefreshToken: "account-grant"})
+			if grants != 2 || licenses != 2 {
+				t.Fatalf("exchanges = %d, license probes = %d", grants, licenses)
+			}
+			if tc.secondLicenseStatus == http.StatusOK {
+				if err != nil || configs != 1 || catalog.UserTier != "paid-tier" || token.AccessToken != "second-token" {
+					t.Fatalf("tier = %q, refreshed bearer = %t, config probes = %d, err = %v", catalog.UserTier, token.AccessToken == "second-token", configs, err)
+				}
+			} else {
+				status, ok := errors.AsType[*MetadataError](err)
+				if !ok || status.HTTPStatus != tc.secondLicenseStatus || configs != 0 || len(catalog.Models) != 0 || token.AccessToken != "" {
+					t.Fatalf("err = %v, config probes = %d, models = %v", err, configs, catalog.Models)
+				}
+			}
+		})
+	}
 }
 
 /**
@@ -112,7 +194,7 @@ func TestServiceFetchAICodeCatalogAuthorization(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+			service := newTestAICodeCatalogService(func(req *http.Request) (*http.Response, error) {
 				calls++
 				if got := req.Header.Get("X-Goog-User-Project"); got != tc.wantHeader {
 					t.Fatalf("user project = %q, want %q", got, tc.wantHeader)
@@ -125,9 +207,9 @@ func TestServiceFetchAICodeCatalogAuthorization(t *testing.T) {
 					}
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-			})})
-			credential := &Credential{AuthMode: tc.mode, QuotaProject: tc.project, ProjectID: "legacy-project"}
-			catalog, err := service.FetchAICodeCatalog(t.Context(), tc.base, credential, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+			})
+			credential := &Credential{AuthMode: tc.mode, QuotaProject: tc.project, ProjectID: "legacy-project", RefreshToken: "account-grant"}
+			catalog, _, err := service.FetchAICodeCatalog(t.Context(), tc.base, credential)
 			if tc.wantError == "" {
 				if err != nil || catalog.UserTier != tc.license || catalog.Experiences["gemini-4-carbon-high"] != "agent" {
 					t.Fatalf("catalog = %v, err = %v", catalog, err)
@@ -148,7 +230,7 @@ func TestServiceFetchAICodeCatalogAuthorization(t *testing.T) {
  */
 func TestServiceFetchAICodeCatalogDoesNotFollowRedirect(t *testing.T) {
 	var calls int
-	service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(req *http.Request) (*http.Response, error) {
+	service := newTestAICodeCatalogService(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if req.URL.Host != "aicode.googleapis.com" {
 			t.Fatalf("followed credential-bearing redirect: %s", req.URL)
@@ -158,8 +240,8 @@ func TestServiceFetchAICodeCatalogDoesNotFollowRedirect(t *testing.T) {
 			Header:     http.Header{"Location": {"https://aicode.googleapis.com.example.org/catalog"}},
 			Body:       http.NoBody,
 		}, nil
-	})})
-	_, err := service.FetchAICodeCatalog(t.Context(), AICodeAPIBaseURL, &Credential{}, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+	})
+	_, _, err := service.FetchAICodeCatalog(t.Context(), AICodeAPIBaseURL, &Credential{RefreshToken: "account-grant"})
 	var status *MetadataError
 	if !errors.As(err, &status) || status.HTTPStatus != http.StatusTemporaryRedirect || calls != 1 {
 		t.Fatalf("requests = %d, error = %v", calls, err)
@@ -178,11 +260,11 @@ func TestServiceFetchAICodeCatalogRejectsMissingAgentExperience(t *testing.T) {
 		strings.ReplaceAll(testAICodeCatalog, "MODEL_PLACEHOLDER_M660", "MODEL_"+strings.Repeat("X", 256)),
 		strings.ReplaceAll(testAICodeCatalog, `"modelId":"gemini-4-carbon-high"`, `"modelId":"gemini-4-carbon-high","authorized":false`),
 	} {
-		service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(_ *http.Request) (*http.Response, error) {
+		service := newTestAICodeCatalogService(func(_ *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})})
-		account := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project"}
-		catalog, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, account, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+		})
+		account := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project", RefreshToken: "account-grant"}
+		catalog, _, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, account)
 		if err == nil || len(catalog.Models) != 0 {
 			t.Fatalf("invalid catalog published: %+v, err = %v; payload = %s", catalog, err, body)
 		}
@@ -198,11 +280,11 @@ func TestServiceFetchAICodeCatalogRejectsInBandFailure(t *testing.T) {
 		`{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private details"},`,
 		`{"response":{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private details"}},`,
 	} {
-		service := NewService(&http.Client{Transport: aicodeCatalogTransport(func(_ *http.Request) (*http.Response, error) {
+		service := newTestAICodeCatalogService(func(_ *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(failure + testAICodeCatalog[1:]))}, nil
-		})})
-		credential := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project"}
-		catalog, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, credential, AICodeAccessToken{AccessToken: "scoped-token", ExpiresAt: time.Now().Add(time.Minute)})
+		})
+		credential := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project", RefreshToken: "account-grant"}
+		catalog, _, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, credential)
 		status, ok := errors.AsType[*MetadataError](err)
 		if !ok || status.HTTPStatus != http.StatusForbidden || len(catalog.Models) != 0 || strings.Contains(err.Error(), "private details") {
 			t.Fatalf("catalog = %+v, err = %v", catalog, err)

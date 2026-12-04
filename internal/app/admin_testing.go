@@ -2813,6 +2813,9 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 	} else if isAnthropicOAuthMessagesRequest(cfgForBuild, requestProtocol, requestPlan.endpointPath) {
 		injectAnthropicOAuthHeadersWithFingerprint(req, cfgForBuild, requestPlan.apiKey, requestPlan.requestBody,
 			callerOwnsAnthropicWire, oauthFingerprint, sourceHeaders)
+		if len(requestPlan.anthropicTestBody) == 0 {
+			applyAnthropicFirstPartyMessagesProfile(req, requestPlan.requestBody, sourceHeaders, callerWire)
+		}
 		wireRebuilt = true
 	} else if isZAICodingPlanRequest(cfgForBuild, requestProtocol, requestPlan.endpointPath) {
 		captureZAISources(req, requestPlan.apiKey, sourceHeaders, callerBody, callerWire)
@@ -2821,6 +2824,9 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 	} else if isAnthropicClaudeCodeMessagesRequest(cfgForBuild, requestProtocol, requestPlan.endpointPath) && !isOpenCodeAPIKeyEndpoint(cfgForBuild, req.URL.String()) {
 		injectAnthropicAPIKeyHeaders(req, cfgForBuild, requestPlan.apiKey, requestPlan.requestBody,
 			callerOwnsAnthropicWire, sourceHeaders)
+		if len(requestPlan.anthropicTestBody) == 0 {
+			applyAnthropicFirstPartyMessagesProfile(req, requestPlan.requestBody, sourceHeaders, callerWire)
+		}
 		wireRebuilt = true
 	}
 	if requestPlan.anthropicMappedSessionID != "" &&

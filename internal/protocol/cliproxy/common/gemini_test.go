@@ -384,6 +384,99 @@ func TestSetGeminiFunctionResponseResult(t *testing.T) {
 			t.Fatalf("expected string type under response.result, got %s (raw: %s)", val.Type, val.Raw)
 		}
 	})
+
+	t.Run("wraps non-object values under .result when path targets response object", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			result  ojson.Result
+			wantRaw string
+		}{
+			{name: "string", result: ojson.Parse(`"Task started in background"`), wantRaw: `{"result":"Task started in background"}`},
+			{name: "array", result: ojson.Parse(`[{"type":"text","text":"ok"}]`), wantRaw: `{"result":[{"type":"text","text":"ok"}]}`},
+			{name: "number", result: ojson.Parse(`42`), wantRaw: `{"result":42}`},
+			{name: "boolean", result: ojson.Parse(`true`), wantRaw: `{"result":true}`},
+			{name: "null", result: ojson.Parse(`null`), wantRaw: `{"result":null}`},
+			{name: "missing", result: ojson.Result{}, wantRaw: `{"result":""}`},
+			{name: "object preserved", result: ojson.Parse(`{"ok":true}`), wantRaw: `{"ok":true}`},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				part := []byte(`{"functionResponse":{"name":"test","response":{}}}`)
+				updated := SetGeminiFunctionResponseResult(part, "functionResponse.response", tt.result)
+				resp := ojson.GetBytesNoCopy(updated, "functionResponse.response")
+				if !resp.Exists() || !resp.IsObject() {
+					t.Fatalf("functionResponse.response = %s (type=%s), want JSON object", resp.Raw, resp.Type)
+				}
+				if resp.Raw != tt.wantRaw {
+					t.Fatalf("functionResponse.response = %s, want %s", resp.Raw, tt.wantRaw)
+				}
+			})
+		}
+	})
+}
+
+func TestSetGeminiFunctionResponseResultDoc(t *testing.T) {
+	// Nil doc must be a safe no-op.
+	SetGeminiFunctionResponseResultDoc(nil, "functionResponse.response", ojson.Parse(`"ok"`))
+	SetGeminiFunctionResponseRawDoc(nil, "functionResponse.response", `"ok"`)
+
+	t.Run("replaces existing $ref object cleanly under response.result", func(t *testing.T) {
+		doc := ojson.NewDocString(`{"functionResponse":{"name":"test","response":{"schema":{"$ref":"#/defs/A"}}}}`)
+		res := ojson.Parse(`{"schema":{"$ref":"#/defs/A"}}`)
+		SetGeminiFunctionResponseResultDoc(doc, "functionResponse.response", res)
+		resp := ojson.GetBytesNoCopy(doc.Bytes(), "functionResponse.response")
+		if !resp.IsObject() {
+			t.Fatalf("response = %s, want object", resp.Raw)
+		}
+		if resp.Get("schema").Exists() {
+			t.Fatalf("stale $ref key remained in response: %s", resp.Raw)
+		}
+		if resp.Get("result").Type != ojson.String {
+			t.Fatalf("response.result = %s (type=%s), want string", resp.Get("result").Raw, resp.Get("result").Type)
+		}
+	})
+
+	t.Run("raw wrapper handles non-object and empty inputs on response path", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			rawJSON string
+			wantRaw string
+		}{
+			{name: "empty", rawJSON: "   ", wantRaw: `{"result":""}`},
+			{name: "plain string", rawJSON: `"hello"`, wantRaw: `{"result":"hello"}`},
+			{name: "invalid raw fallback", rawJSON: `plain text`, wantRaw: `{"result":"plain text"}`},
+			{name: "array", rawJSON: `[1,2]`, wantRaw: `{"result":[1,2]}`},
+			{name: "object", rawJSON: `{"ok":true}`, wantRaw: `{"ok":true}`},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				doc := ojson.NewDocString(`{"functionResponse":{"name":"test","response":{}}}`)
+				SetGeminiFunctionResponseRawDoc(doc, "functionResponse.response", tt.rawJSON)
+				resp := ojson.GetBytesNoCopy(doc.Bytes(), "functionResponse.response")
+				if !resp.IsObject() || resp.Raw != tt.wantRaw {
+					t.Fatalf("functionResponse.response = %s, want %s", resp.Raw, tt.wantRaw)
+				}
+			})
+		}
+	})
+
+	t.Run("does not wrap when path targets child field", func(t *testing.T) {
+		doc := ojson.NewDocString(`{"functionResponse":{"name":"test","response":{}}}`)
+		SetGeminiFunctionResponseResultDoc(doc, "functionResponse.response.result", ojson.Parse(`"plain"`))
+		got := ojson.GetBytesNoCopy(doc.Bytes(), "functionResponse.response")
+		if got.Raw != `{"result":"plain"}` {
+			t.Fatalf("functionResponse.response = %s, want %s", got.Raw, `{"result":"plain"}`)
+		}
+	})
+
+	t.Run("raw wrapper preserves existing child-field behavior on invalid JSON", func(t *testing.T) {
+		doc := ojson.NewDocString(`{"functionResponse":{"name":"test","response":{}}}`)
+		SetGeminiFunctionResponseRawDoc(doc, "functionResponse.response.result", "plain text")
+		got := ojson.GetBytesNoCopy(doc.Bytes(), "functionResponse.response")
+		if got.Raw != `{"result":""}` {
+			t.Fatalf("functionResponse.response = %s, want %s", got.Raw, `{"result":""}`)
+		}
+	})
 }
 
 func TestSetGeminiFunctionCallArgsDoc(t *testing.T) {

@@ -4337,6 +4337,97 @@ func TestAnthropicOAuthDecodesAdvertisedClaudeCodeResponseEncodings(t *testing.T
 	}
 }
 
+func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
+	t.Parallel()
+	srv := newInMemoryServer(t)
+	const billingID = "d13474bd-45f5-4506-8f19-075c819d3caf"
+	const nativeBetas = "claude-code-20250219,advanced-tool-use-2025-11-20,effort-2025-11-24," +
+		"thinking-display-updates-2026-08-18,message-threads-2026-08-12,caller-feature"
+	const nativeBody = `{"model":"claude-sonnet-5","thinking":{"type":"adaptive"},"system":[{"type":"text",` +
+		`"text":"x-anthropic-billing-header: cc_version=2.1.334.abc; cc_entrypoint=sdk-cli; cc_prompt_id=` + billingID + `;"}],` +
+		`"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\"}"},` +
+		`"diagnostics":{"previous_message_id":"msg_1"},"thread":{"type":"create"},"messages":[{"role":"user","content":"hi"}]}`
+	for _, tc := range []struct {
+		name, url, body string
+		oauth           bool
+		native          bool
+		subagent        bool
+		wantFirstParty  bool
+	}{
+		{name: "confirmed native OAuth thread", url: "https://api.anthropic.com", body: nativeBody, oauth: true, native: true, wantFirstParty: true},
+		{name: "confirmed subagent", url: "https://api.anthropic.com", body: nativeBody, native: true, subagent: true, wantFirstParty: true},
+		{name: "third party", url: "https://relay.example", body: nativeBody, native: true},
+		{name: "mimic API key", url: "https://api.anthropic.com", body: `{"model":"claude-sonnet-5","messages":[{"role":"user","content":"hi"}]}`, wantFirstParty: true},
+		{name: "probe", url: "https://api.anthropic.com", body: `{"model":"claude-sonnet-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &model.Config{ID: 92, Name: "Anthropic", URLs: model.ChannelURLs{{URL: tc.url, Protocols: []string{"anthropic"}}}}
+			if tc.oauth {
+				credentialJSON, err := (&anthropicauth.Credential{
+					Type: anthropicauth.ChannelType, AccessToken: "access", RefreshToken: "refresh",
+					Expired: "2030-01-01T00:00:00Z", AccountUUID: "4f64ea2b-9066-4ee0-939f-2f9b9d5e049c",
+				}).JSON()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.AuthType, cfg.OAuthCredential = model.AuthTypeAnthropicOAuth, credentialJSON
+			}
+			headers := http.Header{"Content-Type": {"application/json"}, "X-Claude-Code-Prompt-Id": {"untrusted"}}
+			if tc.native {
+				headers.Set("User-Agent", "claude-cli/2.1.334 (external, sdk-cli)")
+				headers.Set("Anthropic-Beta", nativeBetas)
+				headers.Del("X-Claude-Code-Prompt-Id")
+			}
+			if tc.subagent {
+				headers.Set("X-Claude-Code-Agent-Id", "subagent-1")
+			}
+			reqCtx := &requestContext{ctx: t.Context(), startTime: time.Now(), clientProtocol: protocol.Anthropic, upstreamProtocol: protocol.Anthropic}
+			req, err := srv.buildProxyRequest(reqCtx, cfg, "upstream-key", http.MethodPost, []byte(tc.body), headers, "", "/v1/messages", tc.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			promptID := headerValueFold(req.Header, "X-Claude-Code-Prompt-Id")
+			requestClass := headerValueFold(req.Header, "X-Claude-Code-Request-Class")
+			sandyPlover := headerValueFold(req.Header, "X-Claude-Code-Sandy-Plover")
+			betas := strings.Split(headerValueFold(req.Header, "Anthropic-Beta"), ",")
+			if !tc.wantFirstParty {
+				if promptID != "" || requestClass != "" || sandyPlover != "" || slices.Contains(betas, "tool-provenance-2026-10-26") {
+					t.Fatalf("unexpected first-party profile: %v", req.Header)
+				}
+				return
+			}
+			wantClass := "main"
+			if tc.subagent {
+				wantClass = ""
+			}
+			if requestClass != wantClass || sandyPlover != "[]" || uuid.Validate(promptID) != nil {
+				t.Fatalf("first-party request class=%q sandy-plover=%q prompt ID=%q", requestClass, sandyPlover, promptID)
+			}
+			if !slices.Contains(betas, "tool-provenance-2026-10-26") || !slices.Contains(betas, "thinking-binding-controls-2026-08-01") {
+				t.Fatalf("missing first-party betas: %v", betas)
+			}
+			if !tc.native {
+				return
+			}
+			if promptID != billingID {
+				t.Fatalf("prompt ID=%q, want body ID %s", promptID, billingID)
+			}
+			if got := gjson.GetBytes(reqCtx.translatedBody, "diagnostics.previous_message_id").String(); got != "msg_1" {
+				t.Fatalf("caller diagnostics previous_message_id=%q", got)
+			}
+			if tc.oauth {
+				const want = "claude-code-20250219,oauth-2025-04-20,prompt-caching-scope-2026-01-05," +
+					"advanced-tool-use-2025-11-20,tool-provenance-2026-10-26,mid-conversation-system-clear-at-2026-08-21," +
+					"effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18," +
+					"extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07,message-threads-2026-08-12,caller-feature"
+				if got := strings.Join(betas, ","); got != want {
+					t.Fatalf("thread capabilities = %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}
+
 // 指纹路径重建请求头后，渠道规则仍可设置其他头；OAuth 账号身份头最终由指纹决定。
 func TestAnthropicOAuthBuildProxyRequestKeepsCustomHeaderRules(t *testing.T) {
 	srv := newInMemoryServer(t)

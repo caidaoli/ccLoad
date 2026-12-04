@@ -9,6 +9,38 @@ import (
 	"github.com/MoeForge/moego/ojson"
 )
 
+func TestConvertGeminiRequestToCodex_ServiceTierNormalization(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		want       string
+		wantExists bool
+	}{
+		{name: "ultrafast preserved", input: `{"service_tier":"ultrafast","contents":[]}`, want: "ultrafast", wantExists: true},
+		{name: "ultrafast trimmed and case insensitive", input: `{"service_tier":"  ULTRAFAST  ","contents":[]}`, want: "ultrafast", wantExists: true},
+		{name: "fast maps to priority", input: `{"service_tier":"fast","contents":[]}`, want: "priority", wantExists: true},
+		{name: "priority preserved", input: `{"service_tier":"priority","contents":[]}`, want: "priority", wantExists: true},
+		{name: "unsupported dropped", input: `{"service_tier":"default","contents":[]}`},
+		{name: "non string dropped", input: `{"service_tier":1,"contents":[]}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, errConvert := ConvertGeminiRequestToCodex("codex-test", []byte(tt.input), false)
+			if errConvert != nil {
+				t.Fatalf("ConvertGeminiRequestToCodex() error = %v", errConvert)
+			}
+			tier := ojson.GetBytesNoCopy(out, "service_tier")
+			if tier.Exists() != tt.wantExists {
+				t.Fatalf("service_tier exists = %v, want %v; output=%s", tier.Exists(), tt.wantExists, out)
+			}
+			if tt.wantExists && tier.String() != tt.want {
+				t.Fatalf("service_tier = %q, want %q; output=%s", tier.String(), tt.want, out)
+			}
+		})
+	}
+}
+
 func TestConvertGeminiRequestToCodex_SDKToolChoiceUsesDeclarationNames(t *testing.T) {
 	prefix := strings.Repeat("a", 64)
 	first, second := prefix+"first", prefix+"second"

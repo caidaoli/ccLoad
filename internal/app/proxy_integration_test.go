@@ -4449,9 +4449,11 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 		{name: "zero HTTP hint has no cooldown", header: "0", standard: 1, wantStatus: 429},
 		{name: "zero HTTP hint triggers bounded typed rate retry", details: rate, header: "0", standard: 2, wantStatus: 429},
 		{name: "zero body delay beats HTTP hint", details: rate + "," + retry + `" 0S "}`, header: "90", standard: 2, wantStatus: 429},
+		{name: "snake-case zero body delay beats HTTP hint", details: rate + "," + retry + `"invalid","retry_delay":" 0S "}`, header: "90", standard: 2, wantStatus: 429},
 		{name: "typed rate cooldown stays model scoped", details: rate, header: "90", modelDelay: 90 * time.Second, standard: 1, wantStatus: 429, keepChannelReady: true},
 		{name: "typed quota uses header for paid fallback", details: quota, header: "90", quotaDelay: 90 * time.Second, standard: 1, paid: 1, wantStatus: 200},
 		{name: "typed quota uses body metadata before header", details: quota[:len(quota)-1] + `,"metadata":{"quotaResetDelay":"11s"}}`, header: "90", quotaDelay: 11 * time.Second, standard: 1, paid: 1, wantStatus: 200},
+		{name: "typed quota accepts snake-case metadata before header", details: quota[:len(quota)-1] + `,"metadata":{"quotaResetDelay":"invalid","quota_reset_delay":"11s"}}`, header: "90", quotaDelay: 11 * time.Second, standard: 1, paid: 1, wantStatus: 200},
 		{name: "HTTP 429 with SSE media type uses absolute quota reset", details: retry + `"37s"},` + timedQuota, header: "90", sse: true, rawHTTPError: true, quotaResetAt: resetAt, standard: 1, paid: 1, wantStatus: 200, keepChannelReady: true},
 		{name: "expired header is absent", details: quota, header: "Sat, 01 Jan 2000 00:00:00 GMT", quotaDelay: time.Minute, standard: 1, paid: 1, wantStatus: 200},
 		{name: "invalid header is absent", details: quota, header: "not a duration", quotaDelay: time.Minute, standard: 1, paid: 1, wantStatus: 200},
@@ -24606,12 +24608,21 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 	for _, tc := range []struct {
 		name, endpoint, multiResponse string
 		streaming, reject             bool
+		unauthorizedLeg               int
+		beforeUnauthorized            string
+		policyDenied, replaceAccount  bool
 	}{
-		{"unary", "generateContent", "", false, false},
-		{"stream", "streamGenerateContent", "", true, false},
-		{"scoped unauthorized", "generateContent", "", false, true},
-		{"multi-candidate stop", "generateContent", `{"candidates":[{"index":0,"content":{"parts":[{"text":"one"}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"two"}]},"finishReason":"STOP"}]}`, false, false},
-		{"multi-candidate continuation", "streamGenerateContent", `{"candidates":[{"index":0,"content":{"parts":[{"text":"one"}]}},{"index":1,"content":{"parts":[{"text":"two"}]},"finishReason":"CONTINUATION","continuationToken":"private-token"}]}`, true, true},
+		{name: "unary", endpoint: "generateContent"},
+		{name: "stream", endpoint: "streamGenerateContent", streaming: true},
+		{name: "scoped unauthorized", endpoint: "generateContent", reject: true},
+		{name: "refresh first frame of scoped leg", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 1},
+		{name: "refresh and rotate grant in Cloud Code leg", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 2},
+		{name: "reject account replacement during Cloud Code refresh", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 2, replaceAccount: true},
+		{name: "no refresh after policy denial", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 1, policyDenied: true},
+		{name: "no refresh after scoped output", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 1, beforeUnauthorized: `{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}`},
+		{name: "no refresh after Cloud Code leg output", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 2, beforeUnauthorized: `{"response":{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}}`},
+		{name: "multi-candidate stop", endpoint: "generateContent", multiResponse: `{"candidates":[{"index":0,"content":{"parts":[{"text":"one"}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"two"}]},"finishReason":"STOP"}]}`},
+		{name: "multi-candidate continuation", endpoint: "streamGenerateContent", multiResponse: `{"candidates":[{"index":0,"content":{"parts":[{"text":"one"}]}},{"index":1,"content":{"parts":[{"text":"two"}]},"finishReason":"CONTINUATION","continuationToken":"private-token"}]}`, streaming: true, reject: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const modelID = "gemini-3-flash"
@@ -24619,28 +24630,52 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "broad-grant")}}, map[int]string{0: antigravityauth.AICodeAPIBaseURL})
 			var calls []string
 			var mu sync.Mutex
+			var scopedAttempts, cloudAttempts, scopedGrants int
+			var scopedWire, cloudWire []byte
 			env.server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 				mu.Lock()
+				defer mu.Unlock()
 				calls = append(calls, req.URL.Path)
-				mu.Unlock()
 				out := ""
+				prepend := ""
 				status := http.StatusOK
 				mime := "application/json"
 				auth := req.Header.Get("Authorization")
-				if req.URL.Host == "aicode.googleapis.com" && auth != "Bearer inference-only" {
+				if req.URL.Host == "aicode.googleapis.com" && auth != fmt.Sprintf("Bearer inference-only-%d", scopedGrants) {
 					t.Errorf("unexpected AICode authorization at %s", req.URL.Path)
 				}
 				switch req.URL.Path {
 				case "/token":
-					if err := req.ParseForm(); err != nil || req.Form.Get("scope") != antigravityauth.AICodeScope {
-						return nil, errors.New("expected downscoped grant")
+					if err := req.ParseForm(); err != nil {
+						return nil, err
 					}
-					out = `{"access_token":"inference-only","expires_in":3600,"scope":"https://www.googleapis.com/auth/aicode"}`
+					switch scope := req.Form.Get("scope"); scope {
+					case antigravityauth.AICodeScope:
+						scopedGrants++
+						out = fmt.Sprintf(`{"access_token":"inference-only-%d","expires_in":3600,"scope":%q}`, scopedGrants, scope)
+					case "":
+						if tc.replaceAccount {
+							current, err := env.store.GetConfig(req.Context(), 1)
+							if err != nil {
+								return nil, err
+							}
+							replacement := gjson.Get(current.OAuthCredential, "refresh_token").Str + "-replacement"
+							payload := setJSONValue([]byte(current.OAuthCredential), "refresh_token", replacement)
+							saved, err := env.store.CompareAndSwapOAuthCredential(req.Context(), current.ID, model.AuthTypeAntigravityOAuth, current.OAuthCredential, string(payload))
+							if err != nil || !saved {
+								return nil, fmt.Errorf("replace test grant: saved=%v err=%v", saved, err)
+							}
+						}
+						out = `{"access_token":"broad-grant-refreshed","refresh_token":"rt-antigravity-rotated","expires_in":3600}`
+					default:
+						return nil, errors.New("unexpected grant scope")
+					}
 				case "/v1alpha:fetchLicenses":
 					out = `{"licenses":[{"userTier":"paid-tier"}]}`
 				case "/v1alpha:fetchConfig":
 					out = `{"availableExperiences":[{"name":"exp","model":{"modelId":"gemini-3-flash"},"surfaceConfig":{"clientModelEnumName":"MODEL_GOOGLE_GEMINI_2_5_PRO"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["exp"]}}}`
 				case "/v1alpha:" + tc.endpoint:
+					scopedAttempts++
 					wire, err := io.ReadAll(req.Body)
 					if err != nil {
 						return nil, err
@@ -24653,7 +24688,12 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 					if gjson.GetBytes(wire, "request").Exists() || gjson.GetBytes(wire, "model").Exists() {
 						t.Error("v1alpha oneof/envelope conflict")
 					}
-					out = `{"candidates":[{"content":{"role":"model","parts":[{"text":"part one"}]},"finishReason":"CONTINUATION","continuationToken":"continue-here"}]}`
+					if scopedAttempts == 1 {
+						scopedWire = wire
+					} else if !bytes.Equal(scopedWire, wire) || scopedGrants != 2 {
+						t.Error("scoped retry must preserve the body and replace the grant")
+					}
+					out = `{"candidates":[{"content":{"role":"model","parts":[{"text":"part one"}]},"finish_reason":"CONTINUATION","continuation_token":"continue-here"}]}`
 					if tc.multiResponse != "" {
 						if count := gjson.GetBytes(wire, "generationConfig.candidateCount").Int(); count != 2 {
 							t.Errorf("candidateCount = %d, want 2", count)
@@ -24662,22 +24702,50 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 					} else if tc.reject {
 						status = 401
 						out = `{"error":{"code":401,"message":"scoped grant rejected","status":"UNAUTHENTICATED"}}`
+					} else if tc.unauthorizedLeg == 1 && scopedAttempts == 1 {
+						prepend = tc.beforeUnauthorized
+						out = `{"error":{"code":16,"message":"scoped grant rejected","status":"UNAUTHENTICATED"}}`
+						if tc.policyDenied {
+							out = `{"error":{"code":16,"message":"consent needed","status":"UNAUTHENTICATED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"AI_POLICY_REQUIRED"}]}}`
+						}
 					}
 				case "/v1internal:" + tc.endpoint:
+					cloudAttempts++
 					wire, err := io.ReadAll(req.Body)
 					if err != nil {
 						return nil, err
 					}
-					if req.URL.Host != "daily-cloudcode-pa.googleapis.com" || auth != "Bearer broad-grant" || gjson.GetBytes(wire, "request.continuationToken").String() != "continue-here" {
+					wantAuth := "Bearer broad-grant"
+					wantContinuation := "continue-here"
+					if cloudAttempts == 1 {
+						cloudWire = wire
+					} else {
+						wantAuth = "Bearer broad-grant-refreshed"
+						if cloudAttempts == 3 {
+							wantContinuation = "continue-again"
+						} else if !bytes.Equal(cloudWire, wire) {
+							t.Error("Cloud Code retry changed the continuation request body")
+						}
+					}
+					if req.URL.Host != "daily-cloudcode-pa.googleapis.com" || auth != wantAuth || gjson.GetBytes(wire, "request.continuationToken").String() != wantContinuation {
 						return nil, errors.New("continuation was sent with the wrong route or grant")
 					}
 					out = `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"part two"}]},"finishReason":"STOP"}]}}`
+					if tc.unauthorizedLeg == 2 && cloudAttempts == 1 {
+						prepend = tc.beforeUnauthorized
+						out = `{"error":{"code":401,"message":"Cloud Code grant rejected","status":"UNAUTHENTICATED"}}`
+					} else if tc.unauthorizedLeg == 2 && cloudAttempts == 2 {
+						out = `{"response":{"candidates":[{"finishReason":"CONTINUATION","continuationToken":"continue-again"}]}}`
+					}
 				default:
 					return nil, fmt.Errorf("unexpected provider request %s", req.URL.Path)
 				}
 				if tc.streaming && strings.HasSuffix(req.URL.Path, ":streamGenerateContent") {
 					mime = "text/event-stream"
 					out = "data: " + out + "\n\n"
+					if prepend != "" {
+						out = "data: " + prepend + "\n\n" + out
+					}
 				}
 				responseHeaders := http.Header{"Content-Type": {mime}}
 				body := io.NopCloser(strings.NewReader(out))
@@ -24708,11 +24776,36 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			wantPaths := []string{"/token", "/v1alpha:fetchLicenses", "/v1alpha:fetchConfig", "/v1alpha:" + tc.endpoint}
-			if !tc.reject && tc.multiResponse == "" {
+			if tc.unauthorizedLeg == 1 && tc.beforeUnauthorized == "" && !tc.policyDenied {
+				wantPaths = append(wantPaths, "/token", "/v1alpha:"+tc.endpoint)
+			}
+			if !tc.reject && tc.multiResponse == "" && !tc.policyDenied && (tc.unauthorizedLeg != 1 || tc.beforeUnauthorized == "") {
 				wantPaths = append(wantPaths, "/v1internal:"+tc.endpoint)
+			}
+			if tc.unauthorizedLeg == 2 && tc.beforeUnauthorized == "" {
+				wantPaths = append(wantPaths, "/token")
+				if !tc.replaceAccount {
+					wantPaths = append(wantPaths, "/v1internal:"+tc.endpoint, "/v1internal:"+tc.endpoint)
+				}
 			}
 			if !slices.Equal(calls, wantPaths) {
 				t.Fatalf("upstream RPCs = %v, want %v; status=%d body=%s", calls, wantPaths, response.Code, response.Body)
+			}
+			if tc.policyDenied {
+				if response.Code != http.StatusUnauthorized || gjson.GetBytes(response.Body.Bytes(), "error.details.0.reason").Str != "AI_POLICY_REQUIRED" {
+					t.Fatalf("policy response status=%d body=%s", response.Code, response.Body)
+				}
+				return
+			}
+			if tc.replaceAccount {
+				if !strings.Contains(response.Body.String(), "part one") || strings.Contains(response.Body.String(), "part two") {
+					t.Fatalf("account replacement leaked continuation output: %s", response.Body)
+				}
+				current, err := env.store.GetConfig(t.Context(), 1)
+				if err != nil || gjson.Get(current.OAuthCredential, "refresh_token").Str != "rt-antigravity-replacement" {
+					t.Fatalf("concurrent reauthorization was overwritten: %v", err)
+				}
+				return
 			}
 			if tc.reject {
 				if response.Code < 400 {
@@ -24725,6 +24818,18 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 			}
 			if response.Code != 200 {
 				t.Fatalf("status=%d: %s", response.Code, response.Body)
+			}
+			if tc.beforeUnauthorized != "" {
+				var gotPartial, gotError bool
+				for frame := range bytes.SplitSeq(response.Body.Bytes(), []byte("\n\n")) {
+					data := antigravityEventPayload(frame)
+					gotPartial = gotPartial || gjson.GetBytes(data, "candidates.0.content.parts.0.text").Str == "partial"
+					gotError = gotError || gjson.GetBytes(data, "error.code").Int() == http.StatusUnauthorized
+				}
+				if !gotPartial || !gotError {
+					t.Fatalf("expected partial content and authentication error: %s", response.Body)
+				}
+				return
 			}
 			if tc.multiResponse != "" {
 				candidates := gjson.GetBytes(response.Body.Bytes(), "candidates").Array()

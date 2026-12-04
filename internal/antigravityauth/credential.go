@@ -85,8 +85,9 @@ func (t *PaidTier) DisplayName() string {
 	return strings.TrimSpace(t.ID)
 }
 
-// Credential is the CLIProxyAPI-compatible Antigravity OAuth payload stored in
-// the private OAuth channel column.
+/**
+ * @brief Antigravity OAuth credential stored in the private channel column.
+ */
 type Credential struct {
 	Type           string               `json:"type"`
 	AccessToken    string               `json:"access_token"`
@@ -94,6 +95,7 @@ type Credential struct {
 	ExpiresIn      int64                `json:"expires_in,omitempty"`
 	Timestamp      int64                `json:"timestamp,omitempty"`
 	Expired        string               `json:"expired"`
+	Scope          string               `json:"scope,omitempty"` ///< Scope returned by the broad Google OAuth grant, when reported.
 	Email          string               `json:"email,omitempty"`
 	ProjectID      string               `json:"project_id,omitempty"`
 	AuthMode       string               `json:"auth_mode,omitempty"`     ///< Explicit AICode consumer or business account mode.
@@ -141,12 +143,17 @@ func IsLocalProjectID(value string) bool {
 	}
 }
 
-// Normalize validates and canonicalizes a credential in place.
+/**
+ * @brief Validate and canonicalize the imported or refreshed OAuth credential.
+ * @return Error for invalid account or token metadata.
+ * @note Mutates the credential in place.
+ */
 func (c *Credential) Normalize() error {
 	c.Type = strings.ToLower(strings.TrimSpace(c.Type))
 	c.AccessToken = strings.TrimSpace(c.AccessToken)
 	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
 	c.Expired = strings.TrimSpace(c.Expired)
+	c.Scope = strings.TrimSpace(c.Scope)
 	c.Email = strings.TrimSpace(c.Email)
 	c.ProjectID = normalizeProjectID(c.ProjectID)
 	c.AuthMode = strings.ToLower(strings.TrimSpace(c.AuthMode))
@@ -213,11 +220,19 @@ func (c *Credential) NeedsRefresh(now time.Time, lead time.Duration) (bool, erro
 	return !expiresAt.After(now.Add(lead)), nil
 }
 
-// MergeRefresh keeps stable identity fields and a rotated refresh token.
+/**
+ * @brief Merge rotated tokens with the account metadata that they did not replace.
+ * @param refreshed Token endpoint response.
+ * @return Independent merged credential with the latest reported scope.
+ * @return Error for invalid merged credential data.
+ */
 func (c *Credential) MergeRefresh(refreshed *Credential) (*Credential, error) {
 	merged := *refreshed
 	if merged.RefreshToken == "" {
 		merged.RefreshToken = c.RefreshToken
+	}
+	if merged.Scope == "" {
+		merged.Scope = c.Scope
 	}
 	if merged.Email == "" {
 		merged.Email = c.Email

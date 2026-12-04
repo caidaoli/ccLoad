@@ -24,14 +24,14 @@ import (
  * @brief 从 Antigravity 的 HTTP 或 SSE 错误中确认账号因 TOS 违规被拒绝。
  * @param cfg 实际发送请求使用的 Antigravity 凭证快照。
  * @param res HTTP 或 SSE 错误结果；调用方保证非 nil。
- * @return 仅当 403 PERMISSION_DENIED 包含 TOS_VIOLATION 的 ErrorInfo 时返回 true。
+ * @return 仅当 403 包含 TOS_VIOLATION 的结构化 ErrorInfo 时返回 true。
  */
 func isAntigravityTOSViolation(cfg *model.Config, res *fwResult) bool {
 	if !cfg.UsesAntigravityOAuth() {
 		return false
 	}
 	if len(res.SSEErrorEvent) != 0 {
-		return isAntigravityPermissionReason(http.StatusForbidden, res.SSEErrorEvent, "TOS_VIOLATION")
+		return isAntigravityPermissionReason(classifySSEErrorStatus(res.SSEErrorEvent), res.SSEErrorEvent, "TOS_VIOLATION")
 	}
 	status := res.UpstreamStatus
 	if status == 0 || status >= 200 && status < 300 {
@@ -45,28 +45,48 @@ func isAntigravityTOSViolation(cfg *model.Config, res *fwResult) bool {
  * @param status 实际 HTTP 或 SSE 错误状态。
  * @param body Google RPC 错误正文。
  * @param reason 要匹配的 ErrorInfo 原因。
- * @return 403 PERMISSION_DENIED 含匹配原因时为 true。
+ * @return 403 包含匹配的 ErrorInfo 时为 true。账号验证还要求完整的 PERMISSION_DENIED 错误信封。
  */
 func isAntigravityPermissionReason(status int, body []byte, reason string) bool {
 	if status != http.StatusForbidden {
 		return false
 	}
-	var payload struct {
-		Error struct {
-			Code    int    `json:"code"`   ///< Google RPC 错误对应的 HTTP 状态。
-			Status  string `json:"status"` ///< Google RPC 标准状态名。
-			Details []struct {
-				Type   string `json:"@type"`  ///< Google RPC 详情的类型标识。
-				Reason string `json:"reason"` ///< ErrorInfo 的结构化拒绝原因。
-			} `json:"details"` ///< 供精确识别服务级账号停用的错误详情。
-		} `json:"error"` ///< 上游原始错误，普通消息文本不参与识别。
+	/**
+	 * @brief 携带结构化拒绝作为账号状态变化依据的 Google RPC 信封。
+	 */
+	type rpcError struct {
+		Code    *int   `json:"code"`   ///< 可省略的 JSON 错误 HTTP 状态。
+		Status  string `json:"status"` ///< Google RPC 标准状态名。
+		Details []struct {
+			Type   string `json:"@type"`  ///< Google RPC 详情类型。
+			Reason string `json:"reason"` ///< 结构化拒绝原因。
+		} `json:"details"` ///< 账号级拒绝所依据的 RPC 详情。
 	}
-	if json.Unmarshal(body, &payload) != nil || payload.Error.Code != http.StatusForbidden || payload.Error.Status != "PERMISSION_DENIED" {
+	var payload struct {
+		rpcError
+		Error    rpcError `json:"error"`
+		Response struct {
+			Error rpcError `json:"error"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
 		return false
 	}
-	for _, detail := range payload.Error.Details {
-		if detail.Type == "type.googleapis.com/google.rpc.ErrorInfo" && detail.Reason == reason {
-			return true
+	envelopes := []rpcError{payload.Error}
+	if reason == "TOS_VIOLATION" {
+		envelopes = append(envelopes, payload.Response.Error, payload.rpcError)
+	} else if payload.Error.Code == nil || payload.Error.Status == "" {
+		return false
+	}
+	for _, envelope := range envelopes {
+		if envelope.Code != nil && *envelope.Code != http.StatusForbidden ||
+			envelope.Status != "" && envelope.Status != "PERMISSION_DENIED" {
+			continue
+		}
+		for _, detail := range envelope.Details {
+			if detail.Type == "type.googleapis.com/google.rpc.ErrorInfo" && detail.Reason == reason {
+				return true
+			}
 		}
 	}
 	return false
@@ -147,6 +167,14 @@ type antigravityCredentialManager struct {
 	now               func() time.Time
 }
 
+/**
+ * @brief 共享刷新任务成功写回的凭证及其原授权。
+ */
+type antigravityRefreshResult struct {
+	credential           *antigravityauth.Credential ///< CAS 持久化的刷新结果。
+	previousRefreshToken string                      ///< 刷新请求实际使用的授权。
+}
+
 func newAntigravityCredentialManager(
 	service *antigravityauth.Service,
 	store storage.Store,
@@ -170,6 +198,30 @@ func (m *antigravityCredentialManager) credentialAfterUnauthorized(ctx context.C
 	return m.resolveCredential(ctx, cfg, true, false, rejectedAccessToken)
 }
 
+/**
+ * @brief 恢复只能在原账号执行的续传，并承接该账号刷新成功后的令牌轮换。
+ * @param ctx 当前生成请求上下文。
+ * @param cfg 续传渠道快照。
+ * @param refreshToken 上一段绑定的刷新令牌。
+ * @param rejectedAccessToken 当前段被拒令牌，非空时强制刷新。
+ * @return 同一授权的当前凭证及 Cloud Code 项目。
+ * @return 账号被替换、获取令牌或发现项目失败时返回错误。
+ */
+func (m *antigravityCredentialManager) credentialForContinuation(ctx context.Context, cfg *model.Config, refreshToken, rejectedAccessToken string) (*antigravityauth.Credential, error) {
+	credential, err := m.resolveTokenCredential(ctx, cfg, rejectedAccessToken != "", rejectedAccessToken, refreshToken)
+	if err != nil || credential.ProjectID != "" {
+		return credential, err
+	}
+	resolved, err := m.completeStoredMetadata(ctx, cfg, credential, false)
+	if err != nil {
+		return nil, err
+	}
+	if resolved.RefreshToken != credential.RefreshToken {
+		return nil, errAntigravityContinuationAccountChanged
+	}
+	return resolved, nil
+}
+
 func (m *antigravityCredentialManager) credentialWithMetadata(ctx context.Context, cfg *model.Config) (*antigravityauth.Credential, error) {
 	return m.resolveCredential(ctx, cfg, false, true, "")
 }
@@ -181,7 +233,7 @@ func (m *antigravityCredentialManager) resolveCredential(
 	refreshMetadata bool,
 	rejectedAccessToken string,
 ) (*antigravityauth.Credential, error) {
-	credential, err := m.resolveTokenCredential(ctx, cfg, forceRefresh, rejectedAccessToken)
+	credential, err := m.resolveTokenCredential(ctx, cfg, forceRefresh, rejectedAccessToken, "")
 	if err != nil || credential == nil {
 		return credential, err
 	}
@@ -191,7 +243,18 @@ func (m *antigravityCredentialManager) resolveCredential(
 	return m.completeStoredMetadata(ctx, cfg, credential, refreshMetadata)
 }
 
-func (m *antigravityCredentialManager) resolveTokenCredential(ctx context.Context, cfg *model.Config, forceRefresh bool, rejectedAccessToken string) (*antigravityauth.Credential, error) {
+/**
+ * @brief 解析或刷新渠道令牌并写回凭证。
+ * @param ctx 当前等待者上下文。
+ * @param cfg 渠道及凭证快照。
+ * @param forceRefresh 是否在有效期内强制刷新。
+ * @param rejectedAccessToken 已被上游拒绝的访问令牌，未收到拒绝时为空。
+ * @param boundRefreshToken 续传绑定的刷新令牌，普通请求不绑定。
+ * @return 当前凭证；刷新失败时可能附带原有凭证。
+ * @return 凭证无效、刷新或持久化失败；绑定请求遇到账号替换时返回 errAntigravityContinuationAccountChanged。
+ * @note 同一凭证并发刷新归并；单个等待者取消不结束共享刷新。
+ */
+func (m *antigravityCredentialManager) resolveTokenCredential(ctx context.Context, cfg *model.Config, forceRefresh bool, rejectedAccessToken, boundRefreshToken string) (*antigravityauth.Credential, error) {
 	if !cfg.UsesAntigravityOAuth() {
 		return nil, errors.New("credential manager: Antigravity is unavailable")
 	}
@@ -201,6 +264,9 @@ func (m *antigravityCredentialManager) resolveTokenCredential(ctx context.Contex
 	credential, err := m.cachedOrParse(cfg)
 	if err != nil {
 		return nil, err
+	}
+	if boundRefreshToken != "" && credential.RefreshToken != boundRefreshToken {
+		return nil, errAntigravityContinuationAccountChanged
 	}
 	needsRefresh, err := credential.NeedsRefresh(m.now(), antigravityauth.CredentialRefreshLead)
 	if err != nil {
@@ -215,7 +281,9 @@ func (m *antigravityCredentialManager) resolveTokenCredential(ctx context.Contex
 	}
 	tokenRefreshRequested := forceRefresh || needsRefresh
 
-	resultCh := m.refreshes.DoChan(oauthCredentialRefreshSingleflightKey(cfg.ID, forcedAccessToken, tokenRefreshRequested), func() (any, error) {
+	refreshKey := oauthCredentialRefreshSingleflightKey(cfg.ID, forcedAccessToken, tokenRefreshRequested) +
+		":" + oauthCredentialRefreshSingleflightKey(cfg.ID, credential.RefreshToken, true)
+	resultCh := m.refreshes.DoChan(refreshKey, func() (any, error) {
 		var refreshCtx context.Context
 		if m.refreshTracker != nil {
 			trackedCtx, done, beginErr := m.refreshTracker.begin()
@@ -235,7 +303,7 @@ func (m *antigravityCredentialManager) resolveTokenCredential(ctx context.Contex
 		if parseErr != nil {
 			return nil, fmt.Errorf("parse Antigravity credential for channel %d: %w", currentCfg.ID, parseErr)
 		}
-		if current.AccessToken != forcedAccessToken {
+		if current.AccessToken != forcedAccessToken || current.RefreshToken != credential.RefreshToken {
 			m.cache(currentCfg.ID, current)
 			return oauthCredentialRefreshRedirect{}, nil
 		}
@@ -286,17 +354,35 @@ func (m *antigravityCredentialManager) resolveTokenCredential(ctx context.Contex
 	if result.Err != nil {
 		return cloneAntigravityCredential(credential), result.Err
 	}
-	if _, redirected := result.Val.(oauthCredentialRefreshRedirect); redirected {
+	switch value := result.Val.(type) {
+	case antigravityRefreshResult:
+		// A rotated grant is usable only when this shared refresh actually
+		// exchanged the bound grant and won the credential CAS.
+		if boundRefreshToken != "" && value.previousRefreshToken != boundRefreshToken {
+			return nil, errAntigravityContinuationAccountChanged
+		}
+		return value.credential, nil
+	case *antigravityauth.Credential:
+		if boundRefreshToken != "" && value.RefreshToken != boundRefreshToken {
+			return nil, errAntigravityContinuationAccountChanged
+		}
+		return value, nil
+	default: // oauthCredentialRefreshRedirect
 		winner, winnerErr := m.cachedOrParse(cfg)
 		if winnerErr != nil {
 			return nil, winnerErr
 		}
+		if boundRefreshToken != "" {
+			if winner.RefreshToken != boundRefreshToken {
+				return nil, errAntigravityContinuationAccountChanged
+			}
+			return winner, nil
+		}
 		if rejectedAccessToken != "" {
 			return cloneAntigravityCredential(winner), nil
 		}
-		return m.resolveTokenCredential(ctx, cfg, false, "")
+		return m.resolveTokenCredential(ctx, cfg, false, "", "")
 	}
-	return result.Val.(*antigravityauth.Credential), nil
 }
 
 /**
@@ -352,7 +438,7 @@ func (m *antigravityCredentialManager) completeStoredMetadata(ctx context.Contex
 				tier, credits, err = service.FetchSubscription(metadataCtx, current.AccessToken)
 			}
 			if antigravityauth.AccessTokenRejected(err) && attempt == 0 {
-				current, err = m.resolveTokenCredential(queryCtx, cfg, true, current.AccessToken)
+				current, err = m.resolveTokenCredential(queryCtx, cfg, true, current.AccessToken, current.RefreshToken)
 				if err != nil {
 					return current, err
 				}
@@ -427,12 +513,21 @@ func (m *antigravityCredentialManager) updateStoredMetadata(ctx context.Context,
 	}
 }
 
+/**
+ * @brief 用 CAS 保存已刷新的令牌，合并同时变化的用量与额度数据。
+ * @param ctx 共享刷新任务上下文。
+ * @param cfg 启动刷新时读取的渠道。
+ * @param updatedFrom 刷新所用凭证快照。
+ * @param desired OAuth 刷新接口返回的令牌。
+ * @return CAS 成功时返回带原授权的刷新结果；并发更新时返回当前凭证。
+ * @return 凭证已失效或写回失败。
+ */
 func (m *antigravityCredentialManager) persistResolvedCredential(
 	ctx context.Context,
 	cfg *model.Config,
 	updatedFrom *antigravityauth.Credential,
 	desired *antigravityauth.Credential,
-) (*antigravityauth.Credential, error) {
+) (any, error) {
 	currentCfg := cfg
 	current := updatedFrom
 	for {
@@ -459,7 +554,7 @@ func (m *antigravityCredentialManager) persistResolvedCredential(
 			if m.invalidateConfig != nil {
 				m.invalidateConfig(currentCfg.ID)
 			}
-			return cloneAntigravityCredential(merged), nil
+			return antigravityRefreshResult{cloneAntigravityCredential(merged), updatedFrom.RefreshToken}, nil
 		}
 		currentCfg, err = m.store.GetConfig(ctx, currentCfg.ID)
 		if err != nil {

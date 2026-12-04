@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,11 @@ import (
 	"github.com/tidwall/gjson"
 	"golang.org/x/net/http/httpguts"
 )
+
+/**
+ * @brief 续传检查发现管理员已换账号或更换授权时的错误。
+ */
+var errAntigravityContinuationAccountChanged = errors.New("aicode: account changed during inference")
 
 /**
  * @brief Determine if every configured inference endpoint uses a scoped AICode grant.
@@ -417,18 +423,11 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 		return nil, err
 	}
 	base := req.URL.Scheme + "://" + req.URL.Host
-	if err := cred.ValidateAICodeRoute(base); err != nil {
-		return nil, err
-	}
 	service := *s.antigravityService
 	client := *s.getClientForChannel(cfg)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	service.Client = &client
-	token, err := service.ExchangeAICodeAccessToken(req.Context(), cred.RefreshToken)
-	if err != nil {
-		return aicodeDiscoveryError(req, err)
-	}
-	catalog, err := service.FetchAICodeCatalog(req.Context(), base, cred, token)
+	catalog, token, err := service.FetchAICodeCatalog(req.Context(), base, cred)
 	if err != nil {
 		return aicodeDiscoveryError(req, err)
 	}
@@ -496,6 +495,7 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 		if err := decodeAnthropicResponse(res); err != nil {
 			return nil, err
 		}
+		res.Request = r
 		return res, nil
 	}
 	resp, err := do(out)
@@ -503,23 +503,35 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 		return nil, err
 	}
 	streaming := req.URL.Path == "/v1alpha:streamGenerateContent"
-	next := func(ctx context.Context, token string) (*http.Response, error) {
-		// Only the server-returned continuation handle goes to Cloud Code, under
-		// the same account that made the first call.
+	boundRefreshToken := cred.RefreshToken
+	currentAccount := func(ctx context.Context) (*model.Config, error) {
 		current, err := s.store.GetConfig(ctx, cfg.ID)
 		if err != nil {
 			return nil, err
 		}
-		if !current.UsesAntigravityOAuth() || !sameAntigravityRefreshToken(current.OAuthCredential, cfg.OAuthCredential) {
-			return nil, errors.New("aicode: account changed before Cloud Code continuation")
+		if !current.UsesAntigravityOAuth() || gjson.Get(current.OAuthCredential, "refresh_token").Str != boundRefreshToken {
+			return nil, errAntigravityContinuationAccountChanged
 		}
-		cloudCredential, err := s.antigravityCredentials.credential(ctx, current, false)
+		return current, nil
+	}
+	sendNext := func(r *http.Request) (*http.Response, error) {
+		if rpm := s.reserveChannelRPM(cfg); !rpm.allowed {
+			return nil, &channelRPMExceededError{retryAfter: rpm.retryAfter}
+		}
+		return do(r)
+	}
+	next := func(ctx context.Context, token string) (*http.Response, error) {
+		// Only the server-returned continuation handle goes to Cloud Code, under
+		// the same account that made the first call.
+		current, err := currentAccount(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if cloudCredential.RefreshToken != cred.RefreshToken {
-			return nil, errors.New("aicode: account changed before Cloud Code continuation")
+		cloudCredential, err := s.antigravityCredentials.credentialForContinuation(ctx, current, boundRefreshToken, "")
+		if err != nil {
+			return nil, err
 		}
+		boundRefreshToken = cloudCredential.RefreshToken
 		body := prepareAICodeCloudContinuation(cfg, raw, name, cloudCredential.ProjectID, token)
 		endpoint, err := antigravityUpstreamURL(antigravityauth.DefaultDailyAPIBaseURL, streaming)
 		if err != nil {
@@ -535,16 +547,54 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 		if userAgent := req.Header.Get("User-Agent"); userAgent != "" {
 			r.Header.Set("User-Agent", userAgent)
 		}
-		if rpm := s.reserveChannelRPM(cfg); !rpm.allowed {
-			return nil, &channelRPMExceededError{retryAfter: rpm.retryAfter}
-		}
-		return do(r)
+		return sendNext(r)
 	}
-	if err := completeAICodeResponse(req.Context(), resp, streaming, next); err != nil {
+	retryUnauthorized := func(ctx context.Context, rejected *http.Request) (*http.Response, error) {
+		current, err := currentAccount(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rejectedToken := strings.TrimPrefix(rejected.Header.Get("Authorization"), "Bearer ")
+		var freshToken string
+		if antigravityauth.IsAICodeURL(rejected.URL.String()) {
+			var fresh antigravityauth.AICodeAccessToken
+			fresh, err = service.ExchangeAICodeAccessToken(ctx, boundRefreshToken)
+			freshToken = fresh.AccessToken
+		} else {
+			var fresh *antigravityauth.Credential
+			fresh, err = s.antigravityCredentials.credentialForContinuation(ctx, current, boundRefreshToken, rejectedToken)
+			if err == nil {
+				boundRefreshToken = fresh.RefreshToken
+				freshToken = fresh.AccessToken
+			}
+		}
+		if err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, cause
+			}
+			if errors.Is(err, errAntigravityContinuationAccountChanged) {
+				return nil, err
+			}
+			// Classified OAuth failures keep their own status. For a failed
+			// exchange without an HTTP status the caller still receives the 401.
+			failure, _ := aicodeDiscoveryError(rejected, err)
+			return failure, nil
+		}
+		if subtle.ConstantTimeCompare([]byte(freshToken), []byte(rejectedToken)) == 1 {
+			return nil, nil
+		}
+		r := rejected.Clone(ctx)
+		r.Body, err = rejected.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		r.Header.Set("Authorization", "Bearer "+freshToken)
+		return sendNext(r)
+	}
+	if err := completeAICodeResponse(req.Context(), resp, streaming, next, retryUnauthorized); err != nil {
 		_ = resp.Body.Close()
 		return nil, err
 	}
-	resp.Request = out
 	return resp, nil
 }
 

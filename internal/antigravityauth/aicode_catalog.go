@@ -162,16 +162,17 @@ func (c *Credential) ValidateAICodeRoute(baseURL string) error {
  * @param ctx Request context.
  * @param baseURL Official AICode endpoint selected for the request.
  * @param credential Selected account's billing configuration.
- * @param token Bearer obtained from the selected account's AICode grant.
  * @return Account-specific catalog, including verified consumer tier.
+ * @return Scoped token accepted by the account catalog, or zero on failure.
  * @return Error when the grant, entitlement, routing metadata or catalog is unusable.
  */
-func (s *Service) FetchAICodeCatalog(ctx context.Context, baseURL string, credential *Credential, token AICodeAccessToken) (AICodeCatalog, error) {
+func (s *Service) FetchAICodeCatalog(ctx context.Context, baseURL string, credential *Credential) (AICodeCatalog, AICodeAccessToken, error) {
 	if err := credential.ValidateAICodeRoute(baseURL); err != nil {
-		return AICodeCatalog{}, err
+		return AICodeCatalog{}, AICodeAccessToken{}, err
 	}
-	if token.AccessToken == "" || !token.ExpiresAt.After(time.Now()) {
-		return AICodeCatalog{}, errors.New("aicode: scoped token is missing or expired")
+	token, err := s.ExchangeAICodeAccessToken(ctx, credential.RefreshToken)
+	if err != nil {
+		return AICodeCatalog{}, AICodeAccessToken{}, err
 	}
 
 	host, _ := aicodeEndpoint(baseURL)
@@ -183,26 +184,34 @@ func (s *Service) FetchAICodeCatalog(ctx context.Context, baseURL string, creden
 			quotaProject = credential.QuotaProject
 		}
 	} else {
-		body, err := s.getAICodeMetadata(ctx, origin+"/v1alpha:fetchLicenses", token.AccessToken, "")
+		endpoint := origin + "/v1alpha:fetchLicenses"
+		body, err := s.getAICodeMetadata(ctx, endpoint, token.AccessToken, "")
+		if AccessTokenRejected(err) {
+			token, err = s.ExchangeAICodeAccessToken(ctx, credential.RefreshToken)
+			if err != nil {
+				return AICodeCatalog{}, AICodeAccessToken{}, err
+			}
+			body, err = s.getAICodeMetadata(ctx, endpoint, token.AccessToken, "")
+		}
 		if err != nil {
-			return AICodeCatalog{}, err
+			return AICodeCatalog{}, AICodeAccessToken{}, err
 		}
 		userTier, err = parseAICodeUserTier(body)
 		if err != nil {
-			return AICodeCatalog{}, err
+			return AICodeCatalog{}, AICodeAccessToken{}, err
 		}
 	}
 
 	body, err := s.getAICodeMetadata(ctx, origin+"/v1alpha:fetchConfig", token.AccessToken, quotaProject)
 	if err != nil {
-		return AICodeCatalog{}, err
+		return AICodeCatalog{}, AICodeAccessToken{}, err
 	}
 	catalog, err := parseAICodeCatalog(body)
 	if err != nil {
-		return AICodeCatalog{}, err
+		return AICodeCatalog{}, AICodeAccessToken{}, err
 	}
 	catalog.UserTier = userTier
-	return catalog, nil
+	return catalog, token, nil
 }
 
 /**

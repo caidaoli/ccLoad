@@ -205,14 +205,19 @@ type structuredQuotaErrorObject struct {
 	Details         []structuredQuotaErrorDetail `json:"details"`
 }
 
+/**
+ * @brief Google RPC 重试和配额提示，支持两种 ProtoJSON 字段拼写。
+ */
 type structuredQuotaErrorDetail struct {
-	Reason     string `json:"reason"`
-	RetryDelay string `json:"retryDelay"` ///< google.rpc.RetryInfo 的恢复时长，如 "37s"
-	Metadata   struct {
-		Model               string `json:"model"`
-		QuotaResetDelay     string `json:"quotaResetDelay"`
-		QuotaResetTimeStamp string `json:"quotaResetTimeStamp"`
-	} `json:"metadata"`
+	Reason          string `json:"reason"`      ///< 额度错误原因。
+	RetryDelay      string `json:"retryDelay"`  ///< RetryInfo 相对恢复时长。
+	RetryDelaySnake string `json:"retry_delay"` ///< RetryInfo 相对恢复时长的 protobuf 字段名。
+	Metadata        struct {
+		Model                string `json:"model"`               ///< 限流的实际上游模型。
+		QuotaResetDelay      string `json:"quotaResetDelay"`     ///< 相对配额恢复时长。
+		QuotaResetDelaySnake string `json:"quota_reset_delay"`   ///< 相对配额恢复时长的 protobuf 字段名。
+		QuotaResetTimeStamp  string `json:"quotaResetTimeStamp"` ///< RFC3339 恢复时间。
+	} `json:"metadata"` ///< Google RPC ErrorInfo 元数据。
 }
 
 type structuredQuotaError struct {
@@ -1553,6 +1558,12 @@ func parseStructuredQuotaError(responseBody []byte, readResponseError bool) (str
 	return parsed, parsed.code != "" || parsed.message != "" || parsed.status != ""
 }
 
+/**
+ * @brief 从 Google 错误详情补全未收到的模型与配额恢复提示。
+ * @param parsed 正在归一的错误内容。
+ * @param details 当前错误信封的 RPC 详情。
+ * @note 修改 parsed，优先保留先出现的有效时长。
+ */
 func mergeStructuredQuotaDetails(parsed *structuredQuotaError, details []structuredQuotaErrorDetail) {
 	if parsed == nil {
 		return
@@ -1565,12 +1576,28 @@ func mergeStructuredQuotaDetails(parsed *structuredQuotaError, details []structu
 			parsed.quotaResetTimeStamp = strings.TrimSpace(detail.Metadata.QuotaResetTimeStamp)
 		}
 		if parsed.quotaResetDelay == "" {
-			parsed.quotaResetDelay = strings.TrimSpace(detail.Metadata.QuotaResetDelay)
+			parsed.quotaResetDelay = googleRetryDelayField(detail.Metadata.QuotaResetDelay, detail.Metadata.QuotaResetDelaySnake)
 		}
 		if parsed.retryDelay == "" {
-			parsed.retryDelay = strings.TrimSpace(detail.RetryDelay)
+			parsed.retryDelay = googleRetryDelayField(detail.RetryDelay, detail.RetryDelaySnake)
 		}
 	}
+}
+
+/**
+ * @brief Select a valid Google duration from its two ProtoJSON field spellings.
+ * @param camel Duration in the lower camel case field.
+ * @param snake Duration in the protobuf field.
+ * @return First valid normalized duration including explicit zero, or empty when neither is usable.
+ */
+func googleRetryDelayField(camel, snake string) string {
+	for _, v := range []string{camel, snake} {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
+			return v
+		}
+	}
+	return ""
 }
 
 // ExtractUpstreamErrorCodeAndMessage returns the canonical error code and message
@@ -1702,8 +1729,10 @@ func GoogleRateLimitRetryAt(body []byte, now time.Time) (time.Time, bool) {
 	if until, ok := parseStructuredCooldownUntil(quota, now); ok {
 		return until, true
 	}
-	if delay, err := time.ParseDuration(strings.ToLower(quota.quotaResetDelay)); err == nil && delay >= 0 {
-		return now.Add(delay), true
+	for _, raw := range []string{quota.retryDelay, quota.quotaResetDelay} {
+		if delay, err := time.ParseDuration(raw); err == nil && delay >= 0 {
+			return now.Add(delay), true
+		}
 	}
 	return parseGoogleMessageRetryAt(quota.message, now, true)
 }

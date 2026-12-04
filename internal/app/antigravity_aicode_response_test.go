@@ -38,7 +38,7 @@ func TestAICodeResponseNormalizesProtoJSON(t *testing.T) {
 		"model_version":"gemini","response_id":"response-1","traceId":"trace-1",
 		"creditUsageMetadata":{"consumedCredits":[{"count":"1"}],"remainingCredits":[{"count":"9"}]}
 	}`)
-	if err := completeAICodeResponse(t.Context(), resp, false, nil); err != nil {
+	if err := completeAICodeResponse(t.Context(), resp, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -86,7 +86,7 @@ func TestAICodeResponseCompletesContinuation(t *testing.T) {
 			if err := completeAICodeResponse(t.Context(), resp, streaming, func(_ context.Context, token string) (*http.Response, error) {
 				tokens = append(tokens, token)
 				return aicodeResponseFixture("text/event-stream", http.StatusOK, second), nil
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = resp.Body.Close() }()
@@ -148,7 +148,7 @@ func TestAICodeResponseRejectsMultiCandidateContinuation(t *testing.T) {
 		err := completeAICodeResponse(t.Context(), resp, false, func(context.Context, string) (*http.Response, error) {
 			t.Fatal("attempted an ambiguous continuation")
 			return nil, nil
-		})
+		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "multiple candidates") || strings.Contains(err.Error(), "private-token") {
 			t.Fatalf("unexpected continuation result: %v", err)
 		}
@@ -160,7 +160,7 @@ func TestAICodeResponseRejectsMultiCandidateContinuation(t *testing.T) {
 		defer func() { _ = resp.Body.Close() }()
 		if err := completeAICodeResponse(t.Context(), resp, true, func(context.Context, string) (*http.Response, error) {
 			return nil, errors.New("unexpected continuation request")
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(resp.Body)
@@ -181,7 +181,7 @@ func TestAICodeResponsePreservesOrdinaryMultiCandidateCompletion(t *testing.T) {
 	const second = "data: " + `{"candidates":[{"finishReason":"STOP"},{"finishReason":"STOP"}]}` + "\n\n"
 	resp := aicodeResponseFixture("text/event-stream", http.StatusOK, first+second)
 	defer func() { _ = resp.Body.Close() }()
-	if err := completeAICodeResponse(t.Context(), resp, false, nil); err != nil {
+	if err := completeAICodeResponse(t.Context(), resp, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	body, err := io.ReadAll(resp.Body)
@@ -203,7 +203,7 @@ func TestAICodeResponsePreservesHTTPFailuresAndMapsInBandErrors(t *testing.T) {
 	t.Run("initial HTTP error stays intact", func(t *testing.T) {
 		resp := aicodeResponseFixture("application/json", http.StatusTooManyRequests, "upstream quota")
 		original := resp.Body
-		if err := completeAICodeResponse(t.Context(), resp, true, nil); err != nil {
+		if err := completeAICodeResponse(t.Context(), resp, true, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
@@ -214,7 +214,7 @@ func TestAICodeResponsePreservesHTTPFailuresAndMapsInBandErrors(t *testing.T) {
 	t.Run("RPC error maps to HTTP code in original envelope", func(t *testing.T) {
 		resp := aicodeResponseFixture("application/json", http.StatusOK,
 			`[{"error":{"code":8,"message":"quota","details":[{"reason":"QUOTA_EXHAUSTED"}]}}]`)
-		if err := completeAICodeResponse(t.Context(), resp, false, nil); err != nil {
+		if err := completeAICodeResponse(t.Context(), resp, false, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
@@ -249,7 +249,7 @@ func TestAICodeResponseRejectsTruncatedContinuation(t *testing.T) {
 					t.Fatal("attempted continuation without a token")
 				}
 				return aicodeResponseFixture("text/event-stream", http.StatusOK, nextBody), nil
-			})
+			}, nil)
 			if nextBody == "" {
 				if err == nil || !strings.Contains(err.Error(), "without continuationToken") {
 					t.Fatalf("unexpected missing token result: %v", err)
@@ -274,7 +274,7 @@ func TestAICodeResponseCloseCancelsContinuation(t *testing.T) {
 		err := context.Cause(legCtx)
 		canceled <- err
 		return nil, err
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()

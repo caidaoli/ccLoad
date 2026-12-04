@@ -332,7 +332,7 @@ func dialAnthropicClaudeCodeUTLS(
 // 只能在这里还原），小写名取自 2.1.283 二进制里的字面量；原生透传的头必须逐个列出，
 // 否则会以 Go 规范写法落到 Content-Length 之后。
 var (
-	anthropicClaudeCodeHeaderOrderTail = []string{
+	anthropicClaudeCodeLowercaseHeaderOrder = []string{
 		"anthropic-beta",
 		"anthropic-dangerous-direct-browser-access",
 		"anthropic-version",
@@ -344,8 +344,8 @@ var (
 		"x-claude-code-context-compacted",
 		"x-claude-code-parent-agent-id",
 		"x-claude-code-prev-tool-durations",
-		"x-claude-code-prompt-id",
-		"x-claude-code-request-class",
+	}
+	anthropicClaudeCodeHeaderOrderTail = []string{
 		"x-claude-remote-container-id",
 		"x-claude-remote-session-id",
 		"x-client-app",
@@ -361,6 +361,9 @@ var (
 		"Authorization",
 		"Content-Type",
 		"User-Agent",
+		"X-Claude-Code-Prompt-Id",
+		"X-Claude-Code-Request-Class",
+		"X-Claude-Code-Sandy-Plover",
 		"X-Claude-Code-Session-Id",
 		"X-Stainless-Arch",
 		"X-Stainless-Lang",
@@ -370,7 +373,7 @@ var (
 		"X-Stainless-Runtime",
 		"X-Stainless-Runtime-Version",
 		"X-Stainless-Timeout",
-	}, anthropicClaudeCodeHeaderOrderTail)
+	}, anthropicClaudeCodeLowercaseHeaderOrder, anthropicClaudeCodeHeaderOrderTail)
 	anthropicClaudeCodeCountTokensHeaderOrder = slices.Concat([]string{
 		"Accept",
 		"Authorization",
@@ -384,6 +387,9 @@ var (
 		"X-Stainless-Retry-Count",
 		"X-Stainless-Runtime",
 		"X-Stainless-Runtime-Version",
+	}, anthropicClaudeCodeLowercaseHeaderOrder, []string{
+		"x-claude-code-prompt-id",
+		"x-claude-code-request-class",
 	}, anthropicClaudeCodeHeaderOrderTail)
 )
 
@@ -472,10 +478,11 @@ func dialCustomUTLSWithSessionCache(
 	return tlsConn, nil
 }
 
-// anthropicClaudeCodeClientHelloSpec mirrors CLIProxyAPI's captured Claude Code
-// 2.1.220 Node/OpenSSL profile. The final PSK extension is paired with the
-// transport's session cache so the first and resumed handshakes have the same
-// extension order as the native client.
+/**
+ * @brief 生成 CLIProxyAPI 6a44d386e 记录的 Claude Code 2.1.334 BoringSSL 握手配置。
+ * @return 使用混合 X25519MLKEM768 与经典 X25519 密钥份额的 HTTP/1.1 配置。
+ * @details 恢复会话使用末尾的 PSK 扩展，混合份额已超过 BoringSSL 需要填充的长度。
+ */
 func anthropicClaudeCodeClientHelloSpec() utls.ClientHelloSpec {
 	return utls.ClientHelloSpec{
 		CipherSuites: []uint16{
@@ -502,7 +509,7 @@ func anthropicClaudeCodeClientHelloSpec() utls.ClientHelloSpec {
 			&utls.SNIExtension{},
 			&utls.ExtendedMasterSecretExtension{},
 			&utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateOnceAsClient},
-			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519, utls.CurveP256, utls.CurveP384}},
+			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519MLKEM768, utls.X25519, utls.CurveP256, utls.CurveP384}},
 			&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},
 			&utls.SessionTicketExtension{},
 			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
@@ -516,10 +523,12 @@ func anthropicClaudeCodeClientHelloSpec() utls.ClientHelloSpec {
 				utls.PKCS1WithSHA384,
 				utls.PSSWithSHA512,
 				utls.PKCS1WithSHA512,
+				utls.Ed25519,
+				utls.ECDSAWithP521AndSHA512,
 				utls.PKCS1WithSHA1,
 			}},
 			&utls.SCTExtension{},
-			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519}}},
+			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519MLKEM768}, {Group: utls.X25519}}},
 			&utls.PSKKeyExchangeModesExtension{Modes: []uint8{uint8(utls.PskModeDHE)}},
 			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
 			&utls.UtlsPaddingExtension{GetPaddingLen: utls.BoringPaddingStyle},

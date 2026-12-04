@@ -474,6 +474,18 @@ func TestConvertClaudeRequestToCodex_ServiceTier(t *testing.T) {
 			wantExists:      true,
 		},
 		{
+			name:            "Ultrafast passes through",
+			serviceTierJSON: `"ultrafast"`,
+			want:            "ultrafast",
+			wantExists:      true,
+		},
+		{
+			name:            "Ultrafast trimmed and case insensitive",
+			serviceTierJSON: `"  ULTRAFAST  "`,
+			want:            "ultrafast",
+			wantExists:      true,
+		},
+		{
 			name:            "Unsupported tier is omitted",
 			serviceTierJSON: `"default"`,
 		},

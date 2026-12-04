@@ -230,9 +230,12 @@ func antigravityRetryAt(body []byte, headers http.Header, now time.Time) time.Ti
 			}
 		case "type.googleapis.com/google.rpc.RetryInfo":
 			if retryAt.IsZero() {
-				delay, err := time.ParseDuration(strings.ToLower(strings.TrimSpace(detail.Get("retryDelay").String())))
-				if err == nil && delay >= 0 {
-					retryAt = now.Add(delay)
+				for _, key := range []string{"retryDelay", "retry_delay"} {
+					delay, err := time.ParseDuration(strings.ToLower(strings.TrimSpace(detail.Get(key).Str)))
+					if err == nil && delay >= 0 {
+						retryAt = now.Add(delay)
+						break
+					}
 				}
 			}
 		}

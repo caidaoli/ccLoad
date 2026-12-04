@@ -165,7 +165,7 @@ func TestServiceAuthorizationExchangeAndRefreshContracts(t *testing.T) {
 				t.Fatalf("ParseForm: %v", err)
 			}
 			grants = append(grants, r.PostForm)
-			_, _ = fmt.Fprintf(w, `{"access_token":"at-%d","refresh_token":"rt-%d","expires_in":3600}`, len(grants), len(grants))
+			_, _ = fmt.Fprintf(w, `{"access_token":"at-%d","refresh_token":"rt-%d","expires_in":3600,"scope":%q}`, len(grants), len(grants), " "+strings.Join(defaultScopes, " ")+" ")
 		case "/userinfo":
 			assertBearer(t, r, "at-1")
 			if r.Header.Get("Accept") != "" || r.Header.Get("Content-Type") != "" {
@@ -217,6 +217,9 @@ func TestServiceAuthorizationExchangeAndRefreshContracts(t *testing.T) {
 	}
 	if credential.AccessToken != "at-1" || credential.RefreshToken != "rt-1" || credential.Email != "user@example.com" || credential.ProjectID != "project-1" {
 		t.Fatalf("credential = %#v", credential)
+	}
+	if credential.Scope != strings.Join(defaultScopes, " ") {
+		t.Fatalf("credential scope = %q", credential.Scope)
 	}
 	refreshed, err := service.Refresh(context.Background(), "rt-1")
 	if err != nil {

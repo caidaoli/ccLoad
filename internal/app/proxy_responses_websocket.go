@@ -542,7 +542,11 @@ func (r responsesWebsocketTurnResult) writeError(conn *websocket.Conn, turnErr e
 	defer r.finishPrivacy()
 	var payload []byte
 	if terminalErr, ok := errors.AsType[*responsesWebsocketTerminalError](turnErr); ok {
-		payload = terminalErr.payload
+		var err error
+		payload, err = normalizeResponsesWebsocketErrorCodes(terminalErr.payload)
+		if err != nil {
+			return err
+		}
 	} else {
 		status := http.StatusBadRequest
 		body := openAIProxyErrorBody{Type: "invalid_request_error", Code: "upstream_error", Message: turnErr.Error()}
@@ -964,10 +968,8 @@ func (s *Server) executeResponsesWebsocketTurn(
 	if lastResult != nil {
 		if len(lastResult.body) > 0 {
 			message += ": " + safeBodyToString(lastResult.body)
-			if json.Valid(lastResult.body) {
-				if upstreamError := gjson.GetBytes(lastResult.body, "error"); upstreamError.IsObject() {
-					errorBody = json.RawMessage(upstreamError.Raw)
-				}
+			if upstreamError := responsesWebsocketHTTPErrorObject(lastResult.body); upstreamError != nil {
+				errorBody = upstreamError
 			}
 		}
 		for name, values := range lastResult.header {
@@ -1128,6 +1130,76 @@ func normalizeResponsesWebsocketBillingError(payload []byte) []byte {
 	return payload
 }
 
+/**
+ * @brief 从上游 HTTP 错误中提取可放入 WebSocket error 字段的对象。
+ * @param body 上游 HTTP 错误正文，可能使用 Google 单元素数组包装。
+ * @return 结构化错误对象；没有可用对象时返回 nil，由调用方生成通用错误。
+ */
+func responsesWebsocketHTTPErrorObject(body []byte) json.RawMessage {
+	parsed, err := parseOrderedJSON(body)
+	if err != nil {
+		return nil
+	}
+	wrapped := parsed.kind == '[' && len(parsed.array) == 1
+	if wrapped {
+		parsed = parsed.array[0]
+	}
+	_, upstreamError := parsed.objectMember("error")
+	if upstreamError == nil && !wrapped {
+		if _, code := parsed.objectMember("code"); code != nil {
+			upstreamError = parsed
+		}
+	}
+	if upstreamError != nil && upstreamError.kind == '{' {
+		return upstreamError.render()
+	}
+	return nil
+}
+
+/**
+ * @brief 在 Responses WebSocket 下发前把错误码统一为客户端接受的字符串或 null。
+ * @param payload 终态错误帧，分类与重试已基于原始上游错误完成。
+ * @return 归一后的帧，保留已有字符串、null 和其余字段。
+ * @return 上游帧无法解析时返回 JSON 错误。
+ */
+func normalizeResponsesWebsocketErrorCodes(payload []byte) ([]byte, error) {
+	event, err := parseOrderedJSON(payload)
+	if err != nil {
+		return nil, err
+	}
+	_, response := event.objectMember("response")
+	for _, parent := range [...]*orderedJSONNode{event, response} {
+		if parent == nil {
+			continue
+		}
+		_, upstreamError := parent.objectMember("error")
+		if upstreamError == nil {
+			continue
+		}
+		_, rawCode := upstreamError.objectMember("code")
+		if rawCode == nil {
+			continue
+		}
+		code := gjson.Parse(rawCode.raw)
+		if code.Type == gjson.String || code.Type == gjson.Null {
+			continue
+		}
+		var replacement string
+		if _, status := upstreamError.objectMember("status"); status != nil {
+			replacement = strings.TrimSpace(gjson.Parse(status.raw).Str)
+		}
+		if replacement == "" && (code.Type == gjson.Number || code.Type == gjson.True || code.Type == gjson.False) {
+			replacement = code.Raw
+		}
+		if replacement == "" {
+			upstreamError.removePath([]string{"code"})
+		} else {
+			upstreamError.overridePath([]string{"code"}, &orderedJSONNode{kind: 's', raw: jsonEscapedString(replacement)})
+		}
+	}
+	return event.render(), nil
+}
+
 // responsesWebsocketUpstreamErrorMessage 把上游错误事件的原因带进中断提示，
 // 客户端重放前才能看到真实故障，而不是只有一句通用的中断说明。
 func responsesWebsocketUpstreamErrorMessage(payload []byte) string {
@@ -1279,12 +1351,15 @@ func (w *responsesWebsocketBridgeWriter) Write(data []byte) (int, error) {
 			payload = normalizeResponsesWebsocketBillingError(payload)
 			w.failed = true
 			w.failedPayload = bytes.Clone(payload)
-		}
-		// 终结不了回合的裸 error 事件不转发：客户端收下之后只会继续等终结事件，
-		// 而网关这时还可能切下一个候选，泄漏出去的错误会污染重试出来的回合。
-		// 回合层把它翻译成 upstream_stream_interrupted + close 1011。
-		if eventType == "error" && !isResponsesWebsocketTerminalPayload(payload) {
-			continue
+			// 裸 error 不能终结回合，由回合层尝试换候选或让客户端重连。
+			if eventType == "error" && !isResponsesWebsocketTerminalPayload(payload) {
+				continue
+			}
+			var err error
+			payload, err = normalizeResponsesWebsocketErrorCodes(payload)
+			if err != nil {
+				return 0, err
+			}
 		}
 		if err := w.conn.SetWriteDeadline(time.Now().Add(responsesWebsocketWriteTimeout)); err != nil {
 			return 0, err

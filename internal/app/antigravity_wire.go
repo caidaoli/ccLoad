@@ -688,8 +688,8 @@ func takeAntigravityClaude55StructuredOutput(request []byte, modelName string) (
  * @brief 合并思考配置别名，按实际模型能力输出一个等级或预算。
  * @param request 信封内 Gemini 请求体。
  * @param modelName 实际发送到 Antigravity 的模型名。
- * @return 清理冲突的思考字段并保留摘要开关和其他选项后的请求体；等级按官方 protojson
- *         枚举名大写发送（LOW/MEDIUM/HIGH/XHIGH）。
+ * @return 清理冲突的思考字段并保留摘要开关和其他选项后的请求体；等级使用大写枚举名
+ *         或 ProtoJSON 整数代码。
  */
 func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte {
 	paths := [...]string{"generationConfig.thinkingConfig", "generationConfig.thinking_config", "generation_config.thinking_config", "generation_config.thinkingConfig"}
@@ -697,11 +697,29 @@ func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte
 
 	var config []byte
 	var path string
+	var levelCode int64
+	var hasLevelCode bool
+	var level string
 	merged := false
 	for _, alias := range paths {
 		value := root.Get(alias)
 		if !value.IsObject() {
 			continue
+		}
+		if level == "" && !hasLevelCode {
+			for _, key := range [...]string{geminiThinkingLevelKey, "thinking_level"} {
+				field := value.Get(key)
+				switch field.Type {
+				case ojson.Number:
+					code, err := strconv.ParseInt(field.Raw, 10, 64)
+					levelCode, hasLevelCode = code, err == nil
+				case ojson.String:
+					level = strings.ToLower(strings.TrimSpace(field.Str))
+				}
+				if level != "" || hasLevelCode {
+					break
+				}
+			}
 		}
 		if path == "" {
 			path, config = alias, []byte(value.Raw)
@@ -719,7 +737,10 @@ func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte
 		return request
 	}
 
-	level, budget, hasBudget := cliproxycommon.GeminiThinkingConfig(root)
+	_, budget, hasBudget := cliproxycommon.GeminiThinkingConfig(root)
+	if code, err := strconv.ParseInt(level, 10, 64); err == nil {
+		levelCode, hasLevelCode = code, true
+	}
 	switch normalized := strings.TrimPrefix(level, "thinking_level_"); normalized {
 	case "minimal", "low", "medium", "high", "xhigh", "max":
 		level = normalized
@@ -753,9 +774,11 @@ func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte
 	}
 	for _, key := range [...]string{geminiThinkingLevelKey, "thinking_level", geminiThinkingBudgetKey, "thinking_budget", "includeThoughts", "include_thoughts"} {
 		switch {
+		case key == levelKey && hasLevelCode:
+			config = setJSONValue(config, key, levelCode)
 		case key == levelKey && level != "":
 			config = setJSONValue(config, key, strings.ToUpper(level))
-		case key == budgetKey && level == "" && hasBudget:
+		case key == budgetKey && level == "" && !hasLevelCode && hasBudget:
 			config = setJSONValue(config, key, budget)
 		case key == summaryKey && includeThoughts != ojson.Null:
 			config = setJSONValue(config, key, includeThoughts == ojson.True)

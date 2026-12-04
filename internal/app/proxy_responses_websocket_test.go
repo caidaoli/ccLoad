@@ -3016,9 +3016,10 @@ func testResponsesWebsocketClientRetryAfterCommittedUpstreamErrorEvent(t *testin
 	}
 }
 
-// TestResponsesWebsocketForwardsUpstreamResponseFailed keeps response.failed on
-// its existing path: it IS a Responses turn terminator, so it reaches the client
-// verbatim and the connection stays open for the next turn.
+/**
+ * @brief 验证 response.failed 下发可解码的错误码，并保留连接供下一回合使用。
+ * @param t 测试上下文。
+ */
 func TestResponsesWebsocketForwardsUpstreamResponseFailed(t *testing.T) {
 	t.Parallel()
 	var turn atomic.Int32
@@ -3026,7 +3027,8 @@ func TestResponsesWebsocketForwardsUpstreamResponseFailed(t *testing.T) {
 		_, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
 		if turn.Add(1) == 1 {
-			_, _ = io.WriteString(w, `data: {"type":"response.failed","response":{"id":"resp-failed","status":"failed","error":{"code":"server_error","message":"upstream gave up"}}}`+"\n\n")
+			_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"partial"}`+"\n\n")
+			_, _ = io.WriteString(w, `data: {"type":"response.failed","response":{"id":"resp-failed","status":"failed","error":{"code":400,"message":"upstream gave up","code":503}}}`+"\n\n")
 			return
 		}
 		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-after-failed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`+"\n\n")
@@ -3047,7 +3049,9 @@ func TestResponsesWebsocketForwardsUpstreamResponseFailed(t *testing.T) {
 		t.Fatalf("write response.failed turn: %v", err)
 	}
 	failed := readWebsocketUntilType(t, conn, "response.failed")
-	if response, _ := failed["response"].(map[string]any); response["id"] != "resp-failed" {
+	response, _ := failed["response"].(map[string]any)
+	errorBody, _ := response["error"].(map[string]any)
+	if response["id"] != "resp-failed" || errorBody["code"] != "503" || errorBody["message"] != "upstream gave up" {
 		t.Fatalf("forwarded response.failed=%#v", failed)
 	}
 
@@ -6256,6 +6260,7 @@ func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 		userAgent        string
 		map429           string
 		wantType         string
+		wantError        string
 		omitRetryAfter   bool
 		retryAfterMS     string
 		wantRetryAfter   string
@@ -6290,6 +6295,25 @@ func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 			name: "server error", status: http.StatusServiceUnavailable,
 			body:      `{"error":{"type":"server_error","code":"overloaded","message":"upstream busy"}}`,
 			userAgent: "openai-python/2.21.0", map429: "true",
+		},
+		{
+			name: "Google wrapped numeric code", status: http.StatusServiceUnavailable,
+			body:      `[{"error":{"code":503,"message":"upstream busy","status":"UNAVAILABLE"}}]`,
+			wantError: `{"code":"UNAVAILABLE","message":"upstream busy","status":"UNAVAILABLE"}`,
+		},
+		{
+			name: "bare numeric code", status: http.StatusBadGateway,
+			body:      `{"code":502,"message":"bad gateway"}`,
+			wantError: `{"code":"502","message":"bad gateway"}`,
+		},
+		{
+			name: "structured code omitted", status: http.StatusBadGateway,
+			body:      `{"error":{"code":{"unsupported":true},"message":"bad gateway"}}`,
+			wantError: `{"message":"bad gateway"}`,
+		},
+		{
+			name: "null code preserved", status: http.StatusBadGateway,
+			body: `{"error":{"code":null,"message":"bad gateway"}}`,
 		},
 		{
 			name: "overload with retry hints in JSON", status: http.StatusBadGateway,
@@ -6373,7 +6397,11 @@ func TestResponsesWebsocketPreservesFinalHTTPError(t *testing.T) {
 				var upstreamBody struct {
 					Error map[string]any `json:"error"`
 				}
-				if err := json.Unmarshal([]byte(tt.body), &upstreamBody); err != nil {
+				if tt.wantError != "" {
+					if err := json.Unmarshal([]byte(tt.wantError), &upstreamBody.Error); err != nil {
+						t.Fatalf("decode expected error: %v", err)
+					}
+				} else if err := json.Unmarshal([]byte(tt.body), &upstreamBody); err != nil {
 					t.Fatalf("decode upstream error: %v", err)
 				}
 				if !reflect.DeepEqual(event.Error, upstreamBody.Error) {

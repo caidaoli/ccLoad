@@ -645,14 +645,7 @@ func (s *Service) FetchAvailableModels(ctx context.Context, baseURL string, cred
 	if host, err := aicodeEndpoint(baseURL); err != nil {
 		return nil, err
 	} else if host != "" {
-		if err := credential.ValidateAICodeRoute(baseURL); err != nil {
-			return nil, err
-		}
-		token, err := s.ExchangeAICodeAccessToken(ctx, credential.RefreshToken)
-		if err != nil {
-			return nil, fmt.Errorf("fetch Antigravity AICode models: %w", err)
-		}
-		catalog, err := s.FetchAICodeCatalog(ctx, baseURL, credential, token)
+		catalog, _, err := s.FetchAICodeCatalog(ctx, baseURL, credential)
 		return catalog.Models, err
 	}
 
@@ -801,6 +794,7 @@ func (s *Service) requestToken(ctx context.Context, values url.Values) (*Credent
 		AccessToken  string          `json:"access_token"`
 		RefreshToken string          `json:"refresh_token"`
 		ExpiresIn    int64           `json:"expires_in"`
+		Scope        string          `json:"scope"`
 		Error        json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(body, &token); err != nil || token == nil || len(token.Error) > 0 && string(token.Error) != "null" {
@@ -821,7 +815,7 @@ func (s *Service) requestToken(ctx context.Context, values url.Values) (*Credent
 	return &Credential{
 		Type: ChannelType, AccessToken: token.AccessToken, RefreshToken: token.RefreshToken,
 		ExpiresIn: token.ExpiresIn, Timestamp: requestedAt.UnixMilli(),
-		Expired: expiresAt.Format(time.RFC3339),
+		Expired: expiresAt.Format(time.RFC3339), Scope: strings.TrimSpace(token.Scope),
 	}, nil
 }
 

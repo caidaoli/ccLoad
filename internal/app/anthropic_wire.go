@@ -2357,7 +2357,7 @@ func injectAnthropicOAuthHeadersWithFingerprint(
 		applyAnthropicNativeHeaders(req, incoming)
 		applyAnthropicNativeOAuthDefaults(req, body, fingerprint)
 		setRawHeader(req.Header, "Anthropic-Beta", anthropicNativeOAuthCredentialBetas(
-			normalizedAnthropicBetaHeader(req.Header), normalizedAnthropicBetaHeader(incoming), incoming, body,
+			normalizedAnthropicBetaHeader(req.Header), normalizedAnthropicBetaHeader(incoming), incoming, body, isOfficialAnthropicURL(req.URL),
 		))
 		applyAnthropicFirstPartyTransportHeaders(req)
 		setRawHeader(req.Header, "Authorization", "Bearer "+strings.TrimSpace(accessToken))
@@ -2560,6 +2560,118 @@ func applyAnthropicFirstPartyTransportHeaders(req *http.Request) {
 	setRawHeader(req.Header, "Connection", "keep-alive")
 }
 
+/**
+ * @brief 补齐 Claude Code 直连 Messages 的请求类别、提示 ID 和首方 beta。
+ * @param req 目标和基础 Claude Code 头已确定的出站请求。
+ * @param body 已最终化的 Anthropic Messages 正文。
+ * @param incoming 调用方的入站头，仅对确认的原生调用方读取身份。
+ * @param callerWire 改写前判定的调用方 wire。
+ * @note 先于渠道 HeaderRules 执行。自定义网关、探针和标题 helper 沿用各自的头。
+ */
+func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, incoming http.Header, callerWire anthropicCallerWire) {
+	if !isOfficialAnthropicURL(req.URL) || gjson.GetBytes(body, "max_tokens").Int() == 1 ||
+		anthropicIsTitleHelperRequest(body) || callerWire.haikuHelper != anthropicHaikuHelperNone {
+		return
+	}
+	subagent := callerWire.nativeClaudeCode && anthropicIsSubagentRequest(incoming, body)
+	if !subagent && anthropicHeaderValue(req.Header, "X-Claude-Code-Request-Class") == "" {
+		setRawHeader(req.Header, "X-Claude-Code-Request-Class", "main")
+	}
+	system := gjson.GetBytes(body, "system")
+	billing := anthropicFirstSystemBlockText(system)
+	if system.Type == gjson.String {
+		billing = system.String()
+	}
+	if promptID := anthropicBillingTag(billing, "cc_prompt_id"); uuid.Validate(promptID) == nil {
+		setRawHeader(req.Header, "X-Claude-Code-Prompt-Id", promptID)
+	} else if anthropicHeaderValue(req.Header, "X-Claude-Code-Prompt-Id") == "" {
+		setRawHeader(req.Header, "X-Claude-Code-Prompt-Id", uuid.NewString())
+	}
+	if anthropicHeaderValue(req.Header, "X-Claude-Code-Sandy-Plover") == "" {
+		setRawHeader(req.Header, "X-Claude-Code-Sandy-Plover", "[]")
+	}
+
+	var betas []string
+	if existing := normalizedAnthropicBetaHeader(req.Header); existing != "" {
+		betas = strings.Split(existing, ",")
+	}
+	modelName := anthropicCanonicalModelName(jsonStringValue(gjson.GetBytes(body, "model")))
+	progress := anthropicModelPreservesThinking(modelName) || anthropicModelMatchesFamily(modelName, "claude-sonnet-5")
+	tokens := []string{"tool-provenance-2026-10-26"}
+	if callerWire.nativeClaudeCode {
+		tokens = append(tokens, "prompt-caching-scope-2026-01-05")
+		if !cliproxyutil.IsClaudeLegacySystemReminderModel(modelName) &&
+			(progress || slices.ContainsFunc(gjson.GetBytes(body, "messages").Array(), func(message gjson.Result) bool {
+				return message.Get("clear_at").Exists()
+			})) {
+			tokens = append(tokens, "mid-conversation-system-clear-at-2026-08-21")
+		}
+		if gjson.GetBytes(body, "diagnostics").IsObject() {
+			tokens = append(tokens, "cache-diagnosis-2026-04-07")
+		}
+	}
+	if gjson.GetBytes(body, "thinking.block_binding").Exists() ||
+		(progress && jsonStringValue(gjson.GetBytes(body, "thinking.type")) != "disabled") {
+		tokens = append(tokens, "thinking-binding-controls-2026-08-01")
+	}
+	for _, token := range tokens {
+		betas = insertAnthropicFirstPartyBeta(betas, token)
+	}
+	setRawHeader(req.Header, "Anthropic-Beta", strings.Join(betas, ","))
+}
+
+/**
+ * @brief 从第一个 billing block 获取指定字段，普通系统提示不参与。
+ * @param text 第一个系统文本块或 system 字符串。
+ * @param name 所需 billing 字段名。
+ * @return 字段值；缺少 billing block 或字段时为空。
+ */
+func anthropicBillingTag(text, name string) string {
+	fields, ok := strings.CutPrefix(text, "x-anthropic-billing-header:")
+	if ok {
+		for field := range strings.SplitSeq(fields, ";") {
+			key, value, _ := strings.Cut(strings.TrimSpace(field), "=")
+			if key == name {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+/**
+ * @brief 按首方相对顺序插入缺失的 beta，同时保留原有声明的相对顺序。
+ * @param betas 已声明的 beta 集合及顺序。
+ * @param token 需要补回的首方 beta，必须出现在固定顺序表中。
+ * @return 已包含该 beta 的集合及顺序。
+ */
+func insertAnthropicFirstPartyBeta(betas []string, token string) []string {
+	if slices.Contains(betas, token) {
+		return betas
+	}
+	order := [...]string{
+		"claude-code-20250219", "oauth-2025-04-20", "context-1m-2025-08-07", "interleaved-thinking-2025-05-14",
+		"redact-thinking-2026-02-12", "context-management-2025-06-27", "prompt-caching-scope-2026-01-05",
+		"mid-conversation-system-2026-04-07", "per-turn-control-2026-07-01", "timing-2026-09-09",
+		"thinking-token-count-2026-05-13", "advanced-tool-use-2025-11-20", "tool-provenance-2026-10-26",
+		"mid-conversation-system-clear-at-2026-08-21", "effort-2025-11-24", "thinking-binding-controls-2026-08-01",
+		"thinking-display-updates-2026-08-18", "fast-mode-2026-02-01", "extended-cache-ttl-2025-04-11",
+		"cache-diagnosis-2026-04-07", "message-threads-2026-08-12",
+	}
+	index := slices.Index(order[:], token)
+	for prev := index - 1; prev >= 0; prev-- {
+		if pos := slices.Index(betas, order[prev]); pos >= 0 {
+			return slices.Insert(betas, pos+1, token)
+		}
+	}
+	for _, next := range order[index+1:] {
+		if pos := slices.Index(betas, next); pos >= 0 {
+			return slices.Insert(betas, pos, token)
+		}
+	}
+	return append(betas, token)
+}
+
 const (
 	anthropicGzipRequestMinVersion = "2.1.300"
 	// anthropicGzipRequestMinChars 是官方 api 场景的门槛，按 JS 字符串长度（UTF-16 码元）计。
@@ -2612,26 +2724,42 @@ func jsStringLength(body []byte) int {
 	return n
 }
 
-// anthropicNativeOAuthCredentialBetas 补回 OAuth 凭证本身的 beta（对齐 CPA
-// withClaudeOAuthCredentialBetas）。调用方以为连的是 API Key 上游，不会声明
-// oauth/extended-cache-ttl；真实 OAuth 客户端从不以「Bearer + 无这两项」形态出现。
-// 调用方已声明 oauth 的（OAuth 登录的客户端、实测 Haiku helper）原样保留；
-// subagent（未自带 1h ttl）与 max_tokens=1 探针、标题 helper 本来就不带 extended-cache-ttl。
-func anthropicNativeOAuthCredentialBetas(betas, callerBetas string, incoming http.Header, body []byte) string {
+/**
+ * @brief 补回把网关当 API Key 上游的原生调用方未声明的 OAuth 缓存 beta。
+ * @param betas 已补 OAuth 认证 beta 的出站列表。
+ * @param callerBetas 客户端声明的原始 beta 列表。
+ * @param incoming 客户端请求头。
+ * @param body Anthropic 消息正文。
+ * @param firstParty 是否直接发往官方 API。
+ * @return 保留客户端探针、标题 helper 与子代理缓存策略的 beta 列表。
+ */
+func anthropicNativeOAuthCredentialBetas(betas, callerBetas string, incoming http.Header, body []byte, firstParty bool) string {
 	if callerBetas == "" || slices.Contains(strings.Split(callerBetas, ","), "oauth-2025-04-20") {
 		return betas
 	}
 	if gjson.GetBytes(body, "max_tokens").Int() == 1 || anthropicIsTitleHelperRequest(body) {
 		return betas
 	}
-	subagent := anthropicHeaderValue(incoming, "X-Claude-Code-Agent-Id") != "" ||
-		anthropicHeaderValue(incoming, "X-Claude-Code-Parent-Agent-Id") != "" ||
-		strings.Contains(anthropicMetadataUserID(body), "parent_session_id") ||
-		strings.Contains(anthropicFirstSystemBlockText(gjson.GetBytes(body, "system")), "cc_is_subagent=true")
-	if subagent && !anthropicRequestHasCacheControl(body, anthropicCacheControlIsLongTTL) {
+	if anthropicIsSubagentRequest(incoming, body) && !anthropicRequestHasCacheControl(body, anthropicCacheControlIsLongTTL) {
 		return betas
 	}
+	if firstParty {
+		return strings.Join(insertAnthropicFirstPartyBeta(strings.Split(betas, ","), "extended-cache-ttl-2025-04-11"), ",")
+	}
 	return appendAnthropicBeta(betas, "extended-cache-ttl-2025-04-11")
+}
+
+/**
+ * @brief 判断调用方或正文是否标记为 Claude Code 子代理。
+ * @param incoming 原生调用方的请求头，模拟请求传 nil。
+ * @param body Anthropic 请求正文。
+ * @return 存在子代理身份时为 true。
+ */
+func anthropicIsSubagentRequest(incoming http.Header, body []byte) bool {
+	return anthropicHeaderValue(incoming, "X-Claude-Code-Agent-Id") != "" ||
+		anthropicHeaderValue(incoming, "X-Claude-Code-Parent-Agent-Id") != "" ||
+		strings.Contains(anthropicMetadataUserID(body), "parent_session_id") ||
+		anthropicBillingTag(anthropicFirstSystemBlockText(gjson.GetBytes(body, "system")), "cc_is_subagent") == "true"
 }
 
 // anthropicIsTitleHelperRequest 识别 Claude Code 生成会话标题的结构化输出 helper。

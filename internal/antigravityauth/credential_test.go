@@ -84,7 +84,7 @@ func TestCreditsAvailable(t *testing.T) {
 func TestParseCredentialAndRefreshMerge(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	credential, err := ParseCredential([]byte(`{"type":"antigravity","access_token":" at ","refresh_token":" rt ","expires_in":3600,"timestamp":` +
-		fmtInt(now.UnixMilli()) + `,"email":" user@example.com ","project_id":" project-1 ","paid_tier":{"id":" g1-pro-tier ","name":" Google AI Pro "}}`))
+		fmtInt(now.UnixMilli()) + `,"email":" user@example.com ","project_id":" project-1 ","scope":" https://www.googleapis.com/auth/cloud-platform ","paid_tier":{"id":" g1-pro-tier ","name":" Google AI Pro "}}`))
 	if err != nil {
 		t.Fatalf("ParseCredential: %v", err)
 	}
@@ -117,6 +117,10 @@ func TestParseCredentialAndRefreshMerge(t *testing.T) {
 	if err != nil || !strings.Contains(raw, `"project_id":"project-1"`) ||
 		!strings.Contains(raw, `"paid_tier":{"id":"g1-pro-tier","name":"Google AI Pro"}`) {
 		t.Fatalf("JSON = (%s, %v)", raw, err)
+	}
+	saved, err := ParseCredential([]byte(raw))
+	if err != nil || saved.Scope != "https://www.googleapis.com/auth/cloud-platform" {
+		t.Fatalf("persisted scope: %v, %v", saved, err)
 	}
 }
 

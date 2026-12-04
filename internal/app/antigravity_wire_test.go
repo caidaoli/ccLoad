@@ -420,7 +420,7 @@ func TestProxyAntigravityConversationToolResults(t *testing.T) {
 }
 
 /**
- * @brief 验证只有完整 TOS 违规签名会持久停用渠道，HTTP 与流内错误均生效且不暂停其他账号。
+ * @brief 验证 HTTP/SSE 403 中只有带类型的 TOS 详情会停用实际被拒账号。
  * @param t 测试上下文。
  */
 func TestProxyAntigravityTOSViolation(t *testing.T) {
@@ -434,8 +434,14 @@ func TestProxyAntigravityTOSViolation(t *testing.T) {
 		streamPrefix string
 		stream       bool
 		disabled     bool
+		status       int
 	}{
 		{name: "http", body: tosBody, disabled: true},
+		{name: "HTTP 403 with omitted RPC status and code", body: []byte(`{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}}`), disabled: true},
+		{name: "HTTP 403 with wrapped error", body: []byte(`{"response":` + string(tosBody) + `}`), disabled: true},
+		{name: "HTTP 403 with top-level details", body: []byte(`{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}`), disabled: true},
+		{name: "non-403 status", body: tosBody, status: http.StatusServiceUnavailable},
+		{name: "untyped detail", body: []byte(`{"error":{"details":[{"reason":"TOS_VIOLATION"}]}}`)},
 		{name: "first SSE error", body: tosBody, stream: true, disabled: true},
 		{name: "midstream SSE error", body: tosBody, stream: true, streamPrefix: textFrame, disabled: true},
 		{name: "error after completed stream", body: tosBody, stream: true, streamPrefix: completeFrame},
@@ -458,7 +464,11 @@ func TestProxyAntigravityTOSViolation(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
+				status := tc.status
+				if status == 0 {
+					status = http.StatusForbidden
+				}
+				w.WriteHeader(status)
 				_, _ = w.Write(tc.body)
 			}))
 			var fallbackCalls atomic.Int32
@@ -912,6 +922,10 @@ func TestAntigravityGeminiWireThinkingLevels(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证旧版 Antigravity 出站思考配置选择有效别名，并以整数或枚举名发送等级。
+ * @param t 测试上下文。
+ */
 func TestAntigravityGeminiWireThinkingAliases(t *testing.T) {
 	t.Parallel()
 	const target = "gemini-3.8-flash-high"
@@ -921,6 +935,9 @@ func TestAntigravityGeminiWireThinkingAliases(t *testing.T) {
 	}{
 		{"null level falls back to mixed alias", `"generationConfig":{"thinkingConfig":{"thinkingLevel":null},"thinking_config":{"thinking_level":"high"}}`, `{"thinkingLevel":"HIGH"}`},
 		{"same config leaf alias", `"generationConfig":{"thinkingConfig":{"thinkingLevel":null,"thinking_level":"high"}}`, `{"thinkingLevel":"HIGH"}`},
+		{"quoted numeric level", `"generationConfig":{"thinkingConfig":{"thinkingLevel":" 5 ","thinkingBudget":512}}`, `{"thinkingLevel":5}`},
+		{"quoted numeric mixed aliases", `"generationConfig":{"thinkingConfig":{}},"generation_config":{"thinking_config":{"thinking_level":"100"}}`, `{"thinkingLevel":100}`},
+		{"numeric canonical level wins", `"generationConfig":{"thinkingConfig":{"thinkingLevel":5,"thinking_level":"low"}}`, `{"thinkingLevel":5}`},
 		{"level wins over budget", `"generationConfig":{"thinkingConfig":{"thinkingLevel":"high","thinkingBudget":1024},"thinking_config":{"thinking_level":"low","include_thoughts":false}}`, `{"thinkingLevel":"HIGH","includeThoughts":false}`},
 		{"summary and level from different parents", `"generationConfig":{"thinkingConfig":{"includeThoughts":true}},"generation_config":{"thinkingConfig":{"thinkingLevel":"high"}}`, `{"thinkingLevel":"HIGH","includeThoughts":true}`},
 		{"zero budget survives null", `"generationConfig":{"thinkingConfig":{"thinkingBudget":null},"thinking_config":{"thinking_budget":0}}`, `{"thinkingBudget":0}`},

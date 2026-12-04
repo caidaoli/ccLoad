@@ -2,10 +2,10 @@
 
 - Repository: `https://github.com/caidaoli/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd` (official `v8.1.12`)
+- Last synchronized commit: `c5e4a6d61331dc9f5fde088a11f76b75a49db96b` (official `v8.1.14`)
 - Snapshot target repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Stable fork tag series: `fork/v` (no new fork release is claimed)
-- Synchronized at: `2026-12-03`
+- Synchronized at: `2026-12-04`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -100,26 +100,33 @@ Antigravity is the first eligible provider adapter:
 - Upstream sources: `internal/translator/antigravity/{claude,gemini,openai/chat-completions,openai/responses}`
 - Local destination: `internal/protocol/cliproxy/providers/antigravity`
 - Snapshot status: synchronized at shared commit
+- Delta: no changes to allowlisted files in this interval
 - Excluded: dynamic `init.go` registration, noop/allocation tests, runtime cache/logging services, executors, auth, Interactions, and the two Claude request/response suites coupled to those runtime services
 - The provider manifest lists the imported tests for each protocol. HTTP wire contracts cover requests, non-stream responses and streams from Claude, Responses, Gemini and Chat clients.
 
 ## Runtime review
 
-The official `v8.1.9..v8.1.12` interval contains 43 non-merge commits.
-The fork's merge `cb8bb89ef` is a distinct source tree.
+The official `v8.1.12..v8.1.14` interval contains 40 non-merge commits.
+Two are snapshot-only. Of the 38 commits in the runtime scope, nine have local
+ports, twelve are covered, fifteen are outside the available runtime features,
+and two conflict with local contracts.
 
 | Ported commit | ccLoad entry point and behavior |
 | --- | --- |
-| `021b7555f` | The HTTP Responses passthrough in `internal/app/proxy_forward.go` treats a clean EOF after partial output and without a terminal event as a stream failure. |
-| `95392e51f` | `internal/antigravityauth/service.go` uses the verified Hub version and changelist pair `2.37.0 / 1033035865`. |
-| `d30609e11` | `internal/app/anthropic_wire.go` keeps native Claude billing attribution aligned with the outbound UA for string system prompts and retains the native entrypoint when selecting the baseline software profile. |
-| `f270c7919` | The final Responses WebSocket HTTP error preserves retry hints carried in the upstream error body. The existing close and replay policy remains in force. |
-| `d41b2b833` | The AICode OAuth exchange distinguishes a malformed token response from a denied scope. Account catalogs can expose enabled experiences using well-formed new model enum names. Antigravity normalizes local project placeholders at credential boundaries and keeps them off upstream requests. The snapshot deduplicates schema `required` arrays. |
+| `6a44d386e` | `codex_utls_transport.go` offers the current Claude Code hybrid and classical key shares. The three local Anthropic hosts share the HTTP/1.1 profile and account-scoped session cache. |
+| `704d76b3b` | `anthropic_wire.go` completes first-party Messages headers and applicable beta flags. Native billing and diagnostics follow ccLoad's caller-owned body contract. Upstream's synthesized turn fields and previous-message diagnostics require separate response history. |
+| `0a9e84140` | `antigravity_aicode.go` and `antigravity_aicode_response.go` refresh the selected account and retry an AICode or Cloud Code SSE leg once on a refreshable 401 before that leg has yielded a payload. |
+| `07dea1d04` | `antigravity_wire.go` emits integer thinking-level codes as JSON numbers and normalizes the named values to uppercase. |
+| `b71cba5b6` | `antigravityauth/aicode_catalog.go` retries the selected consumer license query with a refreshed scoped token and uses the accepted token for config and generation. |
+| `5cbb1255c` | `antigravity_credentials.go` recognizes typed TOS details in status-consistent HTTP/SSE 403 envelopes, including nested and bare Google RPC forms. |
+| `251c401d9` | `antigravity_credits.go` and `util/classifier.go` recognize snake_case aliases for Google RPC retry and quota delays. |
+| `37bb1f915` | `antigravityauth/credential.go` and `service.go` carry the OAuth scope through storage and refresh. Local admin metadata can still describe a free tier. For the AICode wire the verified license determines tier. |
+| `63ae1fdcf` | `proxy_responses_websocket.go` unwraps Google single-error arrays and emits string-compatible error codes for HTTP and stream failures after classification. |
 
-- **Snapshot changes.** `b5978ab21`, `6101a906d`, `3d444a02b`, `44d8cf4fb` and `e08c8860c` apply to the mapped converters. `4ddebdd4b` also adds top-level `additional_tools` to tool lookup. The app summarizes compactions with text and omits executable tools. `309a4a380` only adds a Copilot-only entry to the static catalog, which already omits that provider.
-- **Equivalent ccLoad behavior.** `91dedfc5d` uses local token estimation for custom Anthropic origins, including system-role messages. `e427d6be9` maps to HTTP Responses handling selected by request family. `4fba8f1ad` maps to channel cache invalidation on updates. `fcf3cfc2d` maps to preserving Vertex signatures for compatible or unknown Gemini targets. `a446c2c98` uses an AI Studio relay absent here, while the proxy already retains usage and errors read before cancellation. `e9b7e9acf` maps to profile-based plan detection and persisted plan labels, including Team. Raw organization and rate-limit fields in the upstream credential list are an upstream management API feature.
-- **Local routing and wire contracts.** `dfeb3a86a` adds optional Hub transport behaviors. ccLoad already refreshes on demand and shares account-scoped pools with discovery. Its configured model routes, default upload encoding, and stream commit threshold govern dynamic discovery, compression, and early usage. `d149c75ee` would switch explicitly selected AICode routes to a different grant and endpoint. `a643ba2a6` reads live thinking-level enums from an upstream catalog, while ccLoad uses a static capability catalog. `3d0350034`, `46fbdb6ea`, `774a50a05`, `e4c08be1c`, `22bc4bb7a` and `4d5d054b9` use the upstream account scheduler, session rebinding rules, or inferred session fingerprints. ccLoad binds explicit sessions to their last successful channel and uses its own paid-credit admission and ordering. `26f5bf0f7` and the ownership portions of `d41b2b833` depend on an upstream proof index. Local replay remains scoped and expires independently. ccLoad keeps its Google RPC classification and serializes combined AICode responses as JSON with equivalent string values. `63eb891f5` adds optional cloaking controls outside the local fingerprint contract.
-- **Upstream-only features and fixtures.** `1c0d1cd5f` is Devin-specific. `ca27db63d` is Interactions-specific. `6164b6c1b` scrubs a network CountTokens request, which ccLoad handles locally for Antigravity. `cf3a12d48`, `5a7bc0623` and `0da49b773` depend on the upstream plugin runtime. `73bd198bd` adds an upstream affinity management endpoint and `dee47b32c` handles a file refresh journal. `52532d8f3`, `c79b3ece5` and `522f29be9` are Copilot-only. `835ecbd5d`, `1d2fcdb66` and `6ec39992e` update upstream runtime test infrastructure.
+- **Snapshot changes.** `c5e4a6d61` buffers interleaved Codex tool deltas for the Claude stream and shares the service-tier policy among the Codex converters. ccLoad uses a single Responses conversion path. `7e2518966` keeps tool output as text with the supported exception for image part arrays. The shared Gemini response setter from `e70e44421` keeps the full response field an object. The native Interactions helper and Copilot-only capability in `40e57c5e8` stay out of the snapshot.
+- **Equivalent behavior.** `1256eef2e` maps to the final HTTP header filter in `proxy_util.go`, which retains Anthropic rate-limit fields. `e6a2d5595` maps to one quota-gated credit decision shared by AICode generation and continuation. `7b852ae1f` maps to the text-only request in `responses_compaction.go`. `c016622a6` maps to the existing Fable family match in `antigravity_wire.go`. `8a9138329` maps to the SSE commit guard and no-output EOF handling. `e4188d4d8` maps to complete event splitting in the Registry adapter and proxy SSE stream. `c85d7f31e` maps to request-scoped catalog errors with retry hints. `609c7e80e` and `5d20d810a` map to the credential-only CAS, which preserves quota and independent cooldowns. `79299573e` maps to the bounded OAuth retry and credential-checked cooldown/disable paths. `a5e27d3bd` maps to channel failover on 402 and quota-gated credit fallback on exact quota 429. `4c66c37e4` maps to consumer license lookup restricted to the selected AICode origin.
+- **Local routing and wire contracts.** `0abfcc5fd` would allow client/rule-supplied credit types on the AICode wire. ccLoad sends credits only through account routing and quota admission. `cefb5a666` would let capacity cooldown participate in paid eligibility. ccLoad treats capacity as route failure and requires model quota exhaustion for a paid attempt.
+- **Outside the local runtime.** Five commits depend on the Copilot/Pi Decisions serving path (`c5e4a6d61` runtime portion, `20b2dc356`, `ef723ed22`, `40e57c5e8`, `d0706c2ff`). The local routing engine already calls Decisions on dedicated channels. Four commits cover Home routing, plugin streaming/persistence, or upstream Windows test fixtures (`46e5c9f33`, `a7a294cb8`, `88afd712a`, `59b8369bd`). Five apply to Antigravity remote CountTokens, client-owned continuation, lazy account scans, or v1alpha quota caches (`2609fdf2c`, `0ba62cda1`, `8999634ac`, `ecf210aea`, `90a1b2f77`). `fff7817b7` changes a Codex-specific tokenizer. The local CountTokens estimator uses the same algorithm for all model families.
 
 ## Synchronized tests
 

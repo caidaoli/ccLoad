@@ -279,9 +279,15 @@ func TestUpstreamHTTPClientUsesClaudeCodeUTLSHTTP11ForAnthropicAPI(t *testing.T)
 		"https://platform.claude.com/v1/oauth/token",
 	} {
 		t.Run(targetURL, func(t *testing.T) {
-			protocol := make(chan int, 1)
+			type handshake struct {
+				protocol int
+				curve    tls.CurveID
+				resumed  bool
+			}
+			handshakes := make(chan handshake, 1)
 			upstream, captured := newCapturedTLSServer(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				protocol <- r.ProtoMajor
+				handshakes <- handshake{r.ProtoMajor, r.TLS.CurveID, r.TLS.DidResume}
+				w.Header().Set("Connection", "close")
 				_, _ = io.WriteString(w, "ok")
 			}))
 
@@ -293,21 +299,22 @@ func TestUpstreamHTTPClientUsesClaudeCodeUTLSHTTP11ForAnthropicAPI(t *testing.T)
 			client := newUpstreamHTTPClient(base, 0)
 			t.Cleanup(func() { closeUpstreamHTTPClient(client) })
 
-			req, err := http.NewRequestWithContext(
-				context.Background(), http.MethodPost, targetURL, strings.NewReader(`{"messages":[]}`),
-			)
-			if err != nil {
-				t.Fatalf("build request: %v", err)
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				t.Fatalf("send request: %v", err)
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-
-			if got := <-protocol; got != 1 {
-				t.Fatalf("Anthropic protocol = HTTP/%d, want HTTP/1.1", got)
+			for _, resumed := range []bool{false, true} {
+				req, err := http.NewRequestWithContext(
+					context.Background(), http.MethodPost, targetURL, strings.NewReader(`{"messages":[]}`),
+				)
+				if err != nil {
+					t.Fatalf("build request: %v", err)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatalf("send request: %v", err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if got := <-handshakes; got != (handshake{1, tls.X25519MLKEM768, resumed}) {
+					t.Fatalf("Anthropic handshake = %+v, want HTTP/1.1, X25519MLKEM768, resumed=%t", got, resumed)
+				}
 			}
 			if clientHelloHasGREASECipherSuite(captured.Bytes()) {
 				t.Fatal("Anthropic API used the Chrome cipher profile instead of the Claude Code profile")
@@ -354,14 +361,15 @@ func TestAnthropicClaudeCodeTransportMatchesCLIProxyProfile(t *testing.T) {
 	}
 
 	wantMessages := []string{
-		"Accept", "Authorization", "Content-Type", "User-Agent", "X-Claude-Code-Session-Id",
+		"Accept", "Authorization", "Content-Type", "User-Agent", "X-Claude-Code-Prompt-Id",
+		"X-Claude-Code-Request-Class", "X-Claude-Code-Sandy-Plover", "X-Claude-Code-Session-Id",
 		"X-Stainless-Arch", "X-Stainless-Lang", "X-Stainless-OS", "X-Stainless-Package-Version",
 		"X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version",
 		"X-Stainless-Timeout", "anthropic-beta", "anthropic-dangerous-direct-browser-access",
 		"anthropic-version", "x-anthropic-additional-protection", "x-app",
 		"x-claude-code-agent-id", "x-claude-code-agent-type", "x-claude-code-compaction",
 		"x-claude-code-context-compacted", "x-claude-code-parent-agent-id",
-		"x-claude-code-prev-tool-durations", "x-claude-code-prompt-id", "x-claude-code-request-class",
+		"x-claude-code-prev-tool-durations",
 		"x-claude-remote-container-id", "x-claude-remote-session-id", "x-client-app",
 		"x-client-request-id", "x-stainless-helper-method", "Connection", "Host", "Accept-Encoding", "Content-Length",
 	}

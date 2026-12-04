@@ -45,9 +45,10 @@ func (b *aicodeStreamBody) Close() error {
  * @param resp 首段 HTTP 回包。接管 2xx 的读取和关闭，非 2xx 时原样交给调用者。
  * @param streaming 是否向调用者输出 SSE；上游各段按自身 Content-Type 读取。
  * @param next 使用绑定账号和地址发起下一段的回调。
+ * @param retryUnauthorized 当前段首个有效帧是 401 时换取新令牌并重放；返回 nil 回包表示保留原始错误。
  * @return 非流读取或续传失败时的错误。流式读取错误从替换后的 Body 交付。
  */
-func completeAICodeResponse(ctx context.Context, resp *http.Response, streaming bool, next func(context.Context, string) (*http.Response, error)) error {
+func completeAICodeResponse(ctx context.Context, resp *http.Response, streaming bool, next func(context.Context, string) (*http.Response, error), retryUnauthorized func(context.Context, *http.Request) (*http.Response, error)) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil
 	}
@@ -69,14 +70,14 @@ func completeAICodeResponse(ctx context.Context, resp *http.Response, streaming 
 			defer stop()
 
 			emit := func(payload []byte) error { return writeSyntheticSSEFrame(writer, payload) }
-			err := runAICodeResponse(legCtx, &first, true, next, emit)
+			err := runAICodeResponse(legCtx, &first, true, next, retryUnauthorized, emit)
 			_ = writer.CloseWithError(err)
 		}()
 		return nil
 	}
 
 	var unary aicodeUnaryResponse
-	if err := runAICodeResponse(ctx, resp, false, next, unary.add); err != nil {
+	if err := runAICodeResponse(ctx, resp, false, next, nil, unary.add); err != nil {
 		resp.Body = http.NoBody
 		return err
 	}
@@ -109,27 +110,42 @@ type aicodeResponseLeg struct {
  * @param initial 首段 HTTP 回包；非流续传遇到 HTTP 错误时写入失败响应。
  * @param streaming 是否已选用下游 SSE，失败时以错误帧交付。
  * @param next 已绑定账号的续传回调。
+ * @param retryUnauthorized 仅复用当前段请求的认证重试回调，可为 nil。
  * @param emit 消费普通信封、终态信封或 Google 错误对象。
  * @return 读取、续传或消费失败时返回错误。非流 HTTP 错误体由调用方关闭。
  */
-func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bool, next func(context.Context, string) (*http.Response, error), emit func([]byte) error) error {
+func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bool, next func(context.Context, string) (*http.Response, error), retryUnauthorized func(context.Context, *http.Request) (*http.Response, error), emit func([]byte) error) error {
 	var nextToken string
+	var retryRequest *http.Request
+	var unauthorized []byte
+	var retriedUnauthorized bool
 	var priorUsage []byte
 	var firstCandidateIndex int64
 	var seenCandidate, multipleCandidates bool
-	for segment := 1; ; segment++ {
+	for segment := 1; ; {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
 		current := initial
-		if segment > 1 {
-			if err := context.Cause(ctx); err != nil {
+		var err error
+		switch {
+		case retryRequest != nil:
+			current, err = retryUnauthorized(ctx, retryRequest)
+			if err != nil {
 				return err
 			}
-			var err error
+			if current == nil {
+				return emit(unauthorized)
+			}
+			retryRequest, unauthorized = nil, nil
+			retriedUnauthorized = true
+		case segment > 1:
 			current, err = next(ctx, nextToken)
 			if err != nil {
 				return err
 			}
+			retriedUnauthorized = false
 		}
-
 		httpFailure := current.StatusCode < 200 || current.StatusCode >= 300
 		if httpFailure && !streaming {
 			*initial = *current
@@ -144,7 +160,10 @@ func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bo
 			}
 			return emit(aicodeErrorPayload(body, current.StatusCode))
 		}
+		mediaType, _, _ := mime.ParseMediaType(current.Header.Get("Content-Type"))
+		legIsSSE := mediaType == "text/event-stream"
 		leg := aicodeResponseLeg{usage: ojson.NewDocString("{}")}
+		var observedPayload bool
 		consume := func(raw []byte) error {
 			if bytes.Equal(raw, sseDoneMarker) {
 				leg.stop = true
@@ -154,8 +173,14 @@ func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bo
 			if isAntigravityErrorPayload(payload) {
 				leg.stop = true
 				leg.failed = true
+				if legIsSSE && retryUnauthorized != nil && !retriedUnauthorized && !observedPayload &&
+					aicodeRefreshableUnauthorized(payload) {
+					unauthorized = payload
+					return nil
+				}
 				return emit(payload)
 			}
+			observedPayload = true
 			doc := ojson.NewDoc(payload)
 			if !doc.Get("response").IsObject() {
 				return errors.New("invalid Antigravity AICode response")
@@ -207,12 +232,14 @@ func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bo
 			}
 			return emit(doc.Bytes())
 		}
-		mediaType, _, _ := mime.ParseMediaType(current.Header.Get("Content-Type"))
-		legIsSSE := mediaType == "text/event-stream"
-		err := readAICodeResponseLeg(ctx, current.Body, legIsSSE, consume, func() bool { return leg.stop })
+		err = readAICodeResponseLeg(ctx, current.Body, legIsSSE, consume, func() bool { return leg.stop })
 		_ = current.Body.Close()
 		if err != nil {
 			return err
+		}
+		if unauthorized != nil {
+			retryRequest = current.Request
+			continue
 		}
 		if !leg.continuation || leg.terminal || leg.failed {
 			if (segment > 1 || legIsSSE) && !leg.terminal && !leg.failed {
@@ -234,7 +261,30 @@ func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bo
 			return emit(doc.Bytes())
 		}
 		nextToken = leg.token
+		segment++
 	}
+}
+
+/**
+ * @brief 限制续传重试到令牌失效，避免对策略或账号拒绝重复请求。
+ * @param payload 已规范化为 Google RPC 信封的流内错误。
+ * @return 标准 401 且结构化详情仅指向令牌失效时为 true；没有 ErrorInfo 的普通 401 也允许刷新。
+ */
+func aicodeRefreshableUnauthorized(payload []byte) bool {
+	if classifySSEErrorStatus(payload) != http.StatusUnauthorized || gjson.GetBytes(payload, "error.status").Str != "UNAUTHENTICATED" {
+		return false
+	}
+	for _, detail := range gjson.GetBytes(payload, "error.details").Array() {
+		if detail.Get("@type").Str != "type.googleapis.com/google.rpc.ErrorInfo" {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(detail.Get("reason").Str)) {
+		case "", "ACCESS_TOKEN_EXPIRED", "ACCESS_TOKEN_INVALID":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 /**

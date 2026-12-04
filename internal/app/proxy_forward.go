@@ -506,6 +506,7 @@ func (s *Server) buildProxyRequest(
 		wireRebuilt = true
 	} else if isAnthropicOAuthMessagesRequest(cfg, upstreamProtocol, requestPath) {
 		injectAnthropicOAuthHeadersWithFingerprint(req, cfg, apiKey, body, callerOwnsAnthropicWire, oauthFingerprint, hdr)
+		applyAnthropicFirstPartyMessagesProfile(req, body, hdr, callerWire)
 		wireRebuilt = true
 	} else if isZAICodingPlanRequest(cfg, upstreamProtocol, requestPath) {
 		captureZAISources(req, apiKey, hdr, callerBody, callerWire)
@@ -515,6 +516,7 @@ func (s *Server) buildProxyRequest(
 		}
 	} else if anthropicClaudeCodeWire {
 		injectAnthropicAPIKeyHeaders(req, cfg, apiKey, body, callerOwnsAnthropicWire, hdr)
+		applyAnthropicFirstPartyMessagesProfile(req, body, hdr, callerWire)
 		wireRebuilt = true
 	}
 	if mappedAnthropicSessionID != "" && anthropicHeaderValue(hdr, "X-Claude-Code-Session-Id") != "" &&
