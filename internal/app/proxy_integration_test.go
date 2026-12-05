@@ -11126,6 +11126,62 @@ func TestProxy_GlobalCooldownDetectionRulesFallbackAndChannelOverride(t *testing
 	})
 }
 
+/**
+ * @brief 纯文本 429 按消息优先规则冷却渠道，而不是命中状态码兜底规则。
+ * @param t 当前测试上下文。
+ */
+func TestProxy_PlainText429CooldownRuleUsesMessagePriority(t *testing.T) {
+	const upstreamMessage = "您当前时间周期Token数已用完，请换个时间使用"
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, upstreamMessage)
+	}))
+	defer upstream.Close()
+
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "plain-text-token-limit", models: "gpt-4",
+		cooldownDetectionRules: &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{
+			{
+				Enabled: true, Name: "Token window exhausted", Priority: 0,
+				StatusCodes: []int{http.StatusTooManyRequests}, MessagePattern: "Token",
+				Scope: model.CooldownScopeChannel, Mode: model.CooldownModeFixed, CooldownSeconds: 60,
+			},
+			{
+				Enabled: true, Name: "429 fallback", Priority: 1,
+				StatusCodes: []int{http.StatusTooManyRequests},
+				Scope:       model.CooldownScopeChannel, Mode: model.CooldownModeFixed, CooldownSeconds: 20,
+			},
+		}},
+	}}, map[int]string{0: upstream.URL})
+
+	requestStartedAt := time.Now().Unix()
+	response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+		"model": "gpt-4", "messages": []map[string]string{{"role": "user", "content": "hi"}},
+	}, nil)
+	requestFinishedAt := time.Now().Unix()
+	if response.Code != http.StatusTooManyRequests || !strings.Contains(response.Body.String(), upstreamMessage) {
+		t.Fatalf("status=%d body=%q, want upstream 429 text body", response.Code, response.Body.String())
+	}
+
+	configs, err := env.store.ListConfigs(t.Context())
+	if err != nil || len(configs) != 1 {
+		t.Fatalf("ListConfigs() = (%d, %v), want one channel", len(configs), err)
+	}
+	cooldowns, err := env.store.GetAllChannelCooldowns(t.Context())
+	if err != nil {
+		t.Fatalf("GetAllChannelCooldowns: %v", err)
+	}
+	until, exists := cooldowns[configs[0].ID]
+	if !exists {
+		t.Fatalf("expected channel %d to be cooled", configs[0].ID)
+	}
+	if got := until.Unix(); got < requestStartedAt+59 || got > requestFinishedAt+60 {
+		t.Fatalf("channel cooldown until=%d, want about 60s from request [%d, %d] (not 20s fallback)",
+			got, requestStartedAt, requestFinishedAt)
+	}
+}
+
 // doProxyRequest 发送代理请求并返回响应
 func TestProxy_DecodesCompressedRequestBody(t *testing.T) {
 	t.Parallel()

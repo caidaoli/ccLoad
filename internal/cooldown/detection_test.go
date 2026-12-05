@@ -133,6 +133,41 @@ func TestEvaluateCooldownDetectionRules_FirstMatchWins(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 普通 HTTP 错误按纯文本正文或结构化错误文案匹配冷却规则。
+ * @param t 测试上下文。
+ */
+func TestEvaluateCooldownDetectionRules_PlainTextError(t *testing.T) {
+	const message = "您当前时间周期Token数已用完，请换个时间使用"
+	rules := &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+		Enabled: true, Name: "Token limit", MessagePattern: "Token",
+		Scope: model.CooldownScopeChannel, Mode: model.CooldownModeFixed, CooldownSeconds: 60,
+	}}}
+	now := time.Date(2026, time.July, 23, 9, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name        string ///< 上游响应场景。
+		status      int    ///< 原始 HTTP 状态码。
+		body        string ///< 原始响应正文。
+		wantMessage string ///< 参与规则匹配的文案。
+	}{
+		{"plain text error", 429, message, message},
+		{"structured error", 429, `{"error":{"message":"` + message + `"}}`, message},
+		{"unrelated JSON field", 429, `{"details":"` + message + `"}`, ""},
+		{"JSON string", 429, `"` + message + `"`, ""},
+		{"unrecognized success body", 200, `{"message":"` + message, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := EvaluateCooldownDetectionRules(rules, DetectionInput{StatusCode: tt.status, ErrorBody: []byte(tt.body)}, now)
+			if got.Message != tt.wantMessage || got.Actionable != (tt.wantMessage != "") {
+				t.Fatalf("message=%q, actionable=%t, want message=%q", got.Message, got.Actionable, tt.wantMessage)
+			}
+			if got.Actionable && !got.CooldownUntil.Equal(now.Add(time.Minute)) {
+				t.Fatalf("cooldown until=%v, want %v", got.CooldownUntil, now.Add(time.Minute))
+			}
+		})
+	}
+}
+
 func TestEvaluateCooldownDetectionRules_ParsesConfiguredResetTimeFormats(t *testing.T) {
 	now := time.Date(2026, time.July, 23, 9, 0, 0, 0, time.UTC)
 	want := now.Add(90 * time.Second)

@@ -313,14 +313,21 @@ func SuccessResponseDetectionRules(rules *model.CooldownDetectionRules, statusCo
 	return &model.CooldownDetectionRules{Rules: selected}
 }
 
-// EvaluateCooldownDetectionRules evaluates the configured rules in
-// priority order. It does not persist state and can therefore be shared by the
-// proxy path and the admin rule-test endpoint.
+/**
+ * @brief 按优先级评估首条命中的冷却规则，不写入冷却状态。
+ * @param rules 已配置规则，nil 表示未配置。
+ * @param input 上游状态与正文。配置规则时，HTTP 300 及以上的非 JSON 正文直接作为错误文案。
+ * @param now 固定时长和相对重置时间的起算时间。
+ * @return 提取出的错误字段和冷却决策，未命中或无法计算时不可执行。
+ */
 func EvaluateCooldownDetectionRules(rules *model.CooldownDetectionRules, input DetectionInput, now time.Time) DetectionEvaluation {
 	code, message := util.ExtractUpstreamErrorCodeAndMessage(input.ErrorBody)
 	evaluation := DetectionEvaluation{Code: code, Message: message}
 	if rules == nil || rules.IsEmpty() {
 		return evaluation
+	}
+	if evaluation.Message == "" && input.StatusCode >= 300 && !json.Valid(input.ErrorBody) {
+		evaluation.Message = string(input.ErrorBody)
 	}
 
 	compiledRules, err := compileCooldownDetectionRules(rules)
@@ -331,7 +338,7 @@ func EvaluateCooldownDetectionRules(rules *model.CooldownDetectionRules, input D
 		if !compiled.rule.Enabled {
 			continue
 		}
-		if !compiled.matches(input.StatusCode, message) {
+		if !compiled.matches(input.StatusCode, evaluation.Message) {
 			continue
 		}
 
@@ -339,7 +346,7 @@ func EvaluateCooldownDetectionRules(rules *model.CooldownDetectionRules, input D
 		evaluation.Priority = compiled.rule.Priority
 		evaluation.Scope = compiled.rule.Scope
 		evaluation.Mode = compiled.rule.Mode
-		captures := compiled.captures(message)
+		captures := compiled.captures(evaluation.Message)
 		evaluation.Captures = captures
 
 		if compiled.rule.Mode == model.CooldownModeFixed {

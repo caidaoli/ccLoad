@@ -53,6 +53,7 @@
 - Key/模型/渠道共用指数退避:按错误类型取初始值(默认认证 5 min、服务端 2 min、超时/限流 1 min),翻倍并 30 min 封顶;上游或自定义规则给出精确 reset 截止时间时优先使用
 - **同渠道重试**(`same_channel_retries`,0–10,默认 0;`proxy_handler.go:tryChannelWithSameChannelRetries` + `proxy_error.go:applyCooldownDecision`):未提交响应的模型/渠道级故障中,仅网络错误与 5xx(596 除外)在本渠道原地再试 N 次,无间隔、每次照常写尝试日志。期间冷却只登记不落库:重试成功即丢弃,用尽或放弃时只提交最后一次尝试的冷却,不因中间失败翻倍退避。是否提交按渠道+模型的跨请求连续失败计数(`sameChannelFailureCounter`,内存态,任一成功清零)判定:超过 N 才冷却。已提交响应的中途断流(599)无法原地重试,靠客户端重发;连续不超过 N 次时不冷却,重发仍可回到本渠道。适用 `retry_other_keys_on_failure` 换 Key 回退时当前 Key 照常冷却。CSV 列 `same_channel_retries`,缺列导入保留原值
 - **冷却探测规则**(`cooldown/detection.go`):渠道 `cooldown_detection_rules` 为空时继承系统设置 `global_cooldown_detection_rules`;按 rules 数组顺序(提交后重编号 0..N-1)匹配 status+正则,命名捕获组可解析精确 reset 时间。网络故障故意不进匹配器(没有可信上游错误体);规则命中但不可执行时回退内置分类器,不猜冷却时长。`EvaluateCooldownDetectionRules` 无副作用,代理链路与 admin 规则测试端点共用
+  - HTTP 300 及以上的上游响应，正文正则使用 JSON 中提取的错误文案，非 JSON 则使用原始正文。
   - 显式包含当前 2xx 状态且正文正则非空的启用规则，也在公共响应入口检测成功正文；无状态或无正文的旧规则仍只处理已识别错误。JSON 提取回答文本、SSE 拼接完整事件的回答增量、纯文本直接匹配；不匹配工具参数或思考内容，出现非文本输出即停止探测。OAuth 没有 API Key 冷却目标，成功正文检测只使用模型或渠道范围规则，不将 Key 规则隐式升级为渠道冷却。
   - 成功正文仅缓冲原始前 4 KiB；SSE 首段回答文本到达后最多额外等待 250ms（非 SSE 从首批字节起），超限原样放行，后续不再进行内容规则检测。探测超时保留待完成读取，不能关闭上游或丢失读取错误；未启用对应规则不增加缓冲。命中且冷却条件有效时，下游尚未提交，按原规则范围冷却并重试；保留真实 HTTP 状态、已读取用量及精确规则截止时间，失败尝试不记成功。规则测试端点可解析相同正文样本，但离线样本不验证网络时间窗口。
 - **全冷却兜底**(`selector_cooldown.go`,`cooldown_fallback_enabled` 默认 true):所有渠道都冷却时不直接拒绝,挑「最早恢复」渠道打 `CooldownFallback` 标记继续正常流程,Key 也改选最早恢复的(`SelectCooldownFallbackKey`)。排查「明明全冷却了为什么还在发请求」先看这里;设 false 才直接拒绝
