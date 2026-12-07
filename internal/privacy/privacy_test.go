@@ -840,6 +840,118 @@ func TestToolResultJSONOverlappingRulesRetainEligibleHits(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 回放工具结果中跨过域名边界的自定义命中和已知凭据，验证 JSON 转义及还原。
+ * @param t 测试上下文。
+ */
+func TestToolResultJSONEscapedOverlappingURLCredential(t *testing.T) {
+	const payload = `{"value":"https://redact-replay.te\u0073t\u002fcopperdra\u0066t46\/keep"}`
+	const original = "https://redact-replay.test/copperdraft46/keep"
+	quoted, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Appendf(nil, `{"input":[{"type":"function_call_output","output":%s}]}`, quoted)
+	placeholderKind := regexp.MustCompile(`\{\{CCLOAD_([A-Z_]+)_[a-f0-9]{16}\}\}`)
+	for _, test := range []struct {
+		name string
+		kind string
+	}{
+		{name: "custom rule", kind: "LINK_TOKEN"},
+		{name: "known value", kind: "SECRET"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := enabled()
+			cfg.Rules = []privacy.Rule{{Kind: "DOMAIN", Regex: `\bredact-replay\.test\b`}}
+			if test.kind == "LINK_TOKEN" {
+				cfg.Rules = append(cfg.Rules, privacy.Rule{Kind: "LINK_TOKEN", Regex: `\btest/copperdraft46\b`})
+			}
+			s := newSession(t, privacy.NewEngine(), "escaped overlap", cfg)
+			if test.kind == "SECRET" {
+				if _, err := s.MaskText("token=test/copperdraft46"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			masked, err := s.MaskJSON(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner := gjson.GetBytes(masked, "input.0.output").String()
+			if !json.Valid([]byte(inner)) {
+				t.Fatalf("invalid masked tool result: %q", inner)
+			}
+			want := "https://{{DOMAIN}}/{{" + test.kind + "}}/keep"
+			if got := placeholderKind.ReplaceAllString(gjson.Get(inner, "value").String(), "{{$1}}"); got != want {
+				t.Fatalf("masked URL = %q, want %q", got, want)
+			}
+			restored, err := s.RestoreJSON(masked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner = gjson.GetBytes(restored, "input.0.output").String()
+			if got := gjson.Get(inner, "value").String(); got != original {
+				t.Fatalf("restored URL = %q, want %q", got, original)
+			}
+		})
+	}
+}
+
+/**
+ * @brief JSON 语法规则与 URL 凭据重叠时验证遮蔽和还原，包括规则在转义中间结束的情况。
+ * @param t 测试上下文。
+ */
+func TestToolResultJSONSyntaxOverlappingURLCredential(t *testing.T) {
+	const original = "https://redact-replay.test/" + "copperdraft46"
+	for _, test := range []struct {
+		name   string
+		value  string
+		domain string
+		link   string
+	}{
+		{
+			name: "syntax then decoded", value: original,
+			domain: `"url":"https://redact-replay\.test`, link: `\btest/copperdraft46\b`,
+		},
+		{
+			name: "syntax ending inside an escape", value: `https://redact-replay.test/\u0063opperdraft46`,
+			domain: `"url":"https://redact-replay\.test/\\u00`, link: `\btest/copperdraft46\b`,
+		},
+		{
+			name: "decoded then syntax", value: original,
+			domain: `\bredact-replay\.test\b`, link: `\btest/copperdraft46"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := enabled()
+			cfg.Rules = []privacy.Rule{{Kind: "DOMAIN", Regex: test.domain}, {Kind: "LINK_TOKEN", Regex: test.link}}
+			s := newSession(t, privacy.NewEngine(), "syntax overlap", cfg)
+			payload := `{"url":"` + test.value + `"}`
+			quoted, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Appendf(nil, `{"input":[{"type":"function_call_output","output":%s}]}`, quoted)
+			masked, err := s.MaskJSON(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner := gjson.GetBytes(masked, "input.0.output").String()
+			if strings.Contains(inner, "opperdraft46") || !strings.Contains(inner, "{{CCLOAD_LINK_TOKEN_") {
+				t.Fatalf("credential leaked in masked result %q", inner)
+			}
+			restored, err := s.RestoreJSON(masked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner = gjson.GetBytes(restored, "input.0.output").String()
+			var doc map[string]string
+			if err := json.Unmarshal([]byte(inner), &doc); err != nil || doc["url"] != original {
+				t.Fatalf("restored tool result = %q, want URL %q: %v", inner, original, err)
+			}
+		})
+	}
+}
+
 func BenchmarkToolResultJSONMask(b *testing.B) {
 	var payload strings.Builder
 	payload.WriteByte('[')
@@ -1006,6 +1118,44 @@ func TestKnownValuesKeepOverlappingCandidates(t *testing.T) {
 	}
 	if restored := s.RestoreText(out); restored != "password=Z9pQ7mV3-alpha bravo charlie" {
 		t.Fatalf("restored %q", restored)
+	}
+}
+
+/**
+ * @brief 验证依赖上下文的自定义规则可重新遮蔽已输出的 URL 编码值，规则更换后按新策略判断。
+ * @param t 测试上下文。
+ */
+func TestContextualRuleRemasksRestoredURLValue(t *testing.T) {
+	engine := privacy.NewEngine()
+	cfg := enabled()
+	cfg.Rules = []privacy.Rule{{Kind: "INTERNAL", Regex: `label: (copper draft)`}}
+	policy, err := privacy.NewPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := engine.Session("scope", policy)
+	masked, err := first.MaskText("label: copper draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholder, ok := strings.CutPrefix(masked, "label: {{")
+	if !ok {
+		t.Fatalf("first request did not mask the value: %q", masked)
+	}
+	escaped := "%7B%7B" + strings.TrimSuffix(placeholder, "}}") + "%7D%7D"
+	const link = "https://files.example.test/copper%20draft"
+	if got := first.RestoreText("https://files.example.test/" + escaped); got != link {
+		t.Fatalf("restored link = %q, want %q", got, link)
+	}
+	next := engine.Session("scope", policy)
+	remasked, err := next.MaskText(link)
+	if err != nil || remasked == link || next.RestoreText(remasked) != link {
+		t.Fatalf("replayed link = %q, err = %v", remasked, err)
+	}
+	cfg.Rules[0].Regex = `label: (tin draft)`
+	changed := newSession(t, engine, "scope", cfg)
+	if got, err := changed.MaskText(link); err != nil || got != link {
+		t.Fatalf("removed match still active: %q, %v", got, err)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -34,23 +35,51 @@ const (
 )
 
 var errCapacity = errors.New("privacy mapping capacity exceeded")
-var placeholderPattern = regexp.MustCompile(`\{\{CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}\}\}`)
+
+/**
+ * @brief 原占位符及响应中可还原的 URL 编码形式。
+ */
+const (
+	placeholderBodyPattern = `CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}` ///< 两种占位符共用的类型与摘要。
+	encodedPlaceholderOpen = `%7[Bb]%7[Bb]`                             ///< URL 编码的左花括号。
+	encodedPlaceholderEnd  = `%7[Dd]%7[Dd]`                             ///< URL 编码的右花括号。
+)
+
+/**
+ * @brief 请求原占位符和响应可还原标记的匹配范围。
+ */
+var (
+	placeholderPattern         = regexp.MustCompile(`\{\{` + placeholderBodyPattern + `\}\}`)
+	encodedPlaceholderPrefix   = regexp.MustCompile(encodedPlaceholderOpen + `CCLOAD_`)
+	responsePlaceholderPattern = regexp.MustCompile(placeholderPattern.String() + `|` + encodedPlaceholderOpen +
+		placeholderBodyPattern + encodedPlaceholderEnd)
+)
 
 /**
  * @brief 单块签名推理允许回放的最大可见文本字节数
  */
 const MaxReasoningTextBytes = maxTextBytes
 
-// entry fields other than used are immutable once published.
+/**
+ * @brief 调用方字典中的原值与占位符映射。
+ * @note 仅使用时间、当前规则版本和 URL 别名状态可在发布后更新。
+ */
 type entry struct {
-	value, placeholder, kind, category string
-	syntax                             bool      // original JSON syntax, rather than a decoded string value
-	used                               time.Time // guarded by Engine.mu
+	value, placeholder, kind, category string        ///< 原值、占位符、类型与规则分类。
+	syntax                             bool          ///< 对应原始 JSON 语法片段。
+	rawURL                             bool          ///< 原值已经是 URL 内的编码字节。
+	used                               time.Time     ///< 最近使用时间，受 Engine.mu 保护。
+	urlAlias                           atomic.Bool   ///< URL 编码表示曾经给客户端使用，后续请求须重新遮蔽。
+	matchedVersion                     atomic.Uint64 ///< 最近认出该值的自定义策略版本。
 }
 
+/**
+ * @brief 区分相同字节的普通文本、JSON 语法和已编码 URL 值。
+ */
 type valueKey struct {
-	value  string
-	syntax bool
+	value  string ///< 要恢复的原字节。
+	syntax bool   ///< 是否为独立 JSON 语法片段。
+	rawURL bool   ///< 是否是已编码的 URL 片段。
 }
 
 // A scope is in Engine.scopes only while it holds values; drop removes it.
@@ -118,9 +147,13 @@ func (e *Engine) Session(scope string, policy *Policy) *Session {
 // Restoration works when it is false.
 func (s *Session) Enabled() bool { return s.policy.Enabled() }
 
+/**
+ * @brief 待遮蔽的区间及其检测来源。
+ */
 type match struct {
-	start, end     int
-	kind, category string
+	start, end     int    ///< 原文起止位置。
+	kind, category string ///< 脱敏类型与类别。
+	rawURL         bool   ///< 来自已经转义的 URL 片段。
 }
 
 func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' }
@@ -185,7 +218,15 @@ func (s *Session) maskText(text string) (string, error) {
 	return s.apply(text, found)
 }
 
-func (s *Session) selectMatches(text string, found []match) []match {
+/**
+ * @brief 选择可替换的命中；用户规则与其他命中重叠时继续遮蔽超出的部分。
+ * @param text 待遮蔽文本。
+ * @param found 规则与已知值的候选命中。
+ * @param onClip 命中裁剪时通知预览沿用原规则来源；可为 nil。
+ * @return 按文本顺序排列的非重叠命中，无命中时为空。
+ * @note 就地重排 found。
+ */
+func (s *Session) selectMatches(text string, found []match, onClip func(original, clipped match)) []match {
 	sort.SliceStable(found, func(i, j int) bool {
 		if found[i].start != found[j].start {
 			return found[i].start < found[j].start
@@ -199,8 +240,28 @@ func (s *Session) selectMatches(text string, found []match) []match {
 		for p < len(protected) && protected[p][1] <= m.start {
 			p++
 		}
-		if m.start < end || m.end <= m.start || p < len(protected) && protected[p][0] < m.end || s.policy.allowed(text[m.start:m.end]) {
+		if m.end <= m.start || p < len(protected) && protected[p][0] < m.end || s.policy.allowed(text[m.start:m.end]) {
 			continue
+		}
+		if m.start < end {
+			previous := len(selected) - 1
+			// A complete match remains preferred when clipping exposed its start.
+			if m.start == selected[previous].start && m.end > end {
+				selected[previous], end = m, m.end
+				continue
+			}
+			if !m.keepsTailAfter(selected[previous]) {
+				continue
+			}
+			tail := strings.TrimLeft(text[end:m.end], overlapSeparators)
+			if tail == "" || s.policy.allowed(tail) {
+				continue
+			}
+			original := m
+			m.start = m.end - len(tail)
+			if onClip != nil {
+				onClip(original, m)
+			}
 		}
 		selected = append(selected, m)
 		end = m.end
@@ -208,8 +269,23 @@ func (s *Session) selectMatches(text string, found []match) []match {
 	return selected
 }
 
+/**
+ * @brief 重叠命中边界处保留的 URL 分隔符与空白。
+ */
+const overlapSeparators = "/.: \t\r\n"
+
+/**
+ * @brief 判断后一命中是否越过前一命中，且其中之一来自用户规则或词表。
+ * @param previous 已选中的前一命中，与当前命中重叠。
+ * @return 是否应继续处理当前命中未被覆盖的部分。
+ */
+func (m match) keepsTailAfter(previous match) bool {
+	return m.end > previous.end && (m.category == "custom" || m.category == "word" ||
+		previous.category == "custom" || previous.category == "word")
+}
+
 func (s *Session) apply(text string, found []match) (string, error) {
-	selected := s.selectMatches(text, found)
+	selected := s.selectMatches(text, found, nil)
 	if len(selected) == 0 {
 		return text, nil
 	}
@@ -221,14 +297,22 @@ func (s *Session) apply(text string, found []match) (string, error) {
 	last := 0
 	for _, m := range selected {
 		out.WriteString(text[last:m.start])
-		out.WriteString(values[text[m.start:m.end]])
+		out.WriteString(values[valueKey{text[m.start:m.end], false, m.rawURL}])
 		last = m.end
 	}
 	out.WriteString(text[last:])
 	return out.String(), nil
 }
 
-func (s *Session) remember(text string, selected []match, syntax bool) (map[string]string, error) {
+/**
+ * @brief 登记所选敏感片段，并按其编码方式返回可逆占位符。
+ * @param text 敏感片段所在的文本。
+ * @param selected 要登记的区间。
+ * @param syntax 是否用 JSON 语法模式登记。
+ * @return 原值及编码方式对应的占位符。
+ * @return 字典容量不足时返回 errCapacity。
+ */
+func (s *Session) remember(text string, selected []match, syntax bool) (map[valueKey]string, error) {
 	e := s.engine
 	e.mu.Lock()
 	now := e.now()
@@ -237,22 +321,26 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[stri
 	if held == nil {
 		held = &scopeValues{key: s.scope, values: make(map[valueKey]*entry), placeholders: make(map[string]*entry)}
 	}
-	out := make(map[string]string, len(selected))
+	out := make(map[valueKey]string, len(selected))
 	items := make([]*entry, 0, len(selected))
 	var added []*entry
 	size := 0
 	for _, m := range selected {
 		value := text[m.start:m.end]
-		if _, ok := out[value]; ok {
+		key := valueKey{value, syntax, m.rawURL}
+		if _, ok := out[key]; ok {
 			continue
 		}
-		item := held.values[valueKey{value, syntax}]
+		item := held.values[key]
 		if item == nil {
 			h := hmac.New(sha256.New, e.key[:])
 			_, _ = h.Write(s.scope[:])
 			mode := byte(0)
 			if syntax {
-				mode = 1
+				mode |= 1
+			}
+			if m.rawURL {
+				mode |= 2
 			}
 			_, _ = h.Write([]byte{mode})
 			_, _ = h.Write([]byte(m.kind + "\x00" + value))
@@ -262,12 +350,16 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[stri
 				kind:        m.kind,
 				category:    m.category,
 				syntax:      syntax,
+				rawURL:      m.rawURL,
 			}
 			added = append(added, item)
 			size += len(item.value) + len(item.placeholder)
 		}
 		item.used = now
-		out[item.value] = item.placeholder
+		if item.category == "word" || item.category == "custom" {
+			item.matchedVersion.Store(s.policy.version)
+		}
+		out[key] = item.placeholder
 		items = append(items, item)
 	}
 	if len(added) > 0 {
@@ -276,7 +368,7 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[stri
 			return nil, err
 		}
 		for _, item := range added {
-			held.values[valueKey{item.value, item.syntax}] = item
+			held.values[valueKey{item.value, item.syntax, item.rawURL}] = item
 			held.placeholders[item.placeholder] = item
 		}
 		e.entries += len(added)
@@ -304,7 +396,7 @@ func (e *Engine) prune(now time.Time) {
 }
 
 func (e *Engine) drop(held *scopeValues, item *entry) {
-	delete(held.values, valueKey{item.value, item.syntax})
+	delete(held.values, valueKey{item.value, item.syntax, item.rawURL})
 	delete(held.placeholders, item.placeholder)
 	e.entries--
 	e.bytes -= len(item.value) + len(item.placeholder)
@@ -432,7 +524,7 @@ func (k *knownIndex) find(text string) []match {
 	for i := 0; i < len(text); {
 		if !afterWord {
 			if item := k.at(text, i); item != nil {
-				out = append(out, match{i, i + len(item.value), item.kind, item.category})
+				out = append(out, match{i, i + len(item.value), item.kind, item.category, item.rawURL})
 				if len(out) > maxMatches {
 					return out
 				}
@@ -490,13 +582,31 @@ func (s *Session) learn(items []*entry) {
 	}
 }
 
-// Only the current word and custom rules decide those matches; values from
-// disabled categories or now on the allow list are not masked again either.
+/**
+ * @brief 添加当前策略仍可遮蔽的历史原值或已输出的 URL 别名。
+ * @param item 当前调用方的字典项。
+ * @details 用户词表和规则继续按当前匹配结果生效，包括 URL 编码前仍命中的完整值。
+ */
 func (s *Session) index(item *entry) {
-	if item.syntax || item.category == "word" || item.category == "custom" || !s.policy.covers(item.category) || s.policy.allowed(item.value) {
+	if item.syntax || !s.policy.covers(item.category) || s.policy.allowed(item.value) {
 		return
 	}
-	s.known.add(item)
+	configured := item.category == "word" || item.category == "custom"
+	if !configured {
+		s.known.add(item)
+	}
+	if !item.urlAlias.Load() {
+		return
+	}
+	if configured && item.matchedVersion.Load() != s.policy.version {
+		matches, err := s.policy.find(item.value)
+		if err != nil || !slices.ContainsFunc(matches, func(m match) bool {
+			return m.start == 0 && m.end == len(item.value) && m.kind == item.kind && m.category == item.category
+		}) {
+			return
+		}
+	}
+	s.known.add(&entry{value: escapeURLComponent(item.value), kind: item.kind, category: item.category, rawURL: true})
 }
 
 // ObserveRestoration returns an independent output observer sharing this scope's
@@ -588,8 +698,8 @@ func (s *Session) ObserveUnrestoredPlaceholder() {
 
 /**
  * @brief 查询已识别的完整占位符，复用不可变字典原值
- * @param token 当前文本通道已识别的占位符
- * @return 原值；字典缺失或过期时返回 token
+ * @param token 当前文本通道已识别的占位符，可用原花括号或 URL 编码花括号
+ * @return 原值，URL 编码占位符返回组件转义后的值；字典缺失或过期时返回 token
  * @return 是否命中
  * @note 刷新命中项的空闲时间，在输出观测会话中计数。
  */
@@ -598,7 +708,7 @@ func (s *Session) RestorePlaceholder(token string) (string, bool) {
 	e.mu.Lock()
 	var item *entry
 	if held := e.scopes[s.scope]; held != nil {
-		item = held.resolvePlaceholder(token, e.now(), false)
+		item = held.resolvePlaceholder(canonicalPlaceholder(token), e.now(), false)
 	}
 	e.mu.Unlock()
 	if item == nil {
@@ -608,7 +718,70 @@ func (s *Session) RestorePlaceholder(token string) (string, bool) {
 	if s.observe {
 		s.restored.Add(1)
 	}
-	return item.value, true
+	return restorePlaceholderValue(token, item), true
+}
+
+/**
+ * @brief 将已识别的完整占位符转换为字典键。
+ * @param token 完整占位符。
+ * @return 使用原花括号的字典键。
+ */
+func canonicalPlaceholder(token string) string {
+	const open, close = "%7B%7B", "%7D%7D"
+	if len(token) > len(open)+len(close) && token[0] == '%' &&
+		strings.EqualFold(token[:len(open)], open) && strings.EqualFold(token[len(token)-len(close):], close) {
+		return "{{" + token[len(open):len(token)-len(close)] + "}}"
+	}
+	return token
+}
+
+/**
+ * @brief 判断已解码文本是否有可还原的占位符前缀。
+ * @param text 已解码的文本。
+ * @return 在原花括号或 URL 编码花括号之后读到占位符标记时为 true。
+ */
+func hasResponsePlaceholderPrefix(text string) bool {
+	return strings.Contains(text, "{{CCLOAD_") || strings.Contains(text, "%7") && encodedPlaceholderPrefix.MatchString(text)
+}
+
+/**
+ * @brief 统计原始或 URL 编码形式的待还原候选。
+ * @param text 已解码的文本片段。
+ * @return 含损坏与截断候选的前缀数。
+ */
+func countResponsePlaceholderPrefixes(text string) int {
+	count := strings.Count(text, "{{CCLOAD_")
+	if strings.Contains(text, "%7") {
+		count += len(encodedPlaceholderPrefix.FindAllStringIndex(text, -1))
+	}
+	return count
+}
+
+/**
+ * @brief 按占位符使用的表示方式渲染已解析的字典值。
+ * @param token 完整占位符。
+ * @param item 命中的不可变字典映射。
+ * @return URL 编码占位符的值按 URL 组件转义，其余返回原值。
+ * @note 标记可见的不同 URL 编码，后续请求可重新遮蔽。
+ */
+func restorePlaceholderValue(token string, item *entry) string {
+	if token[0] != '%' || item.rawURL {
+		return item.value
+	}
+	value := escapeURLComponent(item.value)
+	if value != item.value && !item.syntax {
+		item.urlAlias.Store(true)
+	}
+	return value
+}
+
+/**
+ * @brief 编码路径段或查询参数中的一个完整值。
+ * @param value 未编码的字典原值。
+ * @return URL 组件值，统一以 %20 表示空格。
+ */
+func escapeURLComponent(value string) string {
+	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
 }
 
 /**
@@ -625,13 +798,13 @@ func (s *Session) restoreReasoning(text string, edits *[]ReasoningEdit, maxBytes
 	var parts []string
 	last, visibleBytes, scan := 0, 0, 0
 	for scan < len(text) {
-		span := placeholderPattern.FindStringIndex(text[scan:])
+		span := responsePlaceholderPattern.FindStringIndex(text[scan:])
 		if span == nil {
 			break
 		}
 		start, end := scan+span[0], scan+span[1]
 		if s.observe {
-			s.unrestored.Add(uint64(strings.Count(text[scan:start], "{{CCLOAD_")))
+			s.unrestored.Add(uint64(countResponsePlaceholderPrefixes(text[scan:start])))
 		}
 		scan = end
 		token := text[start:end]
@@ -651,7 +824,7 @@ func (s *Session) restoreReasoning(text string, edits *[]ReasoningEdit, maxBytes
 		last = end
 	}
 	if s.observe {
-		s.unrestored.Add(uint64(strings.Count(text[scan:], "{{CCLOAD_")))
+		s.unrestored.Add(uint64(countResponsePlaceholderPrefixes(text[scan:])))
 	}
 	tail := text[last:]
 	if visibleBytes+len(tail) > maxBytes {
@@ -673,11 +846,26 @@ func (s *Session) restoreSyntax(text string) string {
 	return s.restoreMode(text, false, true)
 }
 
+/**
+ * @brief 按响应文本的上下文恢复字典值或重建工具结果 JSON 语法。
+ * @param text 已解码的响应文本或待重建的 JSON。
+ * @param escaped 普通还原值是否须转义成内层 JSON 字符串内容。
+ * @param syntaxOnly 是否仅接受可重建工具结果 JSON 的原始语法占位符。
+ * @return 还原文本，无有效字典项时返回原文。
+ */
 func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
-	if !strings.Contains(text, "{{CCLOAD_") {
-		return text
+	pattern := placeholderPattern
+	if syntaxOnly {
+		if !strings.Contains(text, "{{CCLOAD_") {
+			return text
+		}
+	} else {
+		if !hasResponsePlaceholderPrefix(text) {
+			return text
+		}
+		pattern = responsePlaceholderPattern
 	}
-	spans := placeholderPattern.FindAllStringIndex(text, -1)
+	spans := pattern.FindAllStringIndex(text, -1)
 	values := s.engine.resolve(s.scope, text, spans, syntaxOnly)
 	if s.observe && !syntaxOnly {
 		resolved := 0
@@ -687,7 +875,7 @@ func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
 			}
 		}
 		s.restored.Add(uint64(resolved))
-		s.unrestored.Add(uint64(strings.Count(text, "{{CCLOAD_") - resolved))
+		s.unrestored.Add(uint64(countResponsePlaceholderPrefixes(text) - resolved))
 	}
 	if len(values) == 0 {
 		return text
@@ -695,10 +883,12 @@ func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
 	var out strings.Builder
 	last := 0
 	for _, span := range spans {
-		value, ok := values[text[span[0]:span[1]]]
-		if !ok {
+		token := text[span[0]:span[1]]
+		item := values[token]
+		if item == nil {
 			continue
 		}
+		value := restorePlaceholderValue(token, item)
 		if escaped {
 			value = jsonQuote(value)
 			value = value[1 : len(value)-1]
@@ -711,7 +901,15 @@ func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
 	return out.String()
 }
 
-func (e *Engine) resolve(scope [32]byte, text string, spans [][]int, syntaxOnly bool) map[string]string {
+/**
+ * @brief 一次锁定当前调用方字典，查询文本中匹配的占位符。
+ * @param scope 已认证的字典作用域。
+ * @param text 待还原文本。
+ * @param spans 文本中的完整占位符范围。
+ * @param syntaxOnly 是否只接受 JSON 语法片段。
+ * @return 以文本中的占位符表示方式为键的字典项；未命中时为空。
+ */
+func (e *Engine) resolve(scope [32]byte, text string, spans [][]int, syntaxOnly bool) map[string]*entry {
 	if len(spans) == 0 {
 		return nil
 	}
@@ -722,11 +920,11 @@ func (e *Engine) resolve(scope [32]byte, text string, spans [][]int, syntaxOnly 
 		return nil
 	}
 	now := e.now()
-	out := make(map[string]string)
+	out := make(map[string]*entry)
 	for _, span := range spans {
 		placeholder := text[span[0]:span[1]]
-		if item := held.resolvePlaceholder(placeholder, now, syntaxOnly); item != nil {
-			out[placeholder] = item.value
+		if item := held.resolvePlaceholder(canonicalPlaceholder(placeholder), now, syntaxOnly); item != nil {
+			out[placeholder] = item
 		}
 	}
 	return out

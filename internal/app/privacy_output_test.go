@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1069,6 +1070,202 @@ func TestPrivacyResponseWriterRestoresPlainTextBody(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 JSON 和纯文本还原 URL 编码的占位符并保留不透明字段。
+ * @param t 测试句柄。
+ */
+func TestPrivacyResponseWriterURLPlaceholders(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	const (
+		secret  = "a/b ?#%中文"
+		link    = "https://example.test/"
+		visible = link + "a%2Fb%20%3F%23%25%E4%B8%AD%E6%96%87"
+		unknown = "%7B%7bCCLOAD_EMAIL_0123456789abcdef%7d%7D"
+	)
+	token := privacyOutputTestToken(t, session, secret)
+	encoded := "%7b%7B" + token[2:len(token)-2] + "%7D%7d"
+	t.Run("plain text", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		writer := newPrivacyResponseWriter(recorder, session)
+		writer.Header().Set("Content-Type", "text/plain")
+		privacyOutputTestWrite(t, writer, link+encoded+" "+unknown+" "+token, 3)
+		if err := writer.Finish(); err != nil || recorder.Body.String() != visible+" "+unknown+" "+secret {
+			t.Fatalf("plain text = %q, %v", recorder.Body.String(), err)
+		}
+		if got := writer.observer.UnrestoredTokens(); got != 1 {
+			t.Fatalf("UnrestoredTokens = %d, want 1", got)
+		}
+	})
+	t.Run("JSON", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		writer := newPrivacyResponseWriter(recorder, session)
+		writer.Header().Set("Content-Type", "application/json")
+		wire := privacyOutputTestJSON(t, map[string]string{"content": link + encoded + " " + unknown, "id": encoded})
+		privacyOutputTestWrite(t, writer, wire, 2)
+		if err := writer.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if body := gjson.ParseBytes(recorder.Body.Bytes()); body.Get("content").String() != visible+" "+unknown || body.Get("id").String() != encoded {
+			t.Fatalf("JSON = %s", body.Raw)
+		}
+	})
+	t.Run("JSON escaped signed thinking", func(t *testing.T) {
+		const signature = "cHJvdmlkZXI="
+		recorder := httptest.NewRecorder()
+		writer := newPrivacyResponseWriter(recorder, session)
+		writer.Header().Set("Content-Type", "application/json")
+		wire := `{"type":"thinking","signature":"` + signature + `","thinking":"` + link + `\u0025\u0037\u0062` + encoded[3:] + `"}`
+		privacyOutputTestWrite(t, writer, wire, 2)
+		if err := writer.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		body := gjson.ParseBytes(recorder.Body.Bytes())
+		if got := body.Get("thinking").String(); got != visible {
+			t.Fatalf("thinking = %q, want %q", got, visible)
+		}
+		original, upstream, err := privacy.UnwrapReasoningSignature(body.Get("signature").String(), visible)
+		if err != nil || original != signature || upstream != link+encoded {
+			t.Fatalf("thinking replay = (%q, %q, %v)", original, upstream, err)
+		}
+	})
+}
+
+/**
+ * @brief 验证 URL 原有的百分号转义保留原字节，正文的字面百分号作为数据转义。
+ * @param t 测试句柄。
+ */
+func TestPrivacyResponseWriterPreservesEncodedURLValues(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	const (
+		value = "Ab3Xy9%2bD4vN8z%3d"
+		link  = "https://example.test/?token="
+	)
+	literalToken := privacyOutputTestToken(t, session, value)
+	masked, err := session.MaskText(link + value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlToken := strings.TrimPrefix(masked, link)
+	if !strings.HasPrefix(urlToken, "{{CCLOAD_") || urlToken == literalToken {
+		t.Fatalf("URL and literal values must remain distinct, got %q and %q", urlToken, literalToken)
+	}
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, session)
+	writer.Header().Set("Content-Type", "text/plain")
+	wire := link + url.PathEscape(urlToken) + " " + link + url.PathEscape(literalToken)
+	privacyOutputTestWrite(t, writer, wire, 3)
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	want := link + value + " " + link + "Ab3Xy9%252bD4vN8z%253d"
+	if got := recorder.Body.String(); got != want {
+		t.Fatalf("client links = %q, want %q", got, want)
+	}
+}
+
+/**
+ * @brief 验证 URL 编码占位符可从任意字节处跨 SSE 事件拼接，并精确重放签名 part。
+ * @param t 测试句柄。
+ */
+func TestPrivacyResponseWriterURLPlaceholdersStream(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	const (
+		secret    = "a+b&c=1/b ?#%2F中文"
+		link      = "https://example.test/?q="
+		visible   = link + "a%2Bb%26c%3D1%2Fb%20%3F%23%252F%E4%B8%AD%E6%96%87"
+		signature = "cHJvdmlkZXI="
+	)
+	token := privacyOutputTestToken(t, session, secret)
+	encoded := "%7b%7B" + token[2:len(token)-2] + "%7D%7d"
+	for split := 1; split < len(encoded); split++ {
+		recorder := httptest.NewRecorder()
+		writer := newPrivacyResponseWriter(recorder, session)
+		writer.Header().Set("Content-Type", "text/event-stream")
+		first, second := link+encoded[:split], encoded[split:]
+		for _, part := range []string{first, second} {
+			wire := `{"candidates":[{"content":{"parts":[{"thought":true,"thoughtSignature":"` + signature + `","text":` + privacyOutputTestJSON(t, part) + `}]}}]}`
+			privacyOutputTestWrite(t, writer, "data: "+wire+"\n\n", 3)
+		}
+		if err := writer.Finish(); err != nil {
+			t.Fatalf("split %d: %v", split, err)
+		}
+		var displayed, upstream strings.Builder
+		for _, event := range privacyOutputTestEvents(t, recorder.Body.String()) {
+			part := event.Get("candidates.0.content.parts.0")
+			text := part.Get("text").String()
+			displayed.WriteString(text)
+			original, raw, err := privacy.UnwrapReasoningSignature(part.Get("thoughtSignature").String(), text)
+			if err != nil || original != signature {
+				t.Fatalf("split %d: thinking replay signature = %q, %v", split, original, err)
+			}
+			upstream.WriteString(raw)
+		}
+		if displayed.String() != visible || upstream.String() != first+second {
+			t.Fatalf("split %d: visible = %q, replay = %q", split, displayed.String(), upstream.String())
+		}
+		parsed, err := url.Parse(displayed.String())
+		if err != nil || parsed.Query().Get("q") != secret || len(parsed.Query()) != 1 {
+			t.Fatalf("split %d: query does not contain only the original value: %q, %v", split, displayed.String(), err)
+		}
+		if got := writer.observer.RestoredTokens(); got != 1 {
+			t.Fatalf("split %d: RestoredTokens = %d, want 1", split, got)
+		}
+	}
+}
+
+/**
+ * @brief 验证下一次请求重新遮蔽返回给同一调用方的 URL 编码值。
+ * @param t 测试句柄。
+ */
+func TestPrivacyResponseWriterRemasksURLValues(t *testing.T) {
+	config := privacy.DefaultConfig()
+	config.Enabled = true
+	config.Words = []string{"copper draft"}
+	config.Rules = []privacy.Rule{{Kind: "EXAMPLE", Regex: `platinum notes`}}
+	policy, err := privacy.NewPolicy(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := privacy.NewEngine()
+	session := engine.Session("alice", policy)
+	for _, raw := range []string{"copper draft", "platinum notes"} {
+		token, err := session.MaskText(raw)
+		if err != nil || !strings.HasPrefix(token, "{{CCLOAD_") {
+			t.Fatalf("MaskText = %q, %v", token, err)
+		}
+		encoded := "%7b%7B" + token[2:len(token)-2] + "%7D%7d"
+		const prefix = "https://example.test/?q="
+		recorder := httptest.NewRecorder()
+		writer := newPrivacyResponseWriter(recorder, session)
+		writer.Header().Set("Content-Type", "text/plain")
+		privacyOutputTestWrite(t, writer, prefix+encoded, 3)
+		if err := writer.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		link := recorder.Body.String()
+		if link != prefix+strings.ReplaceAll(raw, " ", "%20") {
+			t.Fatalf("screen link = %q", link)
+		}
+		next := engine.Session("alice", policy)
+		masked, err := next.MaskText(link)
+		if err != nil || !strings.HasPrefix(masked, prefix+"{{CCLOAD_") || next.RestoreText(masked) != link {
+			t.Fatalf("next turn = %q, %v", masked, err)
+		}
+		if masked, err := engine.Session("bob", policy).MaskText(link); err != nil || masked != link {
+			t.Fatalf("other scope = %q, %v", masked, err)
+		}
+		allow := config
+		allow.Allow = []string{raw}
+		policyAllow, err := privacy.NewPolicy(allow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if masked, err := engine.Session("alice", policyAllow).MaskText(link); err != nil || masked != link {
+			t.Fatalf("allowlisted value = %q, %v", masked, err)
+		}
+	}
+}
+
 func TestPrivacyResponseWriterModifiedMultilineData(t *testing.T) {
 	session := privacyOutputTestSession(t)
 	secret := "owner@example.com"
@@ -1180,6 +1377,9 @@ func TestPrivacyResponseWriterUnrestoredStream(t *testing.T) {
 		"{{CCLOAD_EMAIL_0123456789abcdef}}",
 		"{{CCLOAD_EMAIL_bad!}}",
 		"{{CCLOAD_EMAIL_0123",
+		"%7B%7bCCLOAD_EMAIL_0123456789abcdef%7D%7d",
+		"%7B%7bCCLOAD_EMAIL_bad!%7D%7d",
+		"%7B%7bCCLOAD_EMAIL_0123",
 	} {
 		for split := 1; split < len(text); split++ {
 			t.Run(text+"/"+strconv.Itoa(split), func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,6 +17,9 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+/**
+ * @brief 内置或自定义的文本脱敏规则。
+ */
 type detector struct {
 	kind, category string
 	re             *regexp.Regexp
@@ -24,6 +28,7 @@ type detector struct {
 	at             func(string, int, int) bool
 	groups         []string
 	field          bool ///< 捕获组 1 是赋值右侧；空赋值后从下一字段重新匹配。
+	url            bool ///< 捕获组 1 是 HTTP(S) 链接的路径与查询部分，可含多个凭据。
 	gate           gate // set by NewPolicy
 }
 
@@ -40,6 +45,9 @@ func pattern(kind, category, re, bound string, check func(string) bool) detector
 	return detector{kind: kind, category: category, re: regexp.MustCompile(re), bound: bound, check: check}
 }
 
+/**
+ * @brief 随隐私策略类别启用的内置检测规则。
+ */
 var builtinRules = []detector{
 	pattern("PRIVATE_KEY", "", `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`, "", nil),
 	pattern("API_KEY", "", `sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}`, tokenChars, notSlug),
@@ -51,6 +59,7 @@ var builtinRules = []detector{
 	pattern("TOKEN", "", `eyJhIjoi[A-Za-z0-9+/_-]{40,}={0,2}`, tokenChars, cloudflareTunnel),
 	{kind: "SECRET", field: true, re: regexp.MustCompile(`(?i)\bx-auth-(?:user-service-)?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9._-]{16,})`), check: realValue},
 	pattern("PASSWORD", "", `[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s@/?#"'<>]{3,})@`, "", realValue),
+	{kind: "SECRET", url: true, re: regexp.MustCompile(`\b(?i:https?)://[\p{L}\p{M}\p{N}._~%!$&+,;=:@\[\]-]+([/?][\p{L}\p{M}\p{N}._~%!$&()+,;=:@/?#-]*)`)},
 	{kind: "SECRET", field: true, re: regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames + `)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
 	{kind: "SECRET", field: true, re: regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
 	pattern("SECRET", "", `(?im)^[ \t]*(?:authorization|cookie)[ \t]*:[ \t]*(\S[^\r\n]{7,})`, "", realValue),
@@ -176,7 +185,17 @@ func cloudflareTunnel(value string) bool {
 	return json.Unmarshal(raw, &token) == nil && token.Account != "" && token.Tunnel != "" && token.Secret != ""
 }
 
+/**
+ * @brief 按规则查找有效的脱敏位置。
+ * @param text 待扫描文本。
+ * @param lower 用于定位的 ASCII 小写文本。
+ * @param unusualFold 是否需考虑非 ASCII 大小写折叠。
+ * @return 原文中的命中及类别。
+ */
 func (r detector) find(text, lower string, unusualFold bool) []match {
+	if r.url {
+		return r.findURLSecrets(text, lower, unusualFold)
+	}
 	var out []match
 	for _, indices := range r.matches(text, lower, unusualFold) {
 		if len(r.groups) != 0 {
@@ -187,7 +206,7 @@ func (r detector) find(text, lower string, unusualFold bool) []match {
 				}
 				ok := kind == "USERNAME" && userOK(text[a:b]) || kind == "HOSTNAME" && hostOK(text[a:b])
 				if ok {
-					out = append(out, match{a, b, kind, r.category})
+					out = append(out, match{a, b, kind, r.category, false})
 				}
 			}
 			continue
@@ -218,9 +237,142 @@ func (r detector) find(text, lower string, unusualFold bool) []match {
 		if r.kind == "PHONE" && !phoneAt(text, a, b) {
 			continue
 		}
-		out = append(out, match{a, b, r.kind, r.category})
+		out = append(out, match{a, b, r.kind, r.category, false})
 	}
 	return out
+}
+
+/**
+ * @brief 定位正文链接中的凭据，同一链接可独立遮蔽多个路径段及查询值。
+ * @param text 待扫描文本。
+ * @param lower 用于定位的 ASCII 小写文本。
+ * @param unusualFold 是否需考虑非 ASCII 大小写折叠。
+ * @return 原文中的凭据命中，达到上限后多返回一项供策略拒绝外发。
+ */
+func (r detector) findURLSecrets(text, lower string, unusualFold bool) []match {
+	var out []match
+	for _, w := range r.gate.windows(text, lower, unusualFold) {
+		for offset := w[0]; offset < w[1]; {
+			indices := r.re.FindStringSubmatchIndex(text[offset:w[1]])
+			if indices == nil {
+				break
+			}
+			start, end := offset+indices[2], offset+indices[3]
+			target := urlTarget(text[start:end])
+			offset = start + len(target)
+			link, _, _ := strings.Cut(target, "#")
+			path, query, _ := strings.Cut(link, "?")
+			if len(path) == len(target) {
+				path = strings.TrimRight(path, ".,;:!")
+			}
+			position := start
+			for segment := range strings.SplitSeq(path, "/") {
+				if urlPathSecret(segment) {
+					out = append(out, match{position, position + len(segment), r.kind, r.category, strings.ContainsRune(segment, '%')})
+					if len(out) > maxMatches {
+						return out
+					}
+				}
+				position += len(segment) + 1
+			}
+			position = start + len(path) + 1
+			for param := range strings.SplitSeq(query, "&") {
+				name, value, _ := strings.Cut(param, "=")
+				if urlQuerySecret(name, value) {
+					out = append(out, match{position + len(name) + 1, position + len(param), r.kind, r.category, strings.ContainsAny(value, "%+")})
+					if len(out) > maxMatches {
+						return out
+					}
+				}
+				position += len(param) + 1
+			}
+		}
+	}
+	return out
+}
+
+/**
+ * @brief 将正文或 Markdown 的无配对右括号留在链接之外，保留链接内配对括号。
+ * @param candidate 正则捕获的链接路径、查询、片段及可能的正文后缀。
+ * @return 去除正文后缀后的原始链接部分，保留编码和字节位置。
+ */
+func urlTarget(candidate string) string {
+	depth := 0
+	for i, char := range candidate {
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return candidate[:i]
+			}
+			depth--
+		}
+	}
+	return candidate
+}
+
+/**
+ * @brief 由多个词、数字或版本号组成的普通路径名。
+ */
+var urlSlugPattern = regexp.MustCompile(`^[A-Za-z]+(?:[-_](?:[A-Za-z]+|[vV]?[0-9]+)){2,}$`)
+
+/**
+ * @brief 无字段名的路径段须像随机令牌，普通路径名、十六进制摘要、UUID 和纯数字 ID 保持原样。
+ * @param segment 链接中的单个路径段。
+ * @return 是否遮蔽整个路径段。
+ */
+func urlPathSecret(segment string) bool {
+	if len(segment) < 32 {
+		return false
+	}
+	value, err := url.PathUnescape(segment)
+	if err != nil || len(value) < 32 || strings.Trim(value, tokenChars) != "" || strings.Trim(value, "0123456789ABCDEFabcdef-") == "" {
+		return false
+	}
+	return strings.ContainsAny(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") && strings.ContainsAny(value, "abcdefghijklmnopqrstuvwxyz") &&
+		strings.ContainsAny(value, "0123456789") && !urlSlugPattern.MatchString(value) && secretValue(value)
+}
+
+/**
+ * @brief 只对明确承载凭据的查询字段检查其解码值。
+ * @param name 查询字段名。
+ * @param raw 查询值，保留原始编码供区间遮蔽。
+ * @return 是否遮蔽完整的原始查询值。
+ */
+func urlQuerySecret(name, raw string) bool {
+	if len(raw) < 8 {
+		return false
+	}
+	name, err := url.QueryUnescape(name)
+	if err != nil {
+		return false
+	}
+	switch asciiLower(name) {
+	case "sig", "signature", "x-amz-signature", "x-goog-signature", "token", "access_token", "access-token", "refresh_token", "refresh-token", "auth_token", "auth-token", "api_key", "api-key", "apikey":
+		value, err := url.QueryUnescape(raw)
+		return err == nil && len(value) >= 8 && (secretValue(value) || urlBase64Secret(value))
+	default:
+		return false
+	}
+}
+
+/**
+ * @brief 识别以斜杠开头、容易被通用检测当作路径跳过的 Base64 查询凭据。
+ * @param value 已解码的凭据字段值。
+ * @return 是否符合标准 Base64，且长度及大小写具有令牌特征。
+ */
+func urlBase64Secret(value string) bool {
+	if len(value) < 12 || value[0] != '/' || strings.Trim(value, alnum+"+/=") != "" ||
+		!strings.ContainsAny(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") || !strings.ContainsAny(value, "abcdefghijklmnopqrstuvwxyz") {
+		return false
+	}
+	encoding := base64.RawStdEncoding
+	if strings.HasSuffix(value, "=") {
+		encoding = base64.StdEncoding
+	}
+	_, err := encoding.Strict().DecodeString(value)
+	return err == nil
 }
 
 func realValue(v string) bool {

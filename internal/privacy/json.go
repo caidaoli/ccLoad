@@ -139,18 +139,21 @@ func escapedJSONPrefix(prefix string) *regexp.Regexp {
  * @brief 可逆占位符和重放签名的 JSON 转义形式
  */
 var (
-	escapedPlaceholderPrefix = escapedJSONPrefix("{{CCLOAD_")
-	escapedSignaturePrefix   = escapedJSONPrefix(ReasoningSignaturePrefix)
+	escapedPlaceholderPrefix    = escapedJSONPrefix("{{CCLOAD_")
+	escapedURLPlaceholderPrefix = regexp.MustCompile(`(?:(?:%|\\u0025)(?:7|\\u0037)(?:[Bb]|\\u00[46]2)){2}` +
+		escapedJSONPrefix("CCLOAD_").String())
+	escapedSignaturePrefix = escapedJSONPrefix(ReasoningSignaturePrefix)
 )
 
 /**
  * @brief 判断响应 JSON 是否可能含有完整或跨帧占位符前缀
  * @param body JSON 字节
- * @return 存在明文或 JSON 转义后的占位符标记时为 true
+ * @return 存在原占位符、URL 编码占位符或两者的 JSON 转义表示时为 true
  */
 func MayContainPlaceholder(body []byte) bool {
 	return bytes.Contains(body, []byte("{{CCLOAD_")) ||
-		bytes.Contains(body, []byte(`\u`)) && escapedPlaceholderPrefix.Match(body)
+		bytes.Contains(body, []byte("%7")) && encodedPlaceholderPrefix.Match(body) ||
+		bytes.Contains(body, []byte(`\u`)) && (escapedPlaceholderPrefix.Match(body) || escapedURLPlaceholderPrefix.Match(body))
 }
 
 /**
@@ -460,7 +463,7 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 	if strings.HasPrefix(item, "data:") || ctx.definition && ctx.key != "description" {
 		return nil
 	}
-	if restore && !strings.Contains(item, "{{CCLOAD_") {
+	if restore && !hasResponsePlaceholderPrefix(item) {
 		return nil
 	}
 	if p.decoded != nil {
@@ -487,7 +490,7 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 	case restore:
 		out = s.restore(item, arguments)
 	case ctx.data && s.policy.namedSecret(ctx.key, item):
-		out, err = s.apply(item, []match{{0, len(item), "SECRET", ""}})
+		out, err = s.apply(item, []match{{0, len(item), "SECRET", "", false}})
 	default:
 		out, err = s.maskText(item)
 	}
@@ -534,7 +537,7 @@ func (s *Session) maskToolResult(text string) (string, error) {
 		}
 		candidates = append(candidates, known...)
 	}
-	selected := selectJSONMatches(candidates)
+	selected := s.selectJSONMatches(text, candidates)
 	if len(selected) > maxMatches {
 		return "", errTooManyMatches
 	}
@@ -553,7 +556,7 @@ func (s *Session) maskToolResult(text string) (string, error) {
 			}
 			start := originals.Len()
 			originals.WriteString(m.value)
-			mappings = append(mappings, match{start, originals.Len(), m.kind, m.category})
+			mappings = append(mappings, match{start, originals.Len(), m.kind, m.category, m.rawURL})
 		}
 		if len(mappings) == 0 {
 			continue
@@ -564,7 +567,7 @@ func (s *Session) maskToolResult(text string) (string, error) {
 		}
 		for i, m := range selected {
 			if m.syntax == syntax {
-				tokens[i] = values[m.value]
+				tokens[i] = values[valueKey{m.value, syntax, m.rawURL}]
 			}
 		}
 	}
@@ -681,7 +684,14 @@ func (s *Session) collectToolMatches(text string, known bool) ([]jsonTextMatch, 
 	return kept, nil
 }
 
-func selectJSONMatches(candidates []jsonTextMatch) []jsonTextMatch {
+/**
+ * @brief 合并工具结果的原始及解码命中，保留用户规则重叠处未遮蔽的尾部。
+ * @param text 原始工具结果 JSON。
+ * @param candidates 已过滤受保护区域和允许项的候选命中。
+ * @return 按原文顺序排列的非重叠命中，无命中时为空。
+ * @note 就地重排 candidates。
+ */
+func (s *Session) selectJSONMatches(text string, candidates []jsonTextMatch) []jsonTextMatch {
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].start != candidates[j].start {
 			return candidates[i].start < candidates[j].start
@@ -692,12 +702,58 @@ func selectJSONMatches(candidates []jsonTextMatch) []jsonTextMatch {
 	end := 0
 	for _, m := range candidates {
 		if m.start < end {
-			continue
+			previous := len(selected) - 1
+			// A complete match remains preferred when clipping exposed its start.
+			if m.start == selected[previous].start && m.end > end {
+				selected[previous], end = m, m.end
+				continue
+			}
+			if !m.keepsTailAfter(selected[previous].match) {
+				continue
+			}
+			m = clipJSONMatch(text, m, end)
+			if m.value == "" || s.policy.allowed(m.value) {
+				continue
+			}
 		}
 		selected = append(selected, m)
 		end = m.end
 	}
 	return selected
+}
+
+/**
+ * @brief 从工具结果命中中移除已遮蔽的前缀，保留边界处分隔符和完整的 JSON 转义。
+ * @param text 原始工具结果 JSON。
+ * @param m 越过上一命中的候选项。
+ * @param start 上一命中的结束位置；原始语法命中可能在 JSON 转义中间结束。
+ * @return 仅保留未遮蔽部分的命中；没有剩余敏感字节时其值为空。
+ */
+func clipJSONMatch(text string, m jsonTextMatch, start int) jsonTextMatch {
+	if m.syntax {
+		m.value = strings.TrimLeft(text[start:m.end], overlapSeparators)
+		m.start = m.end - len(m.value)
+		return m
+	}
+	offset := 0
+	for m.start < start {
+		rawSize, size := jsonStringStep(text, m.start)
+		m.start += rawSize
+		offset += size
+	}
+	if m.start > start {
+		// Restore both raw fragments before decoding the split character.
+		m.start, m.value, m.syntax = start, text[start:m.end], true
+		return m
+	}
+	value := m.value[offset:]
+	m.value = strings.TrimLeft(value, overlapSeparators)
+	for skipped := len(value) - len(m.value); skipped > 0; {
+		rawSize, size := jsonStringStep(text, m.start)
+		m.start += rawSize
+		skipped -= size
+	}
+	return m
 }
 
 func (s *Session) collectDecodedMatches(value gjson.Result, key string, p *jsonPatcher) error {
@@ -718,7 +774,7 @@ func (s *Session) collectDecodedMatches(value gjson.Result, key string, p *jsonP
 	}
 	found = append([]match(nil), found...)
 	if !p.known && s.policy.namedSecret(key, text) {
-		found = append(found, match{0, len(text), "SECRET", ""})
+		found = append(found, match{0, len(text), "SECRET", "", false})
 	}
 	if len(found) > maxMatches {
 		return errTooManyMatches

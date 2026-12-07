@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,6 +84,90 @@ func TestPrivacyProxyHTTPHotReloadAndProtocolConversion(t *testing.T) {
 				t.Fatalf("response content=%q want=%q: %s", got, secret, response.Body.String())
 			}
 		}
+	}
+}
+
+/**
+ * @brief 验证上游正文中的 URL 凭据和被域名规则盖住开头的令牌都会遮蔽。
+ * @param t 测试上下文。
+ */
+func TestPrivacyProxyMasksURLCredentials(t *testing.T) {
+	t.Parallel()
+	const host = "redact-replay.test"
+	const base = "https://" + host
+	const opaque = "Z7Nm4bQ2V9dL6wH3K8xR5jC1M0fT4vY7qE2uW9nP6sA3gJ8cD5kB1hX0rL4zV7eQ"
+	const short = "copperdraft46"
+	const domainRule = `{"kind":"DOMAIN","regex":"redact-replay\\.test"}`
+	const overlapRule = `{"kind":"LINK_TOKEN","regex":"\\btest/copperdraft46\\b"}`
+	placeholder := regexp.MustCompile(`\{\{CCLOAD_[A-Z][A-Z0-9_]*_[a-f0-9]{16}\}\}`)
+	for _, tc := range []struct {
+		name, text, secret, primer, rules, want string
+	}{
+		{name: "path", text: base + "/" + opaque + "/file", secret: opaque, want: base + "/<secret>/file"},
+		{name: "path in prose", text: "Open " + base + "/" + opaque + ".", secret: opaque, want: "Open " + base + "/<secret>."},
+		{name: "query", text: base + "/download?sig=" + opaque + "&download=1&token=" + short + "#preview", secret: opaque + " " + short, want: base + "/download?sig=<secret>&download=1&token=<secret>#preview"},
+		{name: "query in Markdown link", text: "[open](" + base + "/报告(v2)?sig=" + opaque + ")", secret: opaque, want: "[open](" + base + "/报告(v2)?sig=<secret>)"},
+		{name: "encoded signature", text: base + "/download?sig=%2F9zAbc%2F12xQ%3D", secret: "%2F9zAbc%2F12xQ%3D", want: base + "/download?sig=<secret>"},
+		{name: "domain", text: base + "/" + opaque, secret: opaque, rules: domainRule, want: "https://<domain>/<secret>"},
+		{name: "custom overlap", text: base + "/" + short, secret: short, rules: domainRule + "," + overlapRule, want: "https://<domain>/<secret>"},
+		{name: "known overlap", text: base + "/" + short, secret: short, primer: "token=test/" + short, rules: domainRule, want: "https://<domain>/<secret>"},
+		{name: "ordinary links", text: base + "/release-notes?ref=abc123 " + base + "/commit/1234567890abcdef1234567890abcdef12345678 " + base + "/aB123e0F-e29b-41D4-a716-446655440000 " + base + "/Windows-Server-2022-Installation-Guide"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received := make(chan string, 2)
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				content := gjson.GetBytes(body, "messages.0.content")
+				received <- content.String()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"id":"chat-replay","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":%s},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, content.Raw)
+			}))
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-replay", upstreamProtocol: "openai", models: "gpt-test"}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"rules":[` + tc.rules + `]}`})
+			send := func(text string) string {
+				t.Helper()
+				resp := privacyRequest(t, env, "/v1/chat/completions", map[string]any{
+					"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": text}},
+				})
+				if resp.Code != http.StatusOK {
+					t.Fatalf("response: %d %s", resp.Code, resp.Body.String())
+				}
+				if got := gjson.GetBytes(resp.Body.Bytes(), "choices.0.message.content").String(); got != text {
+					t.Errorf("restored content = %q, want %q", got, text)
+				}
+				select {
+				case sent := <-received:
+					return sent
+				default:
+					t.Fatal("no request received upstream")
+					return ""
+				}
+			}
+			if tc.primer != "" && strings.Contains(send(tc.primer), tc.secret) {
+				t.Fatal("primer sent the credential in clear")
+			}
+			sent := send(tc.text)
+			for secret := range strings.FieldsSeq(tc.secret) {
+				if strings.Contains(sent, secret) {
+					t.Errorf("upstream received credential in clear: %q", sent)
+				}
+			}
+			want := tc.want
+			if want == "" {
+				want = tc.text
+			}
+			if got := placeholder.ReplaceAllStringFunc(sent, func(token string) string {
+				if strings.HasPrefix(token, "{{CCLOAD_DOMAIN_") {
+					return "<domain>"
+				}
+				return "<secret>"
+			}); got != want {
+				t.Errorf("upstream content shape = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

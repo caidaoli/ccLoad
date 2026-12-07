@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -26,22 +27,34 @@ const (
 
 var errTooManyMatches = errors.New("privacy text has too many sensitive spans")
 
-// Policy is an immutable, compiled configuration. Publish a new Policy instead
-// of changing one: its detection cache is valid only for its own rules.
+/**
+ * @brief 为已编译策略分配进程内版本，字典无需持有旧策略及其缓存。
+ */
+var policyVersion atomic.Uint64
+
+/**
+ * @brief 已编译的不可变脱敏配置，检测缓存仅供创建它的策略使用。
+ */
 type Policy struct {
-	config Config
-	rules  []detector
-	words  []wordMatcher
-	cache  matchCache
+	version uint64 ///< 区分策略热更新前后的自定义规则命中。
+	config  Config
+	rules   []detector
+	words   []wordMatcher
+	cache   matchCache
 }
 
-// NewPolicy validates and compiles config. The policy keeps a private copy.
+/**
+ * @brief 校验并编译脱敏配置。
+ * @param config 脱敏配置，策略保存独立副本。
+ * @return 已编译策略，校验失败为 nil。
+ * @return 配置无效时返回错误。
+ */
 func NewPolicy(config Config) (*Policy, error) {
 	c := config.clone()
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	p := &Policy{config: c}
+	p := &Policy{version: policyVersion.Add(1), config: c}
 	for _, r := range builtinRules {
 		if p.covers(r.category) {
 			p.rules = append(p.rules, r)
@@ -166,7 +179,7 @@ func newWordMatcher(word string, anyCase bool) wordMatcher {
 func (w wordMatcher) find(text, lower string, unusualFold, wholeOnly bool, out []match) []match {
 	add := func(a, b int) bool {
 		if !wholeOnly || whole(text, a, b) {
-			out = append(out, match{a, b, "WORD", "word"})
+			out = append(out, match{a, b, "WORD", "word", false})
 		}
 		return len(out) <= maxMatches
 	}

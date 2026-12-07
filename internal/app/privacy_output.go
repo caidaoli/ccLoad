@@ -910,34 +910,47 @@ func privacyOutputReplace(pieces []privacyOutputPiece, start int, token, restore
 	return nil
 }
 
-const privacyPlaceholderPrefix = "{{CCLOAD_"
-
-// Return a complete token's length, or whether the entire input could still
-// become a token. The bounded grammar avoids holding arbitrary model prose.
+/**
+ * @brief 识别通道中的原占位符、URL 编码占位符或待续写前缀。
+ * @param text 从候选位置开始的解码文本。
+ * @return 完整占位符的原始字节长度；其他情况为零。
+ * @return 文本是合法前缀且需等后续帧时为 true。
+ * @details 限制类型名长度，避免无限缓冲普通文本。
+ */
 func privacyOutputPlaceholder(text string) (int, bool) {
-	if len(text) == 0 || text[0] != '{' {
+	if len(text) == 0 {
 		return 0, false
 	}
-	const prefix = privacyPlaceholderPrefix
+	var prefix, suffix string
+	switch text[0] {
+	case '{':
+		prefix, suffix = "{{CCLOAD_", "}}"
+	case '%':
+		prefix, suffix = "%7B%7BCCLOAD_", "%7D%7D"
+	default:
+		return 0, false
+	}
 	incomplete := false
 	for kindLength := 1; kindLength <= 24; kindLength++ {
-		length := len(prefix) + kindLength + 1 + 16 + 2
+		suffixStart := len(prefix) + kindLength + 1 + 16
+		length := suffixStart + len(suffix)
 		matches := true
 		for index := 0; index < min(len(text), length); index++ {
 			char := text[index]
 			switch {
 			case index < len(prefix):
-				matches = char == prefix[index]
+				matches = char == prefix[index] || char == 'b' && prefix[index] == 'B'
 			case index == len(prefix):
 				matches = char >= 'A' && char <= 'Z'
 			case index < len(prefix)+kindLength:
 				matches = char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_'
 			case index == len(prefix)+kindLength:
 				matches = char == '_'
-			case index < length-2:
+			case index < suffixStart:
 				matches = char >= '0' && char <= '9' || char >= 'a' && char <= 'f'
 			default:
-				matches = char == '}'
+				expected := suffix[index-suffixStart]
+				matches = char == expected || char == 'd' && expected == 'D'
 			}
 			if !matches {
 				break

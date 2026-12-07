@@ -64,7 +64,9 @@ func Preview(config Config, text string) (PreviewResult, error) {
 		}
 	}
 	s := NewEngine().Session("", policy)
-	selected := s.selectMatches(text, found)
+	selected := s.selectMatches(text, found, func(original, clipped match) {
+		origins[clipped] = origins[original]
+	})
 	result.Masked, err = s.apply(text, selected)
 	if err != nil {
 		return result, err
