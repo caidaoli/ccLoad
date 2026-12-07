@@ -310,13 +310,6 @@ func parseReasoningDecision(response []byte, provider, actualModel string, promp
 var reasoningScoreExpectedPrefixes = []string{"gpt-6-luna"}
 
 /**
- * @brief 单评分题最大项为 high 时改判 xhigh 的 xhigh 及以上概率之和阈值（千分比），按判断模型名称前缀匹配
- * @details 2026-11-21 共识金标 230 条回放（Gemini 现行提示词）：argmax 下 xhigh 召回 7/26；阈值在 dev 选 380，
- * test+生产 80 条可接受率 93.1%、档位分布 L1 0.08；全集可接受率 90.9% 不变、exact 65.2→66.1%、xhigh 召回 16/26。
- */
-var reasoningScoreXhighThresholds = map[string]int{"gemini-decision": 380}
-
-/**
  * @brief 校验完整的评分概率并取档；最大项平票时选较低等级
  * @param answer 单个原生评分题答案
  * @param provider 实际模型的提供商
@@ -327,7 +320,8 @@ var reasoningScoreXhighThresholds = map[string]int{"gemini-decision": 380}
  * @details 允许提供商将每项概率舍入到两位小数产生的总和误差；期望按候选等级下标计算并除以概率总和
  * gpt-6-luna 四舍五入取期望；decision-model 在 medium、high 同为候选且最大项落在两者之一时，
  * 期望达到这两档的下标中点则取 high，否则取 medium；
- * gemini-decision 可按 xhigh 及以上概率之和把最大项 high 升为 xhigh。
+ * gemini-decision 最大项为 high 时，xhigh 及以上概率达到 0.38 即升档；
+ * 若 high 及以上总概率达到 0.78，升档门槛放宽到 0.35（两者均按千分位取整）。
  */
 func reasoningScoreChoice(answer gjson.Result, provider, actualModel string, levels []string) (string, error) {
 	invalid := errors.New("reasoning score probabilities missing or invalid")
@@ -394,17 +388,17 @@ func reasoningScoreChoice(answer gjson.Result, provider, actualModel string, lev
 			}
 		}
 	}
-	if xhigh := slices.Index(levels, "xhigh"); xhigh > 0 && levels[best] == "high" {
-		for prefix, threshold := range reasoningScoreXhighThresholds {
-			if strings.HasPrefix(name, prefix) {
-				mass := 0.0
-				for _, value := range values[xhigh:] {
-					mass += value
-				}
-				if int(math.Round(mass*1000)) >= threshold {
-					best = xhigh
-				}
-			}
+	if xhigh := slices.Index(levels, "xhigh"); xhigh > 0 && levels[best] == "high" && strings.HasPrefix(name, "gemini-decision") {
+		xhighMass := 0.0
+		for _, value := range values[xhigh:] {
+			xhighMass += value
+		}
+		// 十进制概率累加的浮点误差可能把 779.5 变成 779.4999999999999。
+		const roundingTolerance = 1e-9
+		xhighMilli := int(math.Round(xhighMass*1000 + roundingTolerance))
+		highMilli := int(math.Round((values[best]+xhighMass)*1000 + roundingTolerance))
+		if xhighMilli >= 380 || (xhighMilli >= 350 && highMilli >= 780) {
+			best = xhigh
 		}
 	}
 	return levels[best], nil
