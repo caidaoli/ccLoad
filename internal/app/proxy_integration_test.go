@@ -1767,6 +1767,127 @@ func TestProxy_AnthropicOAuthPreservesNativePromptAcross400Retry(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 锁定 Claude Code auto mode 服务端检查的网关透传契约。
+ * @param t 当前测试上下文。
+ * @details 原生 Claude Code 经 OAuth 与 API Key 两类 Anthropic 渠道时，dangerous-tool-use beta
+ * 与 safeguards 必须成对到达上游；safeguard_results 与 tool_use ID 必须原样回到客户端，
+ * 流式时位于最后一个 message_delta 的 delta 中。
+ */
+func TestProxy_AnthropicNativeSafeguardsPassthrough(t *testing.T) {
+	t.Parallel()
+
+	const safeguardsBeta = "dangerous-tool-use-2026-09-03"
+	const safeguards = `[{"type":"dangerous_tool_use","permission_mode":"auto"}]`
+	const safeguardResults = `[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"toolu_01SafeguardTest":{"type":"evaluated","outcome":"not_flagged"}}}}]`
+	identity := `{"device_id":"` + anthropicProxyTestDeviceID + `","account_uuid":"` + anthropicProxyTestAccountUUID +
+		`","session_id":"e03895ad-8b34-4a84-bbf6-002e8909b17b"}`
+
+	for _, testCase := range []struct {
+		name      string
+		channel   testChannel
+		streaming bool
+	}{
+		{
+			name: "oauth stream",
+			channel: testChannel{
+				name: "native-anthropic-oauth", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6",
+				authType: model.AuthTypeAnthropicOAuth, oauthCredential: anthropicProxyTestCredential(t, "oauth-anthropic-token"),
+			},
+			streaming: true,
+		},
+		{
+			name: "api key json",
+			channel: testChannel{
+				name: "native-anthropic-api-key", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "sk-ant-official",
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			var upstreamBody []byte
+			var upstreamHeaders http.Header
+			env := setupProxyTestEnv(t, []testChannel{testCase.channel}, map[int]string{0: "https://api.anthropic.com"})
+			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				upstreamBody, _ = io.ReadAll(r.Body)
+				upstreamHeaders = r.Header.Clone()
+				if testCase.streaming {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body: io.NopCloser(strings.NewReader(
+							"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n" +
+								"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01SafeguardTest\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+								"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"ls\\\"}\"}}\n\n" +
+								"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+								"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"safeguard_results\":" + safeguardResults + "},\"usage\":{\"output_tokens\":5}}\n\n" +
+								"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+						)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(
+						`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01SafeguardTest","name":"Bash","input":{"command":"ls"}}],` +
+							`"model":"claude-sonnet-4-6","stop_reason":"tool_use","safeguard_results":` + safeguardResults + `,"usage":{"input_tokens":1,"output_tokens":5}}`,
+					)),
+				}, nil
+			})}
+
+			response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+				"model": "claude-sonnet-4-6",
+				"system": []any{
+					map[string]any{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.220.abc; cc_entrypoint=cli; cch=00000;"},
+				},
+				"metadata":   map[string]any{"user_id": identity},
+				"messages":   []any{map[string]any{"role": "user", "content": "list files"}},
+				"tools":      []any{map[string]any{"name": "Bash", "input_schema": map[string]any{"type": "object"}}},
+				"safeguards": json.RawMessage(safeguards),
+				"stream":     testCase.streaming,
+				"max_tokens": 1024,
+			}, map[string]string{
+				"User-Agent":     "claude-cli/" + anthropicCLIVersion + " (external, cli)",
+				"X-App":          "cli",
+				"Anthropic-Beta": "claude-code-20250219," + safeguardsBeta,
+			})
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			if betas := strings.Split(headerValueFold(upstreamHeaders, "Anthropic-Beta"), ","); !slices.Contains(betas, safeguardsBeta) {
+				t.Fatalf("upstream Anthropic-Beta=%v, missing %s", betas, safeguardsBeta)
+			}
+			if got := gjson.GetBytes(upstreamBody, "safeguards").Raw; got != safeguards {
+				t.Fatalf("upstream safeguards=%s, want %s", got, safeguards)
+			}
+
+			clientBody := response.Body.Bytes()
+			var gotResults, gotToolUseID string
+			if testCase.streaming {
+				for line := range strings.SplitSeq(string(clientBody), "\n") {
+					data, ok := strings.CutPrefix(line, "data: ")
+					if !ok {
+						continue
+					}
+					switch event := gjson.Parse(data); event.Get("type").String() {
+					case "content_block_start":
+						gotToolUseID = event.Get("content_block.id").String()
+					case "message_delta":
+						gotResults = event.Get("delta.safeguard_results").Raw
+					}
+				}
+			} else {
+				gotResults = gjson.GetBytes(clientBody, "safeguard_results").Raw
+				gotToolUseID = gjson.GetBytes(clientBody, "content.0.id").String()
+			}
+			if gotResults != safeguardResults || gotToolUseID != "toolu_01SafeguardTest" {
+				t.Fatalf("client safeguard_results=%s tool_use id=%q body=%s", gotResults, gotToolUseID, clientBody)
+			}
+		})
+	}
+}
+
 // OAuth 模拟路径把客户端工具改名为 Claude Code MCP 形态；同请求重试沿用同一套别名，
 // 响应在透传/协议转换前按结构还原，正文里的同名字符串不动。
 func TestProxy_AnthropicOAuthAliasesClientToolNames(t *testing.T) {
