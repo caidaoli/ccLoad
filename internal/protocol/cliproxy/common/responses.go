@@ -254,9 +254,11 @@ func (s *ResponsesMessageStream) FinishMessage(event ojson.Result) []ResponsesFi
 
 // MissingMessageDoneEvents builds completion events for message parts found in
 // the terminal response or deferred after a missing content index.
-func (s *ResponsesMessageStream) MissingMessageDoneEvents(output ojson.Result) [][]byte {
+// An optional needsDone callback identifies messages whose consumer still awaits
+// item metadata after all text deltas have been observed.
+func (s *ResponsesMessageStream) MissingMessageDoneEvents(output ojson.Result, needsDone func(int64, ojson.Result) bool) [][]byte {
 	s.forgetCurrent()
-	if s.unkeyedOutput && len(s.deferred) == 0 {
+	if s.unkeyedOutput && len(s.deferred) == 0 && needsDone == nil {
 		return nil
 	}
 	var events [][]byte
@@ -280,6 +282,10 @@ func (s *ResponsesMessageStream) MissingMessageDoneEvents(output ojson.Result) [
 				matched = make(map[*responsesStreamedMessage]bool)
 			}
 			matched[message] = true
+			events = append(events, responsesMessageDoneEvent(item.Raw, outputIndex, true))
+			continue
+		}
+		if needsDone != nil && needsDone(outputIndex, item) {
 			events = append(events, responsesMessageDoneEvent(item.Raw, outputIndex, true))
 			continue
 		}

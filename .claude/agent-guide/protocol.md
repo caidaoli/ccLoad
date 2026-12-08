@@ -2,6 +2,8 @@
 
 修改 Registry、跨协议转换或同步 CLIProxyAPI 时读取。文中的 `protocol/` 指 `internal/protocol/`，`builtin/` 指其中的 `builtin/` 子目录。
 
+- Codex 转 Chat 时，commentary 进入 `reasoning_content`，独立答案之间保留空行。已知 phase 的片段即时下发，未知 phase 的索引片段等到对应 item 或终态快照再确定归属，保留内容索引、引用位置及 `[DONE]`。Chat 转 Codex 时，唯一显式调用 ID 可跨消息匹配结果，缺 ID 仍限当前调用组。参照 CLIProxyAPI `93ee0b484`、`c8c22496b`。
+- Gemini 跨协议思考设置接受有效的 ProtoJSON 数字等级。无效或空值继续检查 SDK 别名和预算。Antigravity Chat 工具结果中的图片 data URL 写入所属 `functionResponse.parts`，原结果仍在 `functionResponse.response.result`。参照 CLIProxyAPI `34be002e5`、`9bc279ef4`。
 - 对照、移植或同步 CLIProxyAPI 上游版本必须使用仓库 Skill:Codex 调 `$sync-cliproxy-core`,Claude Code 调 `/sync-cliproxy-core`;一次操作固定同一上游 commit 区间,原子同步转换核心与全部已登记 provider adapter,并逐 commit 审查 executor/auth/handlers 的运行时修复;唯一 Skill 源码在 `.agents/skills/`,`.claude/skills/` 只放发现链接
 - `protocol/registry.go` 是唯一契约/调度边界:同协议原样透传;跨协议只走 `builtin/register.go` 注册的 12 个有向转换对
 - `system_one`(`RequestFamilySystemOne`,`/v1/systemone`)是第五种客户端协议,但只能同协议透传到 System One 渠道:不加入 `AllProtocols`/`IsValid`、转换对或 URL 协议声明

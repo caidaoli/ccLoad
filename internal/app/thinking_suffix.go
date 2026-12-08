@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -372,7 +373,7 @@ func applyGeminiThinking(body []byte, cfg thinking.ThinkingConfig, baseModel str
 }
 
 /**
- * @brief 在现有 Gemini 生成配置中写入等级或预算，清除各别名容器中的冲突设置。
+ * @brief 在现有 Gemini 生成配置中写入等级或预算，并合并同义容器。
  * @param body 客户端 Gemini 请求正文。
  * @param level 要写入的等级，为空时改写预算。
  * @param budget level 为空时使用的预算。
@@ -381,42 +382,75 @@ func applyGeminiThinking(body []byte, cfg thinking.ThinkingConfig, baseModel str
  */
 func writeGeminiThinking(body []byte, level string, budget int) ([]byte, error) {
 	root := gjson.ParseBytes(body)
-	generationKey := "generationConfig"
-	generation := root.Get(generationKey)
-	if snake := root.Get("generation_config"); !generation.IsObject() && snake.IsObject() {
-		generationKey, generation = "generation_config", snake
+	generationKey, generationAlias := "generationConfig", "generation_config"
+	generation, secondary := root.Get(generationKey), root.Get(generationAlias)
+	if !generation.IsObject() && secondary.IsObject() {
+		generationKey, generationAlias = generationAlias, generationKey
+		generation, secondary = secondary, generation
 	}
 
 	thinkingKey := "thinkingConfig"
 	levelKey, budgetKey := geminiThinkingLevelKey, geminiThinkingBudgetKey
 	if !generation.Get(thinkingKey).IsObject() && (generation.Get("thinking_config").IsObject() || generationKey == "generation_config") {
-		thinkingKey, levelKey, budgetKey = "thinking_config", "thinking_level", "thinking_budget"
+		thinkingKey = "thinking_config"
+		levelKey, budgetKey = "thinking_level", "thinking_budget"
 	}
 	key, value := levelKey, any(level)
 	if level == "" {
 		key, value = budgetKey, budget
 	}
+	thinkingFields := mergeGeminiConfigFields(
+		[]gjson.Result{
+			root.Get("generationConfig.thinkingConfig"), root.Get("generationConfig.thinking_config"),
+			root.Get("generation_config.thinking_config"), root.Get("generation_config.thinkingConfig"),
+		},
+		"thinkinglevel", "thinkingbudget",
+	)
+	thinkingFields[key] = value
+	// Codex also reads a legacy level directly from the generation config.
+	generationFields := mergeGeminiConfigFields([]gjson.Result{generation, secondary}, "thinkingconfig", "thinkinglevel")
+	generationFields[thinkingKey] = thinkingFields
+	out, err := sjson.SetBytes(body, generationKey, generationFields)
+	if err != nil {
+		return nil, err
+	}
+	return sjson.DeleteBytes(out, generationAlias)
+}
 
-	path := generationKey + "." + thinkingKey + "."
-	for _, generationAlias := range [...]string{"generationConfig", "generation_config"} {
-		gen := root.Get(generationAlias)
-		// Codex also reads a legacy level directly from the generation config.
-		for _, alias := range [...]string{geminiThinkingLevelKey, "thinking_level"} {
-			if gen.Get(alias).Exists() {
-				body = deleteJSONPath(body, generationAlias+"."+alias)
-			}
+/**
+ * @brief 合并 Gemini ProtoJSON 同义对象，优先使用靠前的对象中提供的字段。
+ * @param objects 按优先级排列的生成配置或思考配置。
+ * @param omit 将由调用方重写的字段名，使用小写且不带下划线。
+ * @return 合并后的字段保留原始 JSON 值。
+ */
+func mergeGeminiConfigFields(objects []gjson.Result, omit ...string) map[string]any {
+	type fieldValue struct {
+		key string
+		raw json.RawMessage
+	}
+	seen := make(map[string]struct{}, len(omit))
+	for _, key := range omit {
+		seen[key] = struct{}{}
+	}
+	merged := make(map[string]any)
+	for _, object := range objects {
+		if !object.IsObject() {
+			continue
 		}
-		for _, thinkingAlias := range [...]string{"thinkingConfig", "thinking_config"} {
-			config := gen.Get(thinkingAlias)
-			prefix := generationAlias + "." + thinkingAlias + "."
-			for _, alias := range [...]string{geminiThinkingLevelKey, "thinking_level", geminiThinkingBudgetKey, "thinking_budget"} {
-				if (prefix != path || alias != key) && config.Get(alias).Exists() {
-					body = deleteJSONPath(body, prefix+alias)
-				}
+		fields := make(map[string]fieldValue)
+		object.ForEach(func(key, value gjson.Result) bool {
+			field := strings.ReplaceAll(strings.ToLower(key.Str), "_", "")
+			if _, exists := seen[field]; !exists {
+				fields[field] = fieldValue{key.Str, json.RawMessage(value.Raw)}
 			}
+			return true
+		})
+		for field, value := range fields {
+			seen[field] = struct{}{}
+			merged[value.key] = value.raw
 		}
 	}
-	return sjson.SetBytes(body, path+key, value)
+	return merged
 }
 
 /**

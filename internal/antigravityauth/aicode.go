@@ -118,22 +118,18 @@ func IsAICodeScopeError(status int, body []byte) bool {
 	if status == http.StatusBadRequest && errNode.Type == gjson.String {
 		return errNode.String() == "invalid_scope"
 	}
-	if !errNode.IsObject() {
-		errNode = gjson.GetBytes(body, "response.error")
-	}
-	if !errNode.IsObject() {
-		return false
-	}
 	found := false
-	for _, detail := range errNode.Get("details").Array() {
-		if detail.Get("@type").String() != "type.googleapis.com/google.rpc.ErrorInfo" {
-			continue
-		}
-		switch detail.Get("reason").String() {
-		case "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "INVALID_SCOPE":
-			found = true
-		default:
-			return false
+	for failure := range RPCErrorObjects(body) {
+		for _, detail := range failure.Get("details").Array() {
+			if detail.Get("@type").Str != "type.googleapis.com/google.rpc.ErrorInfo" {
+				continue
+			}
+			switch detail.Get("reason").Str {
+			case "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "INVALID_SCOPE":
+				found = true
+			default:
+				return false
+			}
 		}
 	}
 	return found

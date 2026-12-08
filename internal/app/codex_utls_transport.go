@@ -361,9 +361,6 @@ var (
 		"Authorization",
 		"Content-Type",
 		"User-Agent",
-		"X-Claude-Code-Prompt-Id",
-		"X-Claude-Code-Request-Class",
-		"X-Claude-Code-Sandy-Plover",
 		"X-Claude-Code-Session-Id",
 		"X-Stainless-Arch",
 		"X-Stainless-Lang",
@@ -373,7 +370,11 @@ var (
 		"X-Stainless-Runtime",
 		"X-Stainless-Runtime-Version",
 		"X-Stainless-Timeout",
-	}, anthropicClaudeCodeLowercaseHeaderOrder, anthropicClaudeCodeHeaderOrderTail)
+	}, anthropicClaudeCodeLowercaseHeaderOrder, []string{
+		"x-claude-code-prompt-id",
+		"x-claude-code-request-class",
+		"x-claude-code-sandy-plover",
+	}, anthropicClaudeCodeHeaderOrderTail)
 	anthropicClaudeCodeCountTokensHeaderOrder = slices.Concat([]string{
 		"Accept",
 		"Authorization",

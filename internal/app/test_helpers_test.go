@@ -728,6 +728,7 @@ func newTestServer(s *Server) *Server {
 	}
 	if s.anthropicCredentials == nil {
 		s.anthropicCredentials = newAnthropicCredentialManager(s.anthropicService, s.store, s.getClientForChannel, invalidateChannelList)
+		s.anthropicCredentials.disableAccountOnHold = s.disableTerminalOAuthCredential
 	}
 	if s.zaiService == nil {
 		s.zaiService = zaiauth.NewService(s.client)

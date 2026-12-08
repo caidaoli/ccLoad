@@ -2,16 +2,13 @@ package antigravityauth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/MoeForge/moego/ojson"
@@ -254,38 +251,11 @@ func (s *Service) getAICodeMetadata(ctx context.Context, endpoint, accessToken, 
 	if IsAICodeScopeError(resp.StatusCode, body) {
 		return nil, ErrAICodeScopeMissing
 	}
-	/**
-	 * @brief Google RPC error fields used to classify failed AICode metadata requests.
-	 */
-	type rpcError struct {
-		Code   int    `json:"code"`   ///< Google RPC or HTTP error code.
-		Status string `json:"status"` ///< Canonical Google RPC status name.
+	if failure := metadataRPCFailure(resp.StatusCode, resp.Header, body); failure != nil {
+		return nil, failure
 	}
-	var metadata struct {
-		Error    *rpcError `json:"error"`
-		Response struct {
-			Error *rpcError `json:"error"`
-		} `json:"response"`
-	}
-	decodeErr := json.Unmarshal(body, &metadata)
-	failure := metadata.Error
-	if failure == nil {
-		failure = metadata.Response.Error
-	}
-	retryAfter := antigravityRetryAfter(resp.Header, time.Now())
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		status := ""
-		if failure != nil {
-			status = failure.Status
-		}
-		return nil, &MetadataError{HTTPStatus: resp.StatusCode, Code: status, retryAfter: retryAfter}
-	}
-	if decodeErr != nil {
-		return nil, fmt.Errorf("aicode: invalid metadata response: %w", decodeErr)
-	}
-	if failure != nil {
-		upstreamStatus := googleRPCErrorStatus(failure.Code, failure.Status)
-		return nil, &MetadataError{HTTPStatus: upstreamStatus, Code: failure.Status, retryAfter: retryAfter}
+	if !ojson.ValidBytes(body) || !ojson.ParseBytes(body).IsObject() {
+		return nil, errors.New("aicode: invalid metadata response")
 	}
 	return body, nil
 }

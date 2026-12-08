@@ -3802,7 +3802,11 @@ func TestNativeCodexWebsocketWindowHeaderRules(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			rules := []model.CustomHeaderRule{{Action: model.RuleActionAppend, Name: "X-Configured", Value: "once"}}
+			rules := []model.CustomHeaderRule{
+				{Action: model.RuleActionAppend, Name: "X-Configured", Value: "once"},
+				{Action: model.RuleActionRemove, Name: "X-Codex-Exclude-Stream-Fields"},
+				{Action: model.RuleActionRemove, Name: "X-Codex-Beta-Features"},
+			}
 			if tc.action != "" {
 				rules = append(rules, model.CustomHeaderRule{
 					Action: tc.action, Name: "x-codex-window-id", Value: "configured-window:0",
@@ -3813,7 +3817,10 @@ func TestNativeCodexWebsocketWindowHeaderRules(t *testing.T) {
 				customRequestRules: &model.CustomRequestRules{Headers: rules},
 			}}, map[int]string{0: upstream.URL})
 			downstream := dialResponsesWebsocketWithTokenAndHeaders(t, env.engine, "test-api-key", http.Header{
-				"X-Codex-Window-Id": {"019a3c5e-7f21-7c3a-9b4d-2f6e8a1c0d11:0"},
+				"X-Codex-Window-Id":             {"019a3c5e-7f21-7c3a-9b4d-2f6e8a1c0d11:0"},
+				"X-Codex-Exclude":               {"first", " ", "second"},
+				"X-Codex-Exclude-Stream-Fields": {"response.output"},
+				"X-Codex-Beta-Features":         {"client-feature"},
 			})
 			if err := downstream.WriteJSON(map[string]any{
 				"type": "response.create", "model": "gpt-test", "input": []any{},
@@ -3827,6 +3834,12 @@ func TestNativeCodexWebsocketWindowHeaderRules(t *testing.T) {
 			}
 			if !slices.Equal(got.Values("X-Configured"), []string{"once"}) {
 				t.Errorf("unrelated header rules applied more than once: %v", got.Values("X-Configured"))
+			}
+			if !slices.Equal(got.Values("X-Codex-Exclude"), []string{"first", "second"}) || len(got.Values("X-Codex-Exclude-Stream-Fields")) != 0 {
+				t.Errorf("unexpected exclusion headers after applying channel rules: %v", got)
+			}
+			if got.Get("X-Codex-Beta-Features") != "" {
+				t.Errorf("removed Codex beta header reached the WebSocket upstream: %v", got)
 			}
 		})
 	}
@@ -6244,6 +6257,116 @@ func TestResponsesWebsocketMapsFinal429To503ForCodexRetry(t *testing.T) {
 	}
 	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseInternalServerErr) {
 		t.Fatalf("websocket close error=%v, want 1011", err)
+	}
+}
+
+/**
+ * @brief 验证池级 Retry-After 取代 Responses WebSocket 错误对象中的凭证级提示。
+ * @param t 测试上下文。
+ */
+func TestResponsesWebsocketReplacesStaleRetryAfter(t *testing.T) {
+	t.Parallel()
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			t.Parallel()
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				const detail = `{"type":"rate_limit_error","code":"subscription_sharing_usage_limit_exceeded","message":"shared limit","resets_in_seconds":147,"headers":{"rEtRy-AfTeR":"1","retry-after-ms":1000,"x-request-id":"req-keep"}}`
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: "+`{"type":"response.failed","status":"429","response":{"status":"failed","error":`+detail+"}}\n\n")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After-Ms", "1000")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":`+detail+"}")
+			}))
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "ws-pool-retry", upstreamProtocol: "codex", models: "gpt-test", apiKey: "primary",
+			}}, map[int]string{0: upstream.URL})
+			conn := dialResponsesWebsocket(t, env.engine)
+			if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.WriteJSON(map[string]any{"type": "response.create", "model": "gpt-test", "input": "hi"}); err != nil {
+				t.Fatal(err)
+			}
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := gjson.ParseBytes(payload)
+			remaining := event.Get("headers.Retry-After").Int()
+			status := event.Get("status")
+			if event.Get("type").Str != "error" || status.Type != gjson.Number || status.Int() != http.StatusTooManyRequests ||
+				remaining < 145 || remaining > 147 ||
+				event.Get("error.code").Str != "subscription_sharing_usage_limit_exceeded" ||
+				event.Get("error.headers.Retry-After").Int() != remaining ||
+				event.Get("headers.Retry-After-Ms").Exists() ||
+				event.Get("error.headers.retry-after-ms").Exists() ||
+				event.Get("error.headers.rEtRy-AfTeR").Exists() ||
+				event.Get("error.headers.x-request-id").Str != "req-keep" {
+				t.Fatalf("unexpected error event: %s", payload)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 Antigravity 403 TOS 拒绝能在有无部分输出时终结 Responses WebSocket 回合。
+ * @param t 测试上下文。
+ */
+func TestResponsesWebsocketAntigravityTOSViolation(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"http", "sse", "sse after output"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				const failure = `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Account suspended","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION_CONTACT_SUPPORT","metadata":{"appeal_url":"https://support.google.com/test?Plt=private-appeal&hl=en","internal":"do-not-forward"}}]}}`
+				if phase == "http" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, failure)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				if phase == "sse after output" {
+					_, _ = io.WriteString(w, "data: "+`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}}`+"\n\n")
+					w.(http.Flusher).Flush()
+				}
+				_, _ = io.WriteString(w, "data: "+failure+"\n\n")
+			}))
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "ws-tos", upstreamProtocol: "gemini", models: "gemini-3-flash",
+				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-ws-tos"),
+			}}, map[int]string{0: upstream.URL})
+			conn := dialResponsesWebsocket(t, env.engine)
+			if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.WriteJSON(map[string]any{"type": "response.create", "model": "gemini-3-flash", "input": "hi"}); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "sse after output" {
+				if delta := readWebsocketUntilType(t, conn, "response.output_text.delta"); delta["delta"] != "partial" {
+					t.Fatalf("output delta=%v", delta)
+				}
+			}
+			var event map[string]any
+			if err := conn.ReadJSON(&event); err != nil {
+				t.Fatal(err)
+			}
+			detail, _ := event["error"].(map[string]any)
+			if event["type"] != "error" || event["status"] != float64(http.StatusForbidden) || detail["code"] != "tos_violation" ||
+				detail["type"] != "permission_error" || detail["retryable"] != false ||
+				detail["appeal_url"] != "https://support.google.com/test?Plt=%5BREDACTED%5D&hl=en" || detail["details"] != nil {
+				t.Fatalf("TOS error=%v", event)
+			}
+			configs, err := env.store.ListConfigs(t.Context())
+			if err != nil || len(configs) != 1 || configs[0].Enabled {
+				t.Fatalf("TOS channel config=%v err=%v", configs, err)
+			}
+		})
 	}
 }
 

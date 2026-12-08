@@ -25,6 +25,8 @@
 
 ## 故障切换(`util/classifier.go` + `cooldown/detection.go`)
 
+- Codex 的 `subscription_sharing_usage_limit_exceeded` 在 HTTP、SSE 和原生 WebSocket 中按 429 冷却整个凭据，保留有效的配额恢复提示。已有语义输出时交付错误终态，未输出时可切换候选。Responses WebSocket 对这一错误统一交付带 `status:429` 的 `error` 事件。全部候选冷却时顶层及已有嵌套提示统一为最早恢复时间，去掉过期的毫秒重试提示。参照 CLIProxyAPI `4b6f627dd`、`187dc5e6f`。
+- Gemini 终态检查覆盖全部候选，兼容两种字段拼写并忽略占位结束原因。确认的 Antigravity 403 TOS 拒绝在 WebSocket 上以 `tos_violation` 终结回合，停用被拒账号，并在合法申诉地址中遮蔽申诉令牌。参照 CLIProxyAPI `7f09ac5ed`、`7d3e9b880`。
 - 启用渠道中找不到请求模型时，HTTP 代理和 Responses WebSocket 回合返回 404；OpenAI/Responses 的错误码为 `model_not_found`。已配置模型因冷却等限制没有可用候选时返回 503。普通模型使用路由的精确或模糊匹配，System One 只查其专属模型池。
 - OpenAI Chat 的空角色帧、仅含用量的帧以及单独的 `[DONE]` 都不能证明已经生成回答；尚无内容、思考、工具调用或明确结束原因时，保留换渠机会。空正文带 `finish_reason=stop` 是有效结果。
 - sub2api 的 Anthropic `403 permission_error` 明确返回 `This group does not allow /v1/messages dispatch` 时，自动协议回退只对本次请求尝试同一 Key 的其他候选协议，不写渠道共享的协议能力缓存。

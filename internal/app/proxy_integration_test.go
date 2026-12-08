@@ -2326,6 +2326,51 @@ func TestProxy_AnthropicOAuthPreservesRelayedClaudeCodeRequest(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证上游确认账号冻结后跳过仍未到期的旧令牌，并切换到其他渠道。
+ * @param t 当前测试上下文。
+ */
+func TestProxy_AnthropicOAuthAccountOnHoldFailsOver(t *testing.T) {
+	t.Parallel()
+	credentialJSON, err := (&anthropicauth.Credential{
+		Type: anthropicauth.ChannelType, AccessToken: "held-access", RefreshToken: "held-refresh",
+		Expired: time.Now().Add(time.Minute).UTC().Format(time.RFC3339), AccountUUID: anthropicProxyTestAccountUUID,
+	}).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "held-account", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", authType: model.AuthTypeAnthropicOAuth, oauthCredential: credentialJSON},
+		{name: "fallback-account", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6"},
+	}, map[int]string{0: "https://api.anthropic.com", 1: "https://fallback.example"})
+	env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "platform.claude.com":
+			return jsonResponseStatus(r, http.StatusBadRequest, `{"error":"invalid_grant","error_uri":"https://claude.ai/restricted"}`)
+		case "fallback.example":
+			return jsonResponseStatus(r, http.StatusOK,
+				`{"id":"fallback","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+		default:
+			t.Errorf("proxy forwarded the held access token to %s", r.URL.Host)
+			return jsonResponseStatus(r, http.StatusUnauthorized, `{"error":{"type":"authentication_error"}}`)
+		}
+	})}
+	response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+		"model": "claude-sonnet-4-6", "max_tokens": 64,
+		"messages": []any{map[string]any{"role": "user", "content": "hello"}},
+	}, nil)
+	if response.Code != http.StatusOK || gjson.Get(response.Body.String(), "id").String() != "fallback" {
+		t.Fatalf("status=%d body=%s, want fallback response", response.Code, response.Body.String())
+	}
+	held, err := env.store.GetConfig(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.Enabled || held.OAuthCredential != credentialJSON {
+		t.Fatalf("held channel enabled=%t, credential matches original=%t", held.Enabled, held.OAuthCredential == credentialJSON)
+	}
+}
+
 func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t *testing.T) {
 	t.Parallel()
 	newerVersion := anthropicTestCLIVersion(t, 0, 0, 1)
@@ -4475,6 +4520,8 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 		{name: "invalid retry info falls back", details: retry + `"invalid"}`, header: "93", modelDelay: 93 * time.Second, standard: 1, wantStatus: 429},
 		{name: "body retry info has priority", details: retry + `"8s"}`, header: "90", modelDelay: 8 * time.Second, standard: 1, wantStatus: 429},
 		{name: "body message has priority", message: "Please retry in 9s.", header: "90", modelDelay: 9 * time.Second, standard: 1, wantStatus: 429},
+		{name: "body reset message has priority", message: "Quota resets in 9s.", header: "90", modelDelay: 9 * time.Second, standard: 1, wantStatus: 429},
+		{name: "localized retry message has priority", details: rate + "," + `{"@type":"type.googleapis.com/google.rpc.LocalizedMessage","message":"Quota reset in 12s."}`, header: "90", modelDelay: 12 * time.Second, standard: 1, wantStatus: 429},
 		{name: "zero HTTP hint has no cooldown", header: "0", standard: 1, wantStatus: 429},
 		{name: "zero HTTP hint triggers bounded typed rate retry", details: rate, header: "0", standard: 2, wantStatus: 429},
 		{name: "zero body delay beats HTTP hint", details: rate + "," + retry + `" 0S "}`, header: "90", standard: 2, wantStatus: 429},
@@ -4490,6 +4537,7 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 		{name: "untyped quota does not authorize paid fallback", details: `{"reason":"QUOTA_EXHAUSTED"}`, header: "90", modelDelay: 90 * time.Second, standard: 1, wantStatus: 429},
 		{name: "paid rate limit uses header without depleting credits", details: rate, header: "90", modelDelay: 90 * time.Second, paidOnly: true, paid: 1, wantStatus: 429, keepChannelReady: true},
 		{name: "paid balance exhaustion only changes credits", details: balance, header: "90", paidOnly: true, paid: 1, wantStatus: 429, balanceExhausted: true},
+		{name: "paid prepaid balance exhaustion", details: `{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PREPAID_BALANCE_EXCEEDED"}`, header: "90", paidOnly: true, paid: 1, wantStatus: 429, balanceExhausted: true},
 		{name: "SSE ignores establishment header", details: quota, header: "90", quotaDelay: time.Minute, sse: true, standard: 1, paid: 1, wantStatus: 200},
 		{name: "HTTP 200 ignores header for embedded quota error", details: quota, header: "90", quotaDelay: time.Minute, inBand: true, standard: 1, paid: 1, wantStatus: 200},
 		{name: "HTTP 200 uses body retry info for embedded rate error", details: rate + "," + retry + `"8s"}`, header: "90", modelDelay: 8 * time.Second, inBand: true, standard: 1, wantStatus: 429, keepChannelReady: true},
@@ -5245,6 +5293,8 @@ func TestProxy_GeminiThinkingOnTranslatedRoutes(t *testing.T) {
 	}{
 		{name: "active Claude opt in", model: "claude-sonnet-4-6", upstream: "anthropic", config: `"thinking_level":"high","include_thoughts":true`, mode: "adaptive", effort: "high", display: "summarized"},
 		{name: "legacy Claude manual high", model: "claude-sonnet-4-5-20250929", upstream: "anthropic", config: `"thinking_level":"HIGH"`, mode: "enabled", budget: 24576},
+		{name: "numeric Gemini level selects Claude adaptive effort", model: "claude-sonnet-4-6", upstream: "anthropic", config: `"thinking_level":3,"thinking_budget":1024`, mode: "adaptive", effort: "high"},
+		{name: "unknown numeric Gemini level preserves budget", model: "claude-haiku-4-5-20251001", upstream: "anthropic", config: `"thinking_level":99,"thinking_budget":1024`, mode: "enabled", budget: 1024},
 		{name: "legacy Claude budget in alternate thinking config", model: "claude-haiku-4-5-20251001", upstream: "anthropic", config: `"include_thoughts":false`, snakeThinking: `{"thinking_budget":1024}`, mode: "enabled", budget: 1024, display: "omitted"},
 		{name: "Opus native xhigh", model: "claude-opus-5-5", upstream: "anthropic", config: `"thinking_level":"XHIGH"`, mode: "adaptive", effort: "xhigh"},
 		{name: "suffix keeps Claude xhigh", model: "claude-opus-4-7", upstream: "anthropic", suffix: "(xhigh)", config: `"thinking_level":"low"`, mode: "adaptive", effort: "xhigh"},
@@ -5266,9 +5316,12 @@ func TestProxy_GeminiThinkingOnTranslatedRoutes(t *testing.T) {
 		{name: "Responses omitted flag keeps auto", model: "gpt-5.4", upstream: "codex", effort: "medium", summary: "auto"},
 		{name: "Responses explicit auto budget omits effort", model: "gpt-5.4", upstream: "codex", config: `"include_thoughts":true`, snakeThinking: `{"thinking_budget":-1}`, summary: "auto"},
 		{name: "Chat explicit auto level omits effort", model: "gpt-5.4", upstream: "openai", config: `"thinking_level":"AUTO"`},
+		{name: "Chat resolves numeric Gemini level through null alias", model: "gpt-5.4", upstream: "openai", config: `"thinkingLevel":null,"thinking_level":3e0`, effort: "high"},
 		{name: "Responses explicit true keeps auto", model: "gpt-5.4", upstream: "codex", config: `"include_thoughts":true`, effort: "medium", summary: "auto"},
 		{name: "Responses explicit false omits summary", model: "gpt-5.4", upstream: "codex", config: `"thinking_level":"high","include_thoughts":false`, effort: "high"},
 		{name: "Responses visibility in alternate generation config", model: "gpt-5.4", upstream: "codex", config: `"include_thoughts":false`, canonicalGeneration: `{"thinkingConfig":{"thinkingLevel":"high"}}`, effort: "high"},
+		{name: "Responses resolves numeric Gemini level through unspecified alias", model: "gpt-5.4", upstream: "codex", config: `"thinking_level":100,"include_thoughts":false`, canonicalGeneration: `{"thinkingConfig":{"thinkingLevel":0}}`, effort: "xhigh"},
+		{name: "Responses rejects rounded fractional Gemini level", model: "gpt-5.4", upstream: "codex", config: `"thinkingLevel":3.0000000000000000001,"thinking_budget":-1`, summary: "auto"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wireBodies := make(chan []byte, 1)
@@ -11394,10 +11447,14 @@ func TestProxy_CodexBillingQuotaFailure(t *testing.T) {
 		name, code string
 		httpStatus int
 		committed  bool
+		reset      int
 	}{
-		{"HTTP 400 with quota code", "insufficient_quota", http.StatusBadRequest, false},
-		{"SSE with metadata only", "credit_balance_exhausted", http.StatusOK, false},
-		{"SSE with output", "insufficient_quota", http.StatusOK, true},
+		{"HTTP 400 with quota code", "insufficient_quota", http.StatusBadRequest, false, 0},
+		{"SSE with metadata only", "credit_balance_exhausted", http.StatusOK, false, 0},
+		{"SSE with output", "insufficient_quota", http.StatusOK, true, 0},
+		{"HTTP subscription sharing limit", "subscription_sharing_usage_limit_exceeded", http.StatusBadRequest, false, 147},
+		{"SSE subscription sharing limit", "subscription_sharing_usage_limit_exceeded", http.StatusOK, false, 147},
+		{"SSE subscription sharing limit after output", "subscription_sharing_usage_limit_exceeded", http.StatusOK, true, 147},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -11407,7 +11464,7 @@ func TestProxy_CodexBillingQuotaFailure(t *testing.T) {
 				if tc.httpStatus != http.StatusOK {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(tc.httpStatus)
-					_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":"account cannot pay"}}`, tc.code)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":"account quota reached","resets_in_seconds":%d}}`, tc.code, tc.reset)
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -11417,7 +11474,7 @@ func TestProxy_CodexBillingQuotaFailure(t *testing.T) {
 					_, _ = io.WriteString(w, "data: "+`{"type":"response.output_text.delta","delta":"partial"}`+"\n\n")
 					w.(http.Flusher).Flush()
 				}
-				_, _ = fmt.Fprintf(w, "data: "+`{"type":"response.failed","response":{"status":"failed","error":{"code":%q,"message":"account cannot pay"}}}`+"\n\n", tc.code)
+				_, _ = fmt.Fprintf(w, "data: "+`{"type":"response.failed","response":{"status":"failed","error":{"code":%q,"message":"account quota reached","resets_in_seconds":%d}}}`+"\n\n", tc.code, tc.reset)
 			}))
 			backup := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				backupCalls.Add(1)
@@ -11451,6 +11508,12 @@ func TestProxy_CodexBillingQuotaFailure(t *testing.T) {
 			keyCooldowns, err := env.store.GetAllKeyCooldowns(t.Context())
 			if err != nil || !keyCooldowns[primaryID][0].After(time.Now()) {
 				t.Fatalf("Key cooldowns=%v err=%v", keyCooldowns, err)
+			}
+			if tc.reset > 0 {
+				left := time.Until(keyCooldowns[primaryID][0])
+				if want := time.Duration(tc.reset) * time.Second; left < want-3*time.Second || left > want {
+					t.Fatalf("Key cooldown remaining=%v, want approximately %v", left, want)
+				}
 			}
 			modelCooldowns, err := env.store.GetAllModelCooldowns(t.Context())
 			if err != nil || len(modelCooldowns[primaryID]) != 0 {

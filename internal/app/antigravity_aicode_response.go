@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/config"
+	cliproxycommon "ccLoad/internal/protocol/cliproxy/common"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/tidwall/gjson"
@@ -201,6 +203,7 @@ func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bo
 				multipleCandidates = multipleCandidates || seenInFrame || index != firstCandidateIndex
 				seenInFrame = true
 				path := "response.candidates." + strconv.Itoa(position) + "."
+				_, terminal := cliproxycommon.AntigravityCandidateTerminalFinishReason(candidate)
 				if candidate.Get("continuationToken").Exists() || candidate.Get("continuation_token").Exists() {
 					if token := strings.TrimSpace(aicodeResponseField(candidate, "continuationToken", "continuation_token").Str); token != "" {
 						leg.token = strings.Clone(token)
@@ -209,14 +212,16 @@ func runAICodeResponse(ctx context.Context, initial *http.Response, streaming bo
 						return err
 					}
 				}
-				reason := strings.TrimSpace(aicodeResponseField(candidate, "finishReason", "finish_reason").Str)
-				if strings.EqualFold(reason, "CONTINUATION") {
-					leg.continuation = true
+				reason := aicodeResponseField(candidate, "finishReason", "finish_reason")
+				if terminal {
+					leg.terminal = true
+				} else if reason.Exists() {
+					if strings.EqualFold(strings.TrimSpace(reason.Str), "CONTINUATION") {
+						leg.continuation = true
+					}
 					if err := removeAICodeCandidateFields(doc, path, "finishReason", "finish_reason"); err != nil {
 						return err
 					}
-				} else if reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
-					leg.terminal = true
 				}
 			}
 			if multipleCandidates && (segment > 1 || leg.continuation || leg.token != "") {
@@ -377,12 +382,7 @@ func normalizeAICodeResponse(raw []byte) []byte {
 		return nil
 	}
 	root := ojson.ParseBytes(raw)
-	if root.IsArray() {
-		if item := root.Get("0"); item.Get("error").IsObject() {
-			return aicodeErrorPayload([]byte(item.Raw), 0)
-		}
-	}
-	if root.Get("error").IsObject() || root.Get("response.error").IsObject() {
+	if _, ok := firstAntigravityRPCError(raw); ok {
 		return aicodeErrorPayload(raw, 0)
 	}
 	if root.Get("response").IsObject() || !root.IsObject() {
@@ -509,16 +509,9 @@ func normalizeAICodeSafetyRatings(doc *ojson.Doc, prefix string, parent ojson.Re
  * @return 带 HTTP code、RPC status 及原始错误详情的 JSON 对象。
  */
 func aicodeErrorPayload(raw []byte, httpStatus int) []byte {
-	root := ojson.ParseBytes(raw)
-	if root.IsArray() {
-		root = root.Get("0")
-	}
-	detail := root.Get("error")
-	if !detail.IsObject() {
-		detail = root.Get("response.error")
-	}
+	detail, found := firstAntigravityRPCError(raw)
 	doc := ojson.NewDocString(`{"error":{}}`)
-	if detail.IsObject() {
+	if found {
 		_ = doc.SetRaw("error", detail.Raw)
 	} else {
 		_ = doc.Set("error.message", http.StatusText(httpStatus))
@@ -534,6 +527,19 @@ func aicodeErrorPayload(raw []byte, httpStatus int) []byte {
 	_ = doc.Set("error.code", httpStatus)
 	_ = doc.Set("error.status", status)
 	return doc.Bytes()
+}
+
+/**
+ * @brief 取得分段生成返回的首个 RPC 错误。
+ * @param raw 上游 JSON 载荷。
+ * @return 原始错误对象。
+ * @return 存在错误信封时为 true。
+ */
+func firstAntigravityRPCError(raw []byte) (gjson.Result, bool) {
+	for failure := range antigravityauth.RPCErrorObjects(raw) {
+		return failure, true
+	}
+	return gjson.Result{}, false
 }
 
 /**

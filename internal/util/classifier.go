@@ -604,14 +604,32 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 		}
 	}
 
-	if statusCode == http.StatusTooManyRequests && IsBillingQuotaError(responseBody) {
-		classification := HTTPResponseClassification{
-			Level:             ErrorLevelKey,
-			CredentialScoped:  true,
-			KeyCooldownReason: "billing_quota",
+	if statusCode == http.StatusTooManyRequests {
+		if quota, reason := accountQuotaError(responseBody); reason != "" {
+			classification := HTTPResponseClassification{
+				Level:             ErrorLevelKey,
+				CredentialScoped:  true,
+				KeyCooldownReason: reason,
+			}
+			if reason == CodexSubscriptionSharingQuotaCode {
+				// An absolute reset does not move when the same error is retried.
+				resetsAt := quota.Get("resets_at").Int()
+				resetsIn := quota.Get("resets_in_seconds").Int()
+				root := gjson.ParseBytes(responseBody)
+				classification.KeyCooldownUntil, classification.HasKeyCooldownUntil = parseStructuredCooldownUntil(structuredQuotaError{
+					resetsAt: coalesceInt64(resetsAt, root.Get("resets_at").Int()),
+				}, now)
+				if !classification.HasKeyCooldownUntil {
+					classification.KeyCooldownUntil, classification.HasKeyCooldownUntil = parseStructuredCooldownUntil(structuredQuotaError{
+						resetSeconds: coalesceInt64(resetsIn, root.Get("resets_in_seconds").Int()),
+					}, now)
+				}
+			}
+			if !classification.HasKeyCooldownUntil {
+				classification.KeyCooldownUntil, classification.HasKeyCooldownUntil = ParseRetryAfter(headers, now)
+			}
+			return classification
 		}
-		classification.KeyCooldownUntil, classification.HasKeyCooldownUntil = ParseRetryAfter(headers, now)
-		return classification
 	}
 
 	// [INFO] 特殊处理：检测1308错误（可能以SSE error事件形式出现，HTTP状态码是200）
@@ -887,25 +905,44 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 }
 
 /**
- * @brief 判断结构化错误是否表示 OpenAI API 账单余额或配额耗尽。
- * @param body 上游 HTTP、SSE 或 WebSocket 错误 JSON。
- * @return 顶层或错误对象含账单配额错误码时为 true。
+ * @brief Codex 报告 ChatGPT 订阅共享用量耗尽的错误码。
  */
-func IsBillingQuotaError(body []byte) bool {
+const CodexSubscriptionSharingQuotaCode = "subscription_sharing_usage_limit_exceeded"
+
+/**
+ * @brief 获取 OpenAI 或 Codex 结构化凭证额度错误的冷却原因。
+ * @param body 上游 HTTP、SSE 或 WebSocket 错误 JSON。
+ * @return 账单或订阅共享用量的冷却原因；其他错误返回空字符串。
+ */
+func AccountQuotaErrorReason(body []byte) string {
+	_, reason := accountQuotaError(body)
+	return reason
+}
+
+/**
+ * @brief 识别凭证级额度的错误对象，供 HTTP 状态与冷却时间共同使用。
+ * @param body 上游错误 JSON。
+ * @return 携带额度错误码的对象；未匹配时为零值。
+ * @return 冷却原因；未匹配时为空。
+ */
+func accountQuotaError(body []byte) (gjson.Result, string) {
 	if !gjson.ValidBytes(body) {
-		return false
+		return gjson.Result{}, ""
 	}
-	for _, path := range [...]string{"", "error.", "body.error.", "response.error."} {
-		code := gjson.GetBytes(body, path+"code").Str
+	root := gjson.ParseBytes(body)
+	for _, quota := range [...]gjson.Result{root, root.Get("error"), root.Get("body.error"), root.Get("response.error")} {
+		code := quota.Get("code").Str
 		switch strings.ToLower(strings.TrimSpace(code)) {
 		case "insufficient_quota", "credit_balance_exhausted":
-			return true
+			return quota, "billing_quota"
+		case CodexSubscriptionSharingQuotaCode:
+			return quota, CodexSubscriptionSharingQuotaCode
 		}
-		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, path+"type").Str), "insufficient_quota") {
-			return true
+		if strings.EqualFold(strings.TrimSpace(quota.Get("type").Str), "insufficient_quota") {
+			return quota, "billing_quota"
 		}
 	}
-	return false
+	return gjson.Result{}, ""
 }
 
 // IsTransientCapacityError recognizes structured turn/model admission failures.

@@ -400,7 +400,7 @@ func TestServiceProjectDiscoveryInBandRPCError(t *testing.T) {
 		}
 		w.Header().Set("Retry-After", "1")
 		w.Header().Set("Retry-After-Ms", "5000")
-		_, _ = io.WriteString(w, `{"error":{"code":8,"status":"RESOURCE_EXHAUSTED"}}`)
+		_, _ = io.WriteString(w, `[{"response":{}},{"response":{"error":{"code":8,"status":"RESOURCE_EXHAUSTED"}}}]`)
 	}))
 	defer server.Close()
 	start := time.Now()

@@ -66,6 +66,7 @@
 
 ## Codex
 
+- HTTP 与 WebSocket 保留 Codex 重复的排除头，并按最终渠道规则处理 beta、thread 和排除头。WebSocket 的 `Window-Id` 仍由渠道规则显式提供。参照 CLIProxyAPI `b2e9927fc`。
 - **原生 Responses 推理等级**（`codex_wire.go`，参照 CLIProxyAPI `f03f4cd8b0825cc71a7eb5c85c876668160a36e3`）：仅 Codex OAuth 的 HTTP/WS 共用最终化按实际上游模型的已知等级校验顶层 `reasoning.effort` 及每条 `input[].type=configuration_update` 的等级，不合并或提升中途配置。支持的值保留；不支持的 `none` 取最低可用档，其他已知档位沿用最近等级裁剪。原生正文中的 `auto` 沿用上游兼容策略映射到 medium 再按能力裁剪，不能删除更新项的 effort 而丢掉这次变更；该策略不代表模型默认等级。模型名 `(auto)` 后缀仍在此前删除基线 effort、交回默认行为。保留 reasoning 的其他字段；缺失字段、未知模型/能力和未知等级字符串不补默认值；API Key 原生 Responses 不应用此规则。处理早于渠道 BodyRules，显式规则仍可覆盖。
 
 - **后台生图实际格式** (`admin_testing_image.go`)：成功结果的格式以可识别图片字节优先，再采用单图或顶层上游声明；不从请求 `output_format` 推断实际输出。下载按单图MIME/格式生成链接与扩展名；未知格式不在响应中伪造声明。格式不符仍保留成功、usage及费用，不重新生成。
@@ -149,6 +150,8 @@
 
 ## Antigravity
 
+- 结构化 RPC 错误支持数组中的错误对象、两种字段拼写和扁平 details。限流采用结构化提示后再读正文和本地化重试提示，积分耗尽只按明确的余额原因记录。AICode 聚合保留真实终态与模型输出，尾部占位原因无法覆盖已有终态。参照 CLIProxyAPI `60be7d9ea`、`c06193870`、`0b5e85c4f`、`78cb8cb4d`、`3ef605182`、`aa1decff9`、`a9eeb938c`、`720de54a1`。
+- Claude 模型的结构化输出政策接受有空白的工具模式及数值枚举。AICode 的 `request_type` 别名参与搜索判定，思考等级在空别名后继续查找有效值。参照 CLIProxyAPI `51bc9b0d2`、`424368255`。
 - `gemini-4-neon-xhigh` 的账号发现与出站思考等级共用 Antigravity 静态目录。目录提供 low、medium、high、xhigh 四档，按 Antigravity 公布的 512K 记为 524288 上下文，单段输出参照 Neon 的 Google Cloud 规格记为 65536。[Antigravity 模型规格](https://antigravity.google/docs/models/#gemini-4-neon) · [Google Cloud 单段输出规格](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon)
 
 - **客户端身份中和**（`antigravity_wire.go:rewriteAntigravitySystemInstruction`）：普通代理与管理测试在出站 `systemInstruction` 字符串或 `parts[].text` 的开头中和 Claude Code、Claude Agent SDK、Codex/GPT、Pi、DeepSeek Harness、Hermes/Nous Research、ZCode 的已复现开场白，再执行精确句改写与既有敏感词混淆；参考 sub2api `530c5e3a4f9c73ca2b0881191d0ef8e0d82c5484` 的 `NeutralizeSystemIdentity` 身份匹配分支及 [Pi #8791](https://github.com/Wei-Shaw/sub2api/issues/8791)、[DeepSeek 对照](https://github.com/router-for-me/CLIProxyAPI/issues/7553#issuecomment-6888978152)、[Hermes 原生对照](https://github.com/router-for-me/CLIProxyAPI/issues/4696#issuecomment-5149215145)。替换为 `You are an AI agent.`，逗号延续句不加句点，保留后续指令；不匹配正文提及、后续行或产品名后缀，不改用户消息、工具及其他提供商。空敏感词列表只关闭混淆，身份中和仍生效；不添加配置项或遇到 429 后改写重试。2026-11-15 同账号同请求实测：Anthropic 测试模板身份句即使插入 U+034F 仍返回裸 `RESOURCE_EXHAUSTED`，仅中和该句后 Gemini 返回完整 `200 + STOP`；明确 `QUOTA_EXHAUSTED` 仍按额度契约处理。
@@ -222,6 +225,7 @@
 
 ## Anthropic / Claude Code
 
+- 第一方 Messages 请求沿用 Claude 原生字段大小写和顺序，自动添加的 tool-provenance beta 位于 thinking count 之前，显式 beta 保持来序。OAuth 刷新明确返回 `account_on_hold` 时按凭据快照禁用渠道，实时代理和管理端都保留并发完成的新授权。参照 CLIProxyAPI `53e6d28df`、`e171b9ec8`。
 - **官方 Messages 请求头**（CLIProxyAPI `704d76b3b`）：直连官方 Messages 的主请求在 HeaderRules 前补齐 request class、prompt ID 和 Sandy-Plover，继承有效的调用方 ID，缺失时生成头部 UUID。原生与模拟请求按调用类型、模型和实际正文补齐适用的 Claude beta。探针、标题 helper、轻量渠道测试及第三方目标保留各自的请求配置。调用方的账单和诊断内容仍使用既有正文规则。
 - **凭证刷新**（`anthropic_credentials.go`、`anthropicauth/service.go`）：请求取凭证时在 `expired` 前 5 分钟单飞刷新，无后台任务；401 用被拒 token 强制刷新并重试一次。refresh token 一次性有效，令牌请求只在写出前失败（拨号、uTLS 握手）时等 1 秒重试一次；已写出后的传输或解码错误可能已消费 token，不重放，与 CLIProxyAPI `isClaudeRefreshRetryable` 一致。
 - **advisor 历史归属**（`anthropic_advisor.go`，参照 CLIProxyAPI `91a3f455e`）：Messages 响应中的工具 ID 按下游令牌和本次实际 API Key 或 OAuth 账号登记。同账号正常刷新并补齐身份信息时保留原归属。JSON message 与 SSE message_start 会确认最终出站历史；count_tokens 只使用已知归属。切换凭证时在渠道正文规则之前清理其他凭证的 advisor 块、嵌套加密结果及删空的消息，保留普通工具调用的结果配对。归属表在进程内保存最多 4096 项，空闲 24 小时过期，重启后依据新的成功响应重新识别。

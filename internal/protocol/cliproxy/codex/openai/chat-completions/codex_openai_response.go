@@ -7,6 +7,7 @@ package chat_completions
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -25,6 +26,8 @@ import (
 var (
 	dataTag = []byte("data:")
 )
+
+const codexMessageSeparator = "\n\n"
 
 type toolCallStreamState struct {
 	Index            int
@@ -133,6 +136,7 @@ type ConvertCliToOpenAIParams struct {
 	citationKeys          map[string]struct{}
 	emittedTextRunes      int64
 	messages              translatorcommon.ResponsesMessageStream
+	chatMessages          chatMessageStream
 	LastImageHashByItemID map[string][32]byte
 }
 
@@ -191,6 +195,9 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 	dataType := typeResult.String()
 	p.messages.ObserveEvent(dataType, rootResult)
 	if dataType == "response.created" {
+		p.messages = translatorcommon.ResponsesMessageStream{}
+		p.chatMessages = chatMessageStream{}
+		p.emittedTextRunes = 0
 		(*param).(*ConvertCliToOpenAIParams).ResponseID = rootResult.Get("response.id").String()
 		(*param).(*ConvertCliToOpenAIParams).CreatedAt = rootResult.Get("response.created_at").Int()
 		(*param).(*ConvertCliToOpenAIParams).Model = rootResult.Get("response.model").String()
@@ -217,6 +224,7 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 
 	// Extract and set the response ID.
 	template, _ = ojson.SetBytes(template, "id", (*param).(*ConvertCliToOpenAIParams).ResponseID)
+	messageTemplate := template
 
 	// Extract and set usage metadata (token counts).
 	if usageResult := ojson.GetBytes(rawJSON, "response.usage"); usageResult.Exists() {
@@ -226,32 +234,45 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 
 	switch dataType {
 	case "response.failed", "error":
-		return [][]byte{buildCodexFailedOpenAIError(rootResult)}
+		for _, event := range p.messages.MissingMessageDoneEvents(rootResult.Get("response.output"), p.chatMessages.needsDone) {
+			terminalChunks = append(terminalChunks, ConvertCodexResponseToOpenAI(ctx, modelName, originalRequestRawJSON, requestRawJSON, event, param)...)
+		}
+		terminalChunks = append(terminalChunks, p.finishChatMessages(messageTemplate)...)
+		return append(terminalChunks, buildCodexFailedOpenAIError(rootResult))
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		if deltaResult := rootResult.Get("delta"); deltaResult.Exists() {
 			template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")
-			template, _ = ojson.SetBytes(template, "choices.0.delta.reasoning_content", deltaResult.String())
+			template, _ = ojson.SetBytes(template, "choices.0.delta.reasoning_content", p.chatMessages.reasoningDelta(nil, deltaResult.String()))
 		}
 	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
 		template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")
-		template, _ = ojson.SetBytes(template, "choices.0.delta.reasoning_content", "\n\n")
+		template, _ = ojson.SetBytes(template, "choices.0.delta.reasoning_content", codexMessageSeparator)
+		p.chatMessages.reasoningStarted = true
+		p.chatMessages.reasoningOwner = nil
+		p.chatMessages.reasoningTail = len(codexMessageSeparator)
 	case "response.output_text.delta", "response.refusal.delta":
 		if deltaResult := rootResult.Get("delta"); deltaResult.Exists() {
 			delta := deltaResult.String()
+			state := p.chatMessages.message(rootResult, ojson.Result{}, false)
+			if state.id == "" && !state.indexed {
+				state.phaseKnown = true
+			}
 			if !p.messages.ObserveDelta(rootResult, delta) {
 				return nil
 			}
-			template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")
-			template, _ = ojson.SetBytes(template, "choices.0.delta.content", delta)
-			p.emittedTextRunes += int64(utf8.RuneCountInString(delta))
+			if delta != "" {
+				state.pending = append(state.pending, translatorcommon.ResponsesFinishedPart{Text: delta})
+			}
+			return p.emitChatMessage(template, state)
 		}
 	case "response.output_text.annotation.added", "response.output_text.done", "response.content_part.done":
-		citations := buildCodexURLCitations(codexAnnotationsFromEvent(rootResult), p.emittedTextRunes, p.citationKeys)
-		if len(citations) == 0 {
-			return [][]byte{}
+		annotations := codexAnnotationsFromEvent(rootResult)
+		if len(annotations) == 0 {
+			return nil
 		}
-		template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")
-		template, _ = ojson.SetRawBytes(template, "choices.0.delta.annotations", translatorcommon.JoinRawArray(citations))
+		state := p.chatMessages.message(rootResult, ojson.Result{}, false)
+		state.addAnnotations(annotations)
+		return p.emitChatMessage(template, state)
 	case "response.image_generation_call.partial_image":
 		itemID := rootResult.Get("item_id").String()
 		b64 := rootResult.Get("partial_image_b64").String()
@@ -317,9 +338,10 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 			p.SetToolInputError(fmt.Errorf("incomplete apply_patch input at protocol completion"))
 			return nil
 		}
-		for _, event := range p.messages.MissingMessageDoneEvents(rootResult.Get("response.output")) {
+		for _, event := range p.messages.MissingMessageDoneEvents(rootResult.Get("response.output"), p.chatMessages.needsDone) {
 			terminalChunks = append(terminalChunks, ConvertCodexResponseToOpenAI(ctx, modelName, originalRequestRawJSON, requestRawJSON, event, param)...)
 		}
+		terminalChunks = append(terminalChunks, p.finishChatMessages(messageTemplate)...)
 		p.Completed = true
 		finishReason := "stop"
 		nativeFinishReason := finishReason
@@ -339,6 +361,11 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 		template, _ = ojson.SetBytes(template, "choices.0.native_finish_reason", nativeFinishReason)
 	case "response.output_item.added":
 		itemResult := rootResult.Get("item")
+		if itemResult.Get("type").String() == "message" {
+			state := p.chatMessages.message(rootResult, itemResult, true)
+			state.setPhase(itemResult.Get("phase").String())
+			return p.emitChatMessage(template, state)
+		}
 		if !itemResult.Exists() || !isCodexToolCallType(itemResult.Get("type").String()) {
 			return [][]byte{}
 		}
@@ -425,26 +452,11 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 			return [][]byte{}
 		}
 		if itemResult.Get("type").String() == "message" {
-			offset := p.emittedTextRunes
-			var text strings.Builder
-			var citations [][]byte
-			for _, part := range p.messages.FinishMessage(rootResult) {
-				citations = append(citations, buildCodexURLCitations(codexAnnotationResults(part.Annotations), p.emittedTextRunes, p.citationKeys)...)
-				text.WriteString(part.Text)
-				p.emittedTextRunes += int64(utf8.RuneCountInString(part.Text))
-			}
-			citations = append(citations, buildCodexURLCitations(codexAnnotationsFromEvent(rootResult), offset, p.citationKeys)...)
-			if text.Len() == 0 && len(citations) == 0 {
-				return [][]byte{}
-			}
-			template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")
-			if text.Len() > 0 {
-				template, _ = ojson.SetBytes(template, "choices.0.delta.content", text.String())
-			}
-			if len(citations) > 0 {
-				template, _ = ojson.SetRawBytes(template, "choices.0.delta.annotations", translatorcommon.JoinRawArray(citations))
-			}
-			return [][]byte{template}
+			state := p.chatMessages.message(rootResult, itemResult, false)
+			state.setPhase(itemResult.Get("phase").String())
+			state.pending = append(state.pending, p.messages.FinishMessage(rootResult)...)
+			state.addAnnotations(codexAnnotationsFromEvent(rootResult))
+			return p.finishChatMessage(template, state)
 		}
 		itemType := itemResult.Get("type").String()
 		if itemType == "image_generation_call" {
@@ -566,6 +578,200 @@ func ConvertCodexResponseToOpenAI(ctx context.Context, modelName string, origina
 	return [][]byte{template}
 }
 
+type chatMessage struct {
+	id         string
+	indexed    bool
+	phaseKnown bool
+	commentary bool
+	started    bool
+	done       bool
+	queued     bool
+	pending    []translatorcommon.ResponsesFinishedPart
+}
+
+// chatMessageStream projects Responses message boundaries and phases onto the single Chat delta.
+type chatMessageStream struct {
+	byID             map[string]*chatMessage
+	byIndex          map[int64]*chatMessage
+	states           []*chatMessage
+	current          *chatMessage
+	active           *chatMessage
+	queue            []*chatMessage
+	reasoningOwner   *chatMessage
+	reasoningStarted bool
+	reasoningTail    int
+}
+
+func (s *chatMessageStream) find(id string, index int64, indexed bool) *chatMessage {
+	if state := s.byID[id]; state != nil {
+		return state
+	}
+	if state := s.byIndex[index]; indexed && state != nil && (id == "" || state.id == "") {
+		return state
+	}
+	return nil
+}
+
+func (s *chatMessageStream) needsDone(index int64, item ojson.Result) bool {
+	state := s.find(item.Get("id").String(), index, true)
+	return state != nil && !state.done && (state.started || len(state.pending) > 0)
+}
+
+func (s *chatMessageStream) message(event, item ojson.Result, added bool) *chatMessage {
+	id := cmp.Or(item.Get("id").String(), event.Get("item_id").String())
+	index := event.Get("output_index")
+	indexed := index.Type == ojson.Number
+	state := s.find(id, index.Int(), indexed)
+	if state == nil && s.current != nil && !s.current.done {
+		current := s.current
+		if (!added && id == "" && !indexed) || (current.id == "" && !current.indexed && (!added || !current.phaseKnown)) {
+			state = current
+		}
+	}
+	if state == nil {
+		state = &chatMessage{}
+		s.states = append(s.states, state)
+	}
+	if id != "" && state.id == "" {
+		if s.byID == nil {
+			s.byID = make(map[string]*chatMessage)
+		}
+		state.id = strings.Clone(id)
+		s.byID[state.id] = state
+	}
+	if indexed {
+		if s.byIndex == nil {
+			s.byIndex = make(map[int64]*chatMessage)
+		}
+		state.indexed = true
+		s.byIndex[index.Int()] = state
+	}
+	s.current = state
+	return state
+}
+
+func (m *chatMessage) setPhase(phase string) {
+	if phase != "" || !m.phaseKnown {
+		m.commentary = phase == "commentary"
+	}
+	m.phaseKnown = true
+}
+
+func (m *chatMessage) addAnnotations(annotations []ojson.Result) {
+	for _, annotation := range annotations {
+		m.pending = append(m.pending, translatorcommon.ResponsesFinishedPart{Annotations: ojson.Parse(strings.Clone(annotation.Raw))})
+	}
+}
+
+func (s *chatMessageStream) reasoningDelta(owner *chatMessage, delta string) string {
+	if delta == "" {
+		return delta
+	}
+	if s.reasoningStarted && s.reasoningOwner != owner && s.reasoningTail < len(codexMessageSeparator) {
+		delta = codexMessageSeparator + delta
+	}
+	s.reasoningStarted = true
+	s.reasoningOwner = owner
+	withoutNewlines := strings.TrimRight(delta, "\n")
+	if withoutNewlines != "" {
+		s.reasoningTail = 0
+	}
+	s.reasoningTail += len(delta) - len(withoutNewlines)
+	return delta
+}
+
+func (p *ConvertCliToOpenAIParams) emitChatMessage(template []byte, state *chatMessage) [][]byte {
+	if !state.phaseKnown || len(state.pending) == 0 {
+		return nil
+	}
+	stream := &p.chatMessages
+	if !state.commentary && stream.active != nil && stream.active != state {
+		if !state.queued {
+			state.queued = true
+			stream.queue = append(stream.queue, state)
+		}
+		return nil
+	}
+	var text strings.Builder
+	var citations [][]byte
+	textPath := "choices.0.delta.content"
+	if state.commentary {
+		textPath = "choices.0.delta.reasoning_content"
+		for _, part := range state.pending {
+			text.WriteString(part.Text)
+		}
+	} else {
+		if !state.started {
+			for _, part := range state.pending {
+				if part.Text == "" {
+					continue
+				}
+				if p.emittedTextRunes > 0 {
+					text.WriteString(codexMessageSeparator)
+					p.emittedTextRunes += int64(len(codexMessageSeparator))
+				}
+				state.started = true
+				stream.active = state
+				break
+			}
+			if !state.started && !state.done {
+				return nil
+			}
+		}
+		for _, part := range state.pending {
+			citations = append(citations, buildCodexURLCitations(codexAnnotationResults(part.Annotations), p.emittedTextRunes, p.citationKeys)...)
+			text.WriteString(part.Text)
+			p.emittedTextRunes += int64(utf8.RuneCountInString(part.Text))
+		}
+	}
+	clear(state.pending)
+	state.pending = state.pending[:0]
+	if text.Len() == 0 && len(citations) == 0 {
+		return nil
+	}
+	template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")
+	if text.Len() > 0 {
+		delta := text.String()
+		if state.commentary {
+			delta = stream.reasoningDelta(state, delta)
+		}
+		template, _ = ojson.SetBytes(template, textPath, delta)
+	}
+	if len(citations) > 0 {
+		template, _ = ojson.SetRawBytes(template, "choices.0.delta.annotations", translatorcommon.JoinRawArray(citations))
+	}
+	return [][]byte{template}
+}
+
+func (p *ConvertCliToOpenAIParams) finishChatMessage(template []byte, state *chatMessage) [][]byte {
+	state.done = true
+	output := p.emitChatMessage(template, state)
+	stream := &p.chatMessages
+	for stream.active == nil || stream.active.done {
+		stream.active = nil
+		if len(stream.queue) == 0 {
+			break
+		}
+		next := stream.queue[0]
+		stream.queue = stream.queue[1:]
+		next.queued = false
+		output = append(output, p.emitChatMessage(template, next)...)
+	}
+	return output
+}
+
+func (p *ConvertCliToOpenAIParams) finishChatMessages(template []byte) [][]byte {
+	var output [][]byte
+	if active := p.chatMessages.active; active != nil {
+		output = p.finishChatMessage(template, active)
+	}
+	for _, state := range p.chatMessages.states {
+		state.phaseKnown = true
+		output = append(output, p.finishChatMessage(template, state)...)
+	}
+	return output
+}
+
 func setOpenAIUsage(template []byte, usageResult ojson.Result) []byte {
 	if !usageResult.Exists() {
 		return template
@@ -660,8 +866,8 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 	outputResult := responseResult.Get("output")
 	if outputResult.IsArray() {
 		outputArray := outputResult.Array()
-		var contentText string
-		var reasoningText string
+		var contentText, reasoningText strings.Builder
+		var lastReasoningFromCommentary bool
 		var messageAnnotations [][]byte
 		annotationKeys := make(map[string]struct{})
 		var contentRuneOffset int64
@@ -688,17 +894,45 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 						}
 					}
 				}
-				reasoningText += itemText.String()
+				if itemText.Len() > 0 {
+					if lastReasoningFromCommentary && !strings.HasSuffix(reasoningText.String(), codexMessageSeparator) {
+						reasoningText.WriteString(codexMessageSeparator)
+					}
+					reasoningText.WriteString(itemText.String())
+					lastReasoningFromCommentary = false
+				}
 			case "message":
+				if outputItem.Get("phase").String() == "commentary" {
+					var commentary strings.Builder
+					for _, part := range outputItem.Get("content").Array() {
+						commentary.WriteString(translatorcommon.ResponsesMessagePartText(part).String())
+					}
+					if commentary.Len() > 0 {
+						if reasoningText.Len() > 0 && !strings.HasSuffix(reasoningText.String(), codexMessageSeparator) {
+							reasoningText.WriteString(codexMessageSeparator)
+						}
+						reasoningText.WriteString(commentary.String())
+						lastReasoningFromCommentary = true
+					}
+					continue
+				}
 				// Extract message content and URL citations.
 				if contentResult := outputItem.Get("content"); contentResult.IsArray() {
+					messageStarted := false
 					for _, contentItem := range contentResult.Array() {
 						partType := contentItem.Get("type").String()
 						if partType != "output_text" && partType != "refusal" {
 							continue
 						}
 						text := translatorcommon.ResponsesMessagePartText(contentItem).String()
-						contentText += text
+						if text != "" && !messageStarted {
+							if contentText.Len() > 0 {
+								contentText.WriteString(codexMessageSeparator)
+								contentRuneOffset += int64(len(codexMessageSeparator))
+							}
+							messageStarted = true
+						}
+						contentText.WriteString(text)
 						messageAnnotations = append(messageAnnotations, buildCodexURLCitations(
 							codexAnnotationResults(contentItem.Get("annotations")),
 							contentRuneOffset,
@@ -736,12 +970,12 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 		}
 
 		// Set content and reasoning content if found
-		if contentText != "" {
-			template, _ = ojson.SetBytes(template, "choices.0.message.content", contentText)
+		if contentText.Len() > 0 {
+			template, _ = ojson.SetBytes(template, "choices.0.message.content", contentText.String())
 		}
 
-		if reasoningText != "" {
-			template, _ = ojson.SetBytes(template, "choices.0.message.reasoning_content", reasoningText)
+		if reasoningText.Len() > 0 {
+			template, _ = ojson.SetBytes(template, "choices.0.message.reasoning_content", reasoningText.String())
 		}
 
 		if len(messageAnnotations) > 0 {

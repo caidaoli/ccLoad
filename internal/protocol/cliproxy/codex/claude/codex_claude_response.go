@@ -389,7 +389,7 @@ func shouldDeferCodexStreamEvent(typeStr string, rootResult ojson.Result) bool {
 func appendCodexMissingMessages(ctx context.Context, output []byte, modelName string, originalRequestRawJSON []byte, responseData ojson.Result, param *any) []byte {
 	params := (*param).(*ConvertCodexResponseToClaudeParams)
 	params.CommentaryMessageOpen = false
-	for _, event := range params.messages.MissingMessageDoneEvents(responseData.Get("output")) {
+	for _, event := range params.messages.MissingMessageDoneEvents(responseData.Get("output"), nil) {
 		for _, chunk := range ConvertCodexResponseToClaude(ctx, modelName, originalRequestRawJSON, nil, event, param) {
 			output = append(output, chunk...)
 		}

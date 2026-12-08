@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"slices"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +19,11 @@ import (
 )
 
 var errAntigravityCreditsUnavailable = errors.New("antigravity credits unavailable")
+
+/**
+ * @brief Google 英文错误消息中的重试或配额重置时长。
+ */
+var antigravityRetryDuration = regexp.MustCompile(`(?i)\b(?:after|retry\s+in|resets?\s+in)\s+(\d+(?:\.\d+)?(?:h|ms|m|s)(?:\d+(?:\.\d+)?(?:ms|m|s))*)\b`)
 
 func antigravityCredentialAttempted(tried *map[string]bool, cfg *model.Config, credential *antigravityauth.Credential) bool {
 	channel := fmt.Sprintf("channel:%d", cfg.ID)
@@ -196,15 +201,23 @@ func (s *Server) prepareAntigravityCredits(ctx context.Context, cfg *model.Confi
  * @return 已知限流原因；仅有延迟提示时为空。
  */
 func antigravityLimitReason(body []byte) (reason string) {
-	if gjson.GetBytes(body, "error.status").String() != "RESOURCE_EXHAUSTED" {
-		return ""
-	}
-	for _, detail := range gjson.GetBytes(body, "error.details").Array() {
-		if detail.Get("@type").String() == "type.googleapis.com/google.rpc.ErrorInfo" {
-			value := detail.Get("reason").String()
-			order := []string{"RATE_LIMIT_EXCEEDED", "QUOTA_EXHAUSTED", "INSUFFICIENT_G1_CREDITS_BALANCE"}
-			if slices.Index(order, value) > slices.Index(order, reason) {
+	for failure := range antigravityauth.RPCErrorObjects(body) {
+		if failure.Get("status").Str != "RESOURCE_EXHAUSTED" {
+			continue
+		}
+		for _, detail := range failure.Get("details").Array() {
+			if detail.Get("@type").Str != "type.googleapis.com/google.rpc.ErrorInfo" {
+				continue
+			}
+			switch value := strings.ToUpper(strings.TrimSpace(detail.Get("reason").Str)); value {
+			case "INSUFFICIENT_G1_CREDITS_BALANCE", "PREPAID_BALANCE_EXHAUSTED", "PREPAID_BALANCE_EXCEEDED", "INSUFFICIENT_CREDITS", "CREDITS_EXHAUSTED":
+				return "INSUFFICIENT_G1_CREDITS_BALANCE"
+			case "QUOTA_EXHAUSTED":
 				reason = value
+			case "RATE_LIMIT_EXCEEDED":
+				if reason == "" {
+					reason = value
+				}
 			}
 		}
 	}
@@ -219,35 +232,66 @@ func antigravityLimitReason(body []byte) (reason string) {
  * @return 明确的恢复时间；无提示时为零值，显式零秒返回 now。
  */
 func antigravityRetryAt(body []byte, headers http.Header, now time.Time) time.Time {
-	details := gjson.GetBytes(body, "error.details").Array()
-	var retryAt time.Time
-	for _, detail := range details {
-		switch detail.Get("@type").String() {
-		case "type.googleapis.com/google.rpc.ErrorInfo":
-			timestamp := strings.TrimSpace(detail.Get("metadata.quotaResetTimeStamp").String())
-			if until, err := time.Parse(time.RFC3339, timestamp); err == nil && until.After(now) {
-				return until
-			}
-		case "type.googleapis.com/google.rpc.RetryInfo":
-			if retryAt.IsZero() {
-				for _, key := range []string{"retryDelay", "retry_delay"} {
-					delay, err := time.ParseDuration(strings.ToLower(strings.TrimSpace(detail.Get(key).Str)))
-					if err == nil && delay >= 0 {
-						retryAt = now.Add(delay)
-						break
-					}
+	var retryAt, quotaAt, messageAt time.Time
+	observeMessage := func(message string) {
+		for _, match := range antigravityRetryDuration.FindAllStringSubmatch(message, -1) {
+			if delay, err := time.ParseDuration(strings.ToLower(match[1])); err == nil {
+				if until := now.Add(delay); until.After(messageAt) {
+					messageAt = until
 				}
 			}
 		}
 	}
-	if !retryAt.IsZero() {
-		return retryAt
+	for failure := range antigravityauth.RPCErrorObjects(body) {
+		observeMessage(failure.Get("message").Str)
+		for _, detail := range failure.Get("details").Array() {
+			switch detail.Get("@type").Str {
+			case "type.googleapis.com/google.rpc.ErrorInfo":
+				for _, key := range [...]string{"metadata.quotaResetTimeStamp", "metadata.quotaResetTimestamp", "metadata.quota_reset_timestamp"} {
+					timestamp := strings.TrimSpace(detail.Get(key).Str)
+					if until, err := time.Parse(time.RFC3339, timestamp); err == nil && until.After(now) {
+						return until
+					}
+				}
+				if quotaAt.IsZero() {
+					quotaAt = antigravityRelativeRetryAt(detail, now, "metadata.quotaResetDelay", "metadata.quota_reset_delay")
+				}
+			case "type.googleapis.com/google.rpc.RetryInfo":
+				if retryAt.IsZero() {
+					retryAt = antigravityRelativeRetryAt(detail, now, "retryDelay", "retry_delay")
+				}
+			case "type.googleapis.com/google.rpc.LocalizedMessage":
+				observeMessage(detail.Get("message").Str)
+			}
+		}
+	}
+	for _, until := range [...]time.Time{retryAt, quotaAt, messageAt} {
+		if !until.IsZero() {
+			return until
+		}
 	}
 	if until, ok := util.GoogleRateLimitRetryAt(body, now); ok {
 		return until
 	}
 	if until, ok := util.ParseRetryAfterHint(headers, now); ok {
 		return until
+	}
+	return time.Time{}
+}
+
+/**
+ * @brief 将第一个合法的结构化延迟转成恢复时间。
+ * @param detail Google RPC 详情。
+ * @param now 延迟起算时间。
+ * @param paths 同一延迟字段的可用路径，按优先级排列。
+ * @return 恢复时间；无合法延迟时为零值。
+ */
+func antigravityRelativeRetryAt(detail gjson.Result, now time.Time, paths ...string) time.Time {
+	for _, path := range paths {
+		delay, err := time.ParseDuration(strings.ToLower(strings.TrimSpace(detail.Get(path).Str)))
+		if err == nil && delay >= 0 {
+			return now.Add(delay)
+		}
 	}
 	return time.Time{}
 }

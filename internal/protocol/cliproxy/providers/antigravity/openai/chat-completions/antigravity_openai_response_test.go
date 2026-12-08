@@ -1225,7 +1225,7 @@ func TestConvertAntigravityResponseToOpenAI_NullOrEmptyFinishReasonDoesNotClobbe
 	})
 
 	t.Run("blank_or_null_finishReason_with_usage_does_not_finalize_prematurely", func(t *testing.T) {
-		for _, rawFinish := range []string{`""`, "null", `"   "`} {
+		for _, rawFinish := range []string{`""`, "null", `"   "`, `"0"`, `" FINISH_REASON_UNSPECIFIED "`, `"continuation"`} {
 			var param any
 			chunk := []byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":` + rawFinish + `}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}}`)
 			out := ConvertAntigravityResponseToOpenAI(ctx, "claude-opus-5-5", nil, nil, chunk, &param)
@@ -1237,4 +1237,95 @@ func TestConvertAntigravityResponseToOpenAI_NullOrEmptyFinishReasonDoesNotClobbe
 			}
 		}
 	})
+}
+
+func TestConvertAntigravityResponseToOpenAI_NullToolAndNonTerminalFinishDoNotStartStream(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		chunk string
+	}{
+		{
+			name:  "null functionCall empty part",
+			chunk: `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"","functionCall":null}]}}],"cpaUsageMetadata":{"promptTokenCount":50,"totalTokenCount":50}}}`,
+		},
+		{
+			name:  "FINISH_REASON_UNSPECIFIED without content",
+			chunk: `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}}`,
+		},
+		{
+			name:  "finishReason zero string without content",
+			chunk: `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"0"}]}}`,
+		},
+		{
+			name:  "CONTINUATION without content",
+			chunk: `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"CONTINUATION"}]}}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var param any
+			_ = ConvertAntigravityResponseToOpenAI(ctx, "gemini-3.7-flash", nil, nil, []byte(tt.chunk), &param)
+			if done := ConvertAntigravityResponseToOpenAI(ctx, "gemini-3.7-flash", nil, nil, []byte("[DONE]"), &param); len(done) != 0 {
+				t.Fatalf("%s must not synthesize terminal chunk on [DONE], got %d chunk(s): %s", tt.name, len(done), done[0])
+			}
+		})
+	}
+}
+
+func TestConvertAntigravityResponseToOpenAI_SnakeCaseFinishReasonPreservedOnDone(t *testing.T) {
+	ctx := context.Background()
+	var param any
+
+	chunk := []byte(`{"response":{"candidates":[{"finish_reason":"MAX_TOKENS"}]}}`)
+	first := ConvertAntigravityResponseToOpenAI(ctx, "gemini-3.7-flash", nil, nil, chunk, &param)
+	done := ConvertAntigravityResponseToOpenAI(ctx, "gemini-3.7-flash", nil, nil, []byte("[DONE]"), &param)
+	all := append(first, done...)
+	if len(all) != 1 {
+		t.Fatalf("expected exactly 1 terminal chunk, got %d", len(all))
+	}
+	if got := ojson.GetBytesNoCopy(all[0], "choices.0.finish_reason").String(); got != "length" {
+		t.Fatalf("terminal finish_reason = %q, want length; payload=%s", got, all[0])
+	}
+	if got := ojson.GetBytesNoCopy(all[0], "choices.0.native_finish_reason").String(); got != "max_tokens" {
+		t.Fatalf("terminal native_finish_reason = %q, want max_tokens; payload=%s", got, all[0])
+	}
+}
+
+func TestAntigravityChatStreamReadsSnakeCaseUsage(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		last  string
+	}{
+		{"usage_metadata", ""},
+		{"cpa_usage_metadata", "[DONE]"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			var state any
+			convert := func(chunk string) [][]byte {
+				return ConvertAntigravityResponseToOpenAI(t.Context(), "gemini", nil, nil, []byte(chunk), &state)
+			}
+			raw := `{"response":{"candidates":[{"finish_reason":"MAX_TOKENS"}],"usageMetadata":null,"` + tc.field +
+				`":{"promptTokenCount":null,"prompt_token_count":9,"candidates_token_count":3,"thoughts_token_count":2,` +
+				`"total_token_count":14,"cached_content_token_count":6}}}`
+			chunks := convert(raw)
+			if tc.last != "" {
+				if len(chunks) != 0 {
+					t.Fatalf("filtered usage emitted unexpectedly: %q", chunks)
+				}
+				chunks = convert(tc.last)
+			}
+			if len(chunks) != 1 {
+				t.Fatalf("expected one terminal chunk, got %q", chunks)
+			}
+			out := ojson.ParseBytes(chunks[0])
+			usage := out.Get("usage")
+			if out.Get("choices.0.finish_reason").Str != "length" ||
+				usage.Get("prompt_tokens").Int() != 9 || usage.Get("completion_tokens").Int() != 5 ||
+				usage.Get("total_tokens").Int() != 14 ||
+				usage.Get("prompt_tokens_details.cached_tokens").Int() != 6 ||
+				usage.Get("completion_tokens_details.reasoning_tokens").Int() != 2 {
+				t.Fatalf("incorrect terminal or usage: %s", chunks[0])
+			}
+		})
+	}
 }

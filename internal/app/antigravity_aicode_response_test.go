@@ -213,7 +213,7 @@ func TestAICodeResponsePreservesHTTPFailuresAndMapsInBandErrors(t *testing.T) {
 	})
 	t.Run("RPC error maps to HTTP code in original envelope", func(t *testing.T) {
 		resp := aicodeResponseFixture("application/json", http.StatusOK,
-			`[{"error":{"code":8,"message":"quota","details":[{"reason":"QUOTA_EXHAUSTED"}]}}]`)
+			`[{"response":{}},{"response":{"error":{"code":8,"message":"quota","details":[{"reason":"QUOTA_EXHAUSTED"}]}}}]`)
 		if err := completeAICodeResponse(t.Context(), resp, false, nil, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -229,6 +229,29 @@ func TestAICodeResponsePreservesHTTPFailuresAndMapsInBandErrors(t *testing.T) {
 			t.Fatalf("unexpected normalized error: %s", body)
 		}
 	})
+}
+
+/**
+ * @brief 验证末帧占位结束原因不会覆盖已收到的真实终态。
+ * @param t 测试上下文。
+ */
+func TestAICodeResponseKeepsTerminalFinishReasonInUnaryAggregation(t *testing.T) {
+	resp := aicodeResponseFixture("text/event-stream", http.StatusOK,
+		"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"complete\"}]},\"finishReason\":\"STOP\"}]}\n\n"+
+			"data: {\"candidates\":[{\"content\":{\"role\":null},\"finish_reason\":0}],\"usage_metadata\":{\"candidates_token_count\":8}}\n\n")
+	if err := completeAICodeResponse(t.Context(), resp, false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := gjson.GetBytes(body, "response.candidates.0")
+	if candidate.Get("finishReason").Str != "STOP" || candidate.Get("content.role").Str != "model" ||
+		candidate.Get("content.parts.0.text").Str != "complete" || gjson.GetBytes(body, "response.usageMetadata.candidatesTokenCount").Int() != 8 {
+		t.Fatalf("unexpected merged response: %s", body)
+	}
 }
 
 func TestAICodeResponseRejectsTruncatedContinuation(t *testing.T) {

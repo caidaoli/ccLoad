@@ -279,6 +279,7 @@ func TestServiceFetchAICodeCatalogRejectsInBandFailure(t *testing.T) {
 	for _, failure := range []string{
 		`{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private details"},`,
 		`{"response":{"error":{"code":403,"status":"PERMISSION_DENIED","message":"private details"}},`,
+		`{"code":403,"status":"PERMISSION_DENIED","details":[],"message":"private details",`,
 	} {
 		service := newTestAICodeCatalogService(func(_ *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(failure + testAICodeCatalog[1:]))}, nil
@@ -286,7 +287,8 @@ func TestServiceFetchAICodeCatalogRejectsInBandFailure(t *testing.T) {
 		credential := &Credential{AuthMode: AICodeAuthModeBusinessLicensedEnterprise, QuotaProject: "billing-project", RefreshToken: "account-grant"}
 		catalog, _, err := service.FetchAICodeCatalog(t.Context(), BusinessAICodeAPIBaseURL, credential)
 		status, ok := errors.AsType[*MetadataError](err)
-		if !ok || status.HTTPStatus != http.StatusForbidden || len(catalog.Models) != 0 || strings.Contains(err.Error(), "private details") {
+		if !ok || status.HTTPStatus != http.StatusForbidden || len(catalog.Models) != 0 ||
+			strings.Contains(err.Error(), "private details") || !strings.Contains(status.UpstreamResponseBody(), "private details") {
 			t.Fatalf("catalog = %+v, err = %v", catalog, err)
 		}
 	}

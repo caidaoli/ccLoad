@@ -2609,7 +2609,7 @@ func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, inc
 	}
 	subagent := callerWire.nativeClaudeCode && anthropicIsSubagentRequest(incoming, body)
 	if !subagent && anthropicHeaderValue(req.Header, "X-Claude-Code-Request-Class") == "" {
-		setRawHeader(req.Header, "X-Claude-Code-Request-Class", "main")
+		setRawHeader(req.Header, "x-claude-code-request-class", "main")
 	}
 	system := gjson.GetBytes(body, "system")
 	billing := anthropicFirstSystemBlockText(system)
@@ -2617,12 +2617,12 @@ func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, inc
 		billing = system.String()
 	}
 	if promptID := anthropicBillingTag(billing, "cc_prompt_id"); uuid.Validate(promptID) == nil {
-		setRawHeader(req.Header, "X-Claude-Code-Prompt-Id", promptID)
+		setRawHeader(req.Header, "x-claude-code-prompt-id", promptID)
 	} else if anthropicHeaderValue(req.Header, "X-Claude-Code-Prompt-Id") == "" {
-		setRawHeader(req.Header, "X-Claude-Code-Prompt-Id", uuid.NewString())
+		setRawHeader(req.Header, "x-claude-code-prompt-id", uuid.NewString())
 	}
 	if anthropicHeaderValue(req.Header, "X-Claude-Code-Sandy-Plover") == "" {
-		setRawHeader(req.Header, "X-Claude-Code-Sandy-Plover", "[]")
+		setRawHeader(req.Header, "x-claude-code-sandy-plover", "[]")
 	}
 
 	var betas []string
@@ -2687,7 +2687,7 @@ func insertAnthropicFirstPartyBeta(betas []string, token string) []string {
 		"claude-code-20250219", "oauth-2025-04-20", "context-1m-2025-08-07", "interleaved-thinking-2025-05-14",
 		"redact-thinking-2026-02-12", "context-management-2025-06-27", "prompt-caching-scope-2026-01-05",
 		"mid-conversation-system-2026-04-07", "per-turn-control-2026-07-01", "timing-2026-09-09",
-		"thinking-token-count-2026-05-13", "advanced-tool-use-2025-11-20", "tool-provenance-2026-10-26",
+		"tool-provenance-2026-10-26", "thinking-token-count-2026-05-13", "advanced-tool-use-2025-11-20",
 		"mid-conversation-system-clear-at-2026-08-21", "effort-2025-11-24", "thinking-binding-controls-2026-08-01",
 		"thinking-display-updates-2026-08-18", "fast-mode-2026-02-01", "extended-cache-ttl-2025-04-11",
 		"cache-diagnosis-2026-04-07", "message-threads-2026-08-12",

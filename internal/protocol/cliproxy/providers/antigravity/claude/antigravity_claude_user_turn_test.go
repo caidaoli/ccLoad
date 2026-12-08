@@ -109,7 +109,7 @@ func TestConvertAntigravityResponseToClaudeNonStream_WebSearchFinishReasons(t *t
 
 func TestConvertAntigravityResponseToClaudeStream_WaitsForNonEmptyFinishReason(t *testing.T) {
 	request := []byte(`{"model":"gemini-3.8-flash-high"}`)
-	for _, reason := range []string{`""`, `" "`, `null`, `123`} {
+	for _, reason := range []string{`""`, `" "`, `null`, `123`, `"0"`, `"finish_reason_unspecified"`, `" CONTINUATION "`} {
 		t.Run(reason, func(t *testing.T) {
 			first := []byte(fmt.Sprintf(`{"response":{"candidates":[{"content":{"parts":[{"text":"First. "}]},"finishReason":%s}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4}}}`, reason))
 			last := []byte(`{"response":{"candidates":[{"content":{"parts":[{"text":"Last."}]},"finishReason":"MAX_TOKENS"}]}}`)

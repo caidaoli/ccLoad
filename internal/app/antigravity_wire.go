@@ -356,6 +356,11 @@ func antigravityEventPayload(event []byte) []byte {
 	if !gjson.ValidBytes(payload) {
 		return nil
 	}
+	if payload[0] == '[' || !isAntigravityErrorPayload(payload) {
+		if failure, ok := firstAntigravityRPCError(payload); ok {
+			payload = append(append([]byte(`{"error":`), failure.Raw...), '}')
+		}
+	}
 	if bytes.IndexByte(payload, '\n') >= 0 {
 		var compact bytes.Buffer
 		if json.Compact(&compact, payload) == nil {
@@ -471,7 +476,11 @@ func prepareAntigravityRequestBody(
 
 	// Antigravity 只在专用 web_search 请求里执行 googleSearch，且拒绝内置工具与
 	// functionDeclarations 混用（include_server_side_tool_invocations 也无效）。
-	webSearch := gjson.GetBytes(body, "requestType").String() == "web_search" || wantsAntigravityWebSearch(sourceBody)
+	requestTypeValue := strings.TrimSpace(gjson.GetBytes(body, "requestType").Str)
+	if requestTypeValue == "" {
+		requestTypeValue = strings.TrimSpace(gjson.GetBytes(body, "request_type").Str)
+	}
+	webSearch := requestTypeValue == "web_search" || wantsAntigravityWebSearch(sourceBody)
 	if webSearch {
 		modelName = antigravityWebSearchModel(modelName)
 		request = ensureAntigravityGoogleSearchTool(request)
@@ -1198,8 +1207,8 @@ func normalizeAntigravityClaudeToolMode(request []byte, promptStructuredOutput b
 	disabled := false
 	for _, toolKey := range []string{"toolConfig", "tool_config"} {
 		for _, callingKey := range []string{"functionCallingConfig", "function_calling_config"} {
-			mode := jsonStringValue(gjson.GetBytes(request, toolKey+"."+callingKey+".mode"))
-			disabled = disabled || strings.EqualFold(strings.TrimSpace(mode), "NONE")
+			mode := gjson.GetBytes(request, toolKey+"."+callingKey+".mode")
+			disabled = disabled || antigravityToolCallingMode(mode) == "NONE"
 		}
 	}
 	request = canonicalizeAntigravityToolConfig(request)
@@ -1209,13 +1218,22 @@ func normalizeAntigravityClaudeToolMode(request []byte, promptStructuredOutput b
 	if !promptStructuredOutput {
 		return setJSONValue(request, path+".mode", "VALIDATED")
 	}
-	switch strings.ToUpper(strings.TrimSpace(jsonStringValue(gjson.GetBytes(request, path+".mode")))) {
+	switch antigravityToolCallingMode(gjson.GetBytes(request, path+".mode")) {
 	case "ANY", "VALIDATED":
 		request = setJSONValue(request, path+".mode", "AUTO")
 		request = deleteJSONPath(request, path+".allowedFunctionNames")
 		request = deleteJSONPath(request, path+".allowed_function_names")
 	}
 	return request
+}
+
+/**
+ * @brief 解析工具选择的 ProtoJSON 模式，兼容文本枚举和数字。
+ * @param mode 模式字段。
+ * @return 规范枚举名，未知模式返回空字符串。
+ */
+func antigravityToolCallingMode(mode gjson.Result) string {
+	return aicodeEnumName(mode, []string{"MODE_UNSPECIFIED", "AUTO", "ANY", "NONE", "VALIDATED"})
 }
 
 /**

@@ -448,8 +448,8 @@ func ConvertAntigravityResponseToClaude(ctx context.Context, _ string, originalR
 		}
 	}
 
-	finishReason := strings.TrimSpace(ojson.GetBytes(rawJSON, "response.candidates.0.finishReason").Str)
-	if finishReason != "" {
+	finishReason, hasFinishReason := translatorcommon.AntigravityCandidateTerminalFinishReason(ojson.GetBytes(rawJSON, "response.candidates.0"))
+	if hasFinishReason {
 		params.FinishReason = finishReason
 	}
 
@@ -475,7 +475,7 @@ func ConvertAntigravityResponseToClaude(ctx context.Context, _ string, originalR
 	// can still receive parameters, signatures or grounding after those frames.
 	textFinished := params.ResponseType == 1 && !params.HasToolUse && !webSearchStreamMode &&
 		params.HasUsageMetadata && params.FinishReason != ""
-	if (hasUsage && finishReason != "") || textFinished {
+	if (hasUsage && hasFinishReason) || textFinished {
 		appendFinalEvents(params, &output)
 	}
 

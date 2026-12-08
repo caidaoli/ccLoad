@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -24,7 +23,7 @@ import (
  * @brief 从 Antigravity 的 HTTP 或 SSE 错误中确认账号因 TOS 违规被拒绝。
  * @param cfg 实际发送请求使用的 Antigravity 凭证快照。
  * @param res HTTP 或 SSE 错误结果；调用方保证非 nil。
- * @return 仅当 403 包含 TOS_VIOLATION 的结构化 ErrorInfo 时返回 true。
+ * @return 仅当 403 包含服务条款违规的结构化 ErrorInfo 时返回 true。
  */
 func isAntigravityTOSViolation(cfg *model.Config, res *fwResult) bool {
 	if !cfg.UsesAntigravityOAuth() {
@@ -51,40 +50,23 @@ func isAntigravityPermissionReason(status int, body []byte, reason string) bool 
 	if status != http.StatusForbidden {
 		return false
 	}
-	/**
-	 * @brief 携带结构化拒绝作为账号状态变化依据的 Google RPC 信封。
-	 */
-	type rpcError struct {
-		Code    *int   `json:"code"`   ///< 可省略的 JSON 错误 HTTP 状态。
-		Status  string `json:"status"` ///< Google RPC 标准状态名。
-		Details []struct {
-			Type   string `json:"@type"`  ///< Google RPC 详情类型。
-			Reason string `json:"reason"` ///< 结构化拒绝原因。
-		} `json:"details"` ///< 账号级拒绝所依据的 RPC 详情。
-	}
-	var payload struct {
-		rpcError
-		Error    rpcError `json:"error"`
-		Response struct {
-			Error rpcError `json:"error"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
-		return false
-	}
-	envelopes := []rpcError{payload.Error}
-	if reason == "TOS_VIOLATION" {
-		envelopes = append(envelopes, payload.Response.Error, payload.rpcError)
-	} else if payload.Error.Code == nil || payload.Error.Status == "" {
-		return false
-	}
-	for _, envelope := range envelopes {
-		if envelope.Code != nil && *envelope.Code != http.StatusForbidden ||
-			envelope.Status != "" && envelope.Status != "PERMISSION_DENIED" {
+	tos := reason == "TOS_VIOLATION"
+	for failure := range antigravityauth.RPCErrorObjects(body) {
+		code, rpcStatus := failure.Get("code"), failure.Get("status")
+		if code.Type != gjson.Number || code.Raw != "403" {
+			if !tos || code.Type != gjson.Null && (code.Type != gjson.Number || code.Raw != "7") {
+				continue
+			}
+		}
+		if rpcStatus.Str != "PERMISSION_DENIED" && (!tos || rpcStatus.Type != gjson.Null) {
 			continue
 		}
-		for _, detail := range envelope.Details {
-			if detail.Type == "type.googleapis.com/google.rpc.ErrorInfo" && detail.Reason == reason {
+		for _, detail := range failure.Get("details").Array() {
+			if detail.Get("@type").Str != "type.googleapis.com/google.rpc.ErrorInfo" {
+				continue
+			}
+			value := detail.Get("reason").Str
+			if value == reason || tos && antigravityauth.IsTOSViolationReason(value) {
 				return true
 			}
 		}

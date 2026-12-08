@@ -117,6 +117,9 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 	template := params.newChunk()
 
 	usageResult := ojson.GetBytes(rawJSON, "response.usageMetadata")
+	if !usageResult.IsObject() {
+		usageResult = ojson.GetBytes(rawJSON, "response.usage_metadata")
+	}
 	hasUsage := usageResult.IsObject()
 	if params.SawFinishReason {
 		if !hasUsage || usageResult.Raw == params.LastUsageMetadata {
@@ -127,18 +130,20 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 		return [][]byte{setOpenAIUsageMetadata(template, usageResult)}
 	}
 
-	// Sparse tool continuations can carry an empty finish reason after a terminal notice.
-	if finishReason := ojson.GetBytes(rawJSON, "response.candidates.0.finishReason"); finishReason.Type == ojson.String {
-		if reason := strings.TrimSpace(finishReason.String()); reason != "" {
-			params.UpstreamFinishReason = strings.ToUpper(reason)
-		}
+	// Sparse tool continuations can carry a non-terminal reason after a terminal notice.
+	if reason, ok := translatorcommon.AntigravityTerminalFinishReason(rawJSON); ok {
+		params.UpstreamFinishReason = strings.Clone(reason)
 	}
 
 	// FilterSSEUsageMetadata renames
 	// non-terminal usage to cpaUsageMetadata, so retain the latest copy for [DONE]
 	// instead of treating an intermediate chunk as terminal.
 	if !hasUsage {
-		if pendingUsage := ojson.GetBytes(rawJSON, "response.cpaUsageMetadata"); pendingUsage.IsObject() {
+		pendingUsage := ojson.GetBytes(rawJSON, "response.cpaUsageMetadata")
+		if !pendingUsage.IsObject() {
+			pendingUsage = ojson.GetBytes(rawJSON, "response.cpa_usage_metadata")
+		}
+		if pendingUsage.IsObject() {
 			params.PendingUsageMetadata = append(params.PendingUsageMetadata[:0], pendingUsage.Raw...)
 		}
 	}
@@ -474,13 +479,14 @@ func isAntigravityContentFilterFinishReason(reason string) bool {
 }
 
 func setOpenAIUsageMetadata(template []byte, usageResult ojson.Result) []byte {
-	cachedTokenCount := usageResult.Get("cachedContentTokenCount").Int()
-	template, _ = ojson.SetBytes(template, "usage.completion_tokens", usageResult.Get("candidatesTokenCount").Int()+usageResult.Get("thoughtsTokenCount").Int())
-	if totalTokenCountResult := usageResult.Get("totalTokenCount"); totalTokenCountResult.Type != ojson.Null {
+	cachedTokenCount := antigravityUsageField(usageResult, "cachedContentTokenCount", "cached_content_token_count").Int()
+	candidatesTokenCount := antigravityUsageField(usageResult, "candidatesTokenCount", "candidates_token_count").Int()
+	thoughtsTokenCount := antigravityUsageField(usageResult, "thoughtsTokenCount", "thoughts_token_count").Int()
+	template, _ = ojson.SetBytes(template, "usage.completion_tokens", candidatesTokenCount+thoughtsTokenCount)
+	if totalTokenCountResult := antigravityUsageField(usageResult, "totalTokenCount", "total_token_count"); totalTokenCountResult.Type != ojson.Null {
 		template, _ = ojson.SetBytes(template, "usage.total_tokens", totalTokenCountResult.Int())
 	}
-	promptTokenCount := usageResult.Get("promptTokenCount").Int()
-	thoughtsTokenCount := usageResult.Get("thoughtsTokenCount").Int()
+	promptTokenCount := antigravityUsageField(usageResult, "promptTokenCount", "prompt_token_count").Int()
 	template, _ = ojson.SetBytes(template, "usage.prompt_tokens", promptTokenCount)
 	if thoughtsTokenCount > 0 {
 		template, _ = ojson.SetBytes(template, "usage.completion_tokens_details.reasoning_tokens", thoughtsTokenCount)
@@ -489,6 +495,13 @@ func setOpenAIUsageMetadata(template []byte, usageResult ojson.Result) []byte {
 		template, _ = ojson.SetBytes(template, "usage.prompt_tokens_details.cached_tokens", cachedTokenCount)
 	}
 	return template
+}
+
+func antigravityUsageField(usage ojson.Result, camel, snake string) ojson.Result {
+	if value := usage.Get(camel); value.Type != ojson.Null {
+		return value
+	}
+	return usage.Get(snake)
 }
 
 // ConvertAntigravityResponseToOpenAINonStream converts a non-streaming Antigravity response to a non-streaming OpenAI response.

@@ -361,15 +361,15 @@ func TestAnthropicClaudeCodeTransportMatchesCLIProxyProfile(t *testing.T) {
 	}
 
 	wantMessages := []string{
-		"Accept", "Authorization", "Content-Type", "User-Agent", "X-Claude-Code-Prompt-Id",
-		"X-Claude-Code-Request-Class", "X-Claude-Code-Sandy-Plover", "X-Claude-Code-Session-Id",
+		"Accept", "Authorization", "Content-Type", "User-Agent", "X-Claude-Code-Session-Id",
 		"X-Stainless-Arch", "X-Stainless-Lang", "X-Stainless-OS", "X-Stainless-Package-Version",
 		"X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version",
 		"X-Stainless-Timeout", "anthropic-beta", "anthropic-dangerous-direct-browser-access",
 		"anthropic-version", "x-anthropic-additional-protection", "x-app",
 		"x-claude-code-agent-id", "x-claude-code-agent-type", "x-claude-code-compaction",
 		"x-claude-code-context-compacted", "x-claude-code-parent-agent-id",
-		"x-claude-code-prev-tool-durations",
+		"x-claude-code-prev-tool-durations", "x-claude-code-prompt-id", "x-claude-code-request-class",
+		"x-claude-code-sandy-plover",
 		"x-claude-remote-container-id", "x-claude-remote-session-id", "x-client-app",
 		"x-client-request-id", "x-stainless-helper-method", "Connection", "Host", "Accept-Encoding", "Content-Length",
 	}

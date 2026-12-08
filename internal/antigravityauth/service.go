@@ -98,27 +98,27 @@ func (e *MetadataError) Error() string {
  * @brief Identifies a model capacity failure from structured Cloud Code ErrorInfo.
  * @param status Upstream HTTP status or mapped RPC status.
  * @param body Original error envelope.
- * @return True for a 503 with the explicit model capacity reason.
+ * @return True for a 503 or 429 with the matching RPC status and model capacity reason.
  */
 func IsModelCapacityExhausted(status int, body []byte) bool {
-	if status != http.StatusServiceUnavailable {
+	var expected string
+	switch status {
+	case http.StatusServiceUnavailable:
+		expected = "UNAVAILABLE"
+	case http.StatusTooManyRequests:
+		expected = "RESOURCE_EXHAUSTED"
+	default:
 		return false
 	}
-	var envelope struct {
-		Error struct {
-			Status  string `json:"status"`
-			Details []struct {
-				Type   string `json:"@type"`
-				Reason string `json:"reason"`
-			} `json:"details"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &envelope) != nil || envelope.Error.Status != "UNAVAILABLE" {
-		return false
-	}
-	for _, detail := range envelope.Error.Details {
-		if detail.Type == "type.googleapis.com/google.rpc.ErrorInfo" && detail.Reason == "MODEL_CAPACITY_EXHAUSTED" {
-			return true
+	for failure := range RPCErrorObjects(body) {
+		if failure.Get("status").Str != expected {
+			continue
+		}
+		for _, detail := range failure.Get("details").Array() {
+			if detail.Get("@type").Str == "type.googleapis.com/google.rpc.ErrorInfo" &&
+				detail.Get("reason").Str == "MODEL_CAPACITY_EXHAUSTED" {
+				return true
+			}
 		}
 	}
 	return false
@@ -955,25 +955,33 @@ func (s *Service) doJSON(ctx context.Context, method, endpoint, accessToken stri
 	if len(raw) > maxResponseBytes {
 		return nil, errors.New("antigravity metadata response exceeded size limit")
 	}
-	var response struct {
-		Error *struct {
-			Code   int    `json:"code"`
-			Status string `json:"status"`
-		} `json:"error"`
-	}
-	status := resp.StatusCode
-	code := ""
-	if json.Unmarshal(raw, &response) == nil && response.Error != nil {
-		code = response.Error.Status
-		if status >= http.StatusOK && status < http.StatusMultipleChoices {
-			status = googleRPCErrorStatus(response.Error.Code, code)
-		}
-	}
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		retryAfter := antigravityRetryAfter(resp.Header, time.Now())
-		return nil, &MetadataError{HTTPStatus: status, Code: code, body: string(raw), retryAfter: retryAfter}
+	if failure := metadataRPCFailure(resp.StatusCode, resp.Header, raw); failure != nil {
+		return nil, failure
 	}
 	return raw, nil
+}
+
+/**
+ * @brief 保留 Antigravity 元数据的真实 HTTP 失败和内嵌的 RPC 失败。
+ * @param status 元数据响应的实际 HTTP 状态。
+ * @param headers 原始 HTTP 响应头。
+ * @param raw 元数据响应正文。
+ * @return 带原始错误详情的失败，成功时为空。
+ */
+func metadataRPCFailure(status int, headers http.Header, raw []byte) *MetadataError {
+	rpcStatus := ""
+	for failure := range RPCErrorObjects(raw) {
+		rpcStatus = failure.Get("status").Str
+		if status >= http.StatusOK && status < http.StatusMultipleChoices {
+			rpcCode, _ := strconv.Atoi(failure.Get("code").Raw)
+			status = googleRPCErrorStatus(rpcCode, rpcStatus)
+		}
+		break
+	}
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		return nil
+	}
+	return &MetadataError{HTTPStatus: status, Code: rpcStatus, body: string(raw), retryAfter: antigravityRetryAfter(headers, time.Now())}
 }
 
 /**

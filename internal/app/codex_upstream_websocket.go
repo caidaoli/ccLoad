@@ -49,7 +49,6 @@ const (
 )
 
 var codexWebsocketForwardHeaders = []string{
-	"X-Codex-Beta-Features",
 	"X-Codex-Turn-State",
 	"X-Codex-Turn-Metadata",
 	"X-Client-Request-Id",
@@ -61,7 +60,6 @@ var codexWebsocketForwardHeaders = []string{
 	"User-Agent",
 	"OpenAI-Beta",
 	"Session-Id",
-	"Thread-Id",
 	"Originator",
 }
 
@@ -1093,6 +1091,12 @@ func shortenCodexInputItemID(id string, attempt int) string {
 	return sanitizeCodexInputItemIDChars(string(runes[:prefixLength])) + suffix
 }
 
+/**
+ * @brief 从已应用渠道规则的 Codex HTTP 候选头补齐 WebSocket 握手头。
+ * @param target HTTP 候选头的副本；排除字段、beta 和 Thread-Id 共用已应用规则的值。
+ * @param source 客户端头；OAuth 请求的会话值已映射到目标账号。
+ * @param rules 渠道头规则；仅再次执行 WebSocket 专用的窗口头规则。
+ */
 func prepareCodexWebsocketInputHeaders(target, source http.Header, rules []model.CustomHeaderRule) {
 	if target == nil {
 		return
@@ -1109,9 +1113,7 @@ func prepareCodexWebsocketInputHeaders(target, source http.Header, rules []model
 		if target.Get(name) != "" {
 			continue
 		}
-		if value := strings.TrimSpace(source.Get(name)); value != "" {
-			target.Set(name, value)
-		}
+		copyCodexRequestHeader(target, source, name, false)
 	}
 }
 

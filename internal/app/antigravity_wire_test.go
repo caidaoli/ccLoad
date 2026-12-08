@@ -440,6 +440,8 @@ func TestProxyAntigravityTOSViolation(t *testing.T) {
 		{name: "HTTP 403 with omitted RPC status and code", body: []byte(`{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}}`), disabled: true},
 		{name: "HTTP 403 with wrapped error", body: []byte(`{"response":` + string(tosBody) + `}`), disabled: true},
 		{name: "HTTP 403 with top-level details", body: []byte(`{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}`), disabled: true},
+		{name: "HTTP 403 contact support", body: setJSONValue(tosBody, "error.details.0.reason", "TOS_VIOLATION_CONTACT_SUPPORT"), disabled: true},
+		{name: "later SSE array error workspace contact support", body: []byte(`[{"response":{}},{"response":` + string(setJSONValue(tosBody, "error.details.0.reason", "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT")) + ` }]`), stream: true, disabled: true},
 		{name: "non-403 status", body: tosBody, status: http.StatusServiceUnavailable},
 		{name: "untyped detail", body: []byte(`{"error":{"details":[{"reason":"TOS_VIOLATION"}]}}`)},
 		{name: "first SSE error", body: tosBody, stream: true, disabled: true},
@@ -546,6 +548,7 @@ func TestProxyAntigravityCapacityRetryHints(t *testing.T) {
 		sse          bool
 		committed    bool
 		ordinary503  bool
+		flat         bool
 		wantCooldown time.Duration
 	}{
 		{name: "HTTP header", httpStatus: 503, header: "45", wantCooldown: 45 * time.Second},
@@ -556,6 +559,7 @@ func TestProxyAntigravityCapacityRetryHints(t *testing.T) {
 		{name: "in-band error ignores header", httpStatus: 200, header: "300", wantCooldown: util.ServerErrorInitialCooldown},
 		{name: "SSE hint before output", httpStatus: 200, header: "300", retryDelay: "45s", sse: true, wantCooldown: 45 * time.Second},
 		{name: "SSE hint after output", httpStatus: 200, header: "300", retryDelay: "45s", sse: true, committed: true, wantCooldown: 45 * time.Second},
+		{name: "HTTP 429 flat capacity error", httpStatus: 429, header: "45", flat: true, wantCooldown: 45 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -568,6 +572,11 @@ func TestProxyAntigravityCapacityRetryHints(t *testing.T) {
 					body = setJSONValue(body, "error.details.-1", map[string]string{
 						"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": tc.retryDelay,
 					})
+				}
+				if tc.flat {
+					body = []byte(gjson.GetBytes(body, "error").Raw)
+					body = setJSONValue(body, "code", tc.httpStatus)
+					body = setJSONValue(body, "status", "RESOURCE_EXHAUSTED")
 				}
 				if tc.header != "" {
 					w.Header().Set("Retry-After", tc.header)
@@ -1660,6 +1669,29 @@ func TestPrepareAntigravityRequestBodyClaude55StructuredOutput(t *testing.T) {
 			t.Fatalf("structured output missing: %s", got)
 		}
 	})
+
+	for _, tc := range []struct {
+		name, raw, mode string
+	}{
+		{"numeric ANY", "2", "AUTO"},
+		{"string integer VALIDATED", `" 4 "`, "AUTO"},
+		{"decimal VALIDATED", "4.0", "AUTO"},
+		{"numeric NONE", "3", "NONE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const target = "claude-opus-5-5-high"
+			body := []byte(`{"request":{"generationConfig":{"responseSchema":` + schema + `},"tool_config":{"function_calling_config":{"mode":` + tc.raw + `,"allowed_function_names":["lookup"]}}}}`)
+			got, err := prepareAntigravityRequestBody(cfg, target, body, body, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calling := gjson.GetBytes(got, "request.toolConfig.functionCallingConfig")
+			if calling.Get("mode").Str != tc.mode ||
+				tc.mode == "AUTO" && (calling.Get("allowedFunctionNames").Exists() || calling.Get("allowed_function_names").Exists()) {
+				t.Fatalf("tool calling config = %s, want %s", calling.Raw, tc.mode)
+			}
+		})
+	}
 }
 
 func TestPrepareAntigravityGeminiResponseSchemaAliases(t *testing.T) {
@@ -2403,7 +2435,7 @@ func TestAICodeRequestCanonicalizesAliasesAndPreservesPrompt(t *testing.T) {
 			"system_instruction":{"parts":[{"text":"` + prompt + `"}]},
 			"generationConfig":{
 				"topP":0.9,
-				"thinkingConfig":{"thinkingBudget":1024},
+				"thinkingConfig":{"thinkingBudget":1024,"thinkingLevel":"   "},
 				"responseSchema":{"type":"OBJECT","properties":{"keep_snake_key":{"type":"STRING"}}}
 			},
 			"generation_config":{

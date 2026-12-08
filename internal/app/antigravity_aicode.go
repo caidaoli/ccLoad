@@ -214,7 +214,15 @@ func canonicalizeAICodeRequestFields(body []byte) ([]byte, error) {
 				if !child.IsObject() {
 					return nil, fmt.Errorf("aicode: %s.%s must be an object", key, nested)
 				}
-				mergedNested = mergeAntigravityProtoObject(mergedNested, gjson.ParseBytes(canonicalizeAICodeAliases([]byte(child.Raw), "", cfg.nestedFields)))
+				rawChild := []byte(child.Raw)
+				if nested == "thinkingConfig" || nested == "thinking_config" {
+					for _, name := range [...]string{"thinkingLevel", "thinking_level"} {
+						if level := child.Get(name); level.Type == gjson.String && strings.TrimSpace(level.Str) == "" {
+							rawChild = deleteJSONPath(rawChild, name)
+						}
+					}
+				}
+				mergedNested = mergeAntigravityProtoObject(mergedNested, gjson.ParseBytes(canonicalizeAICodeAliases(rawChild, "", cfg.nestedFields)))
 			}
 		}
 		if merged != nil {
@@ -663,6 +671,10 @@ func aicodeDiscoveryError(req *http.Request, err error) (*http.Response, error) 
 		return aicodeHTTPFailure(req, http.StatusForbidden, err.Error(), time.Time{}), nil
 	}
 	if metadata, ok := errors.AsType[*antigravityauth.MetadataError](err); ok {
+		if isAntigravityMetadataTOSViolation(err) {
+			detail := []byte(`{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Antigravity metadata upstream returned HTTP 403","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}}`)
+			return aicodeHTTPErrorResponse(req, metadata.HTTPStatus, detail, metadata.RetryAfter()), nil
+		}
 		return aicodeHTTPFailure(req, metadata.HTTPStatus, metadata.Error(), metadata.RetryAfter()), nil
 	}
 	/**
@@ -704,6 +716,18 @@ func aicodeHTTPFailure(req *http.Request, status int, message string, retryAfter
 		status = http.StatusBadGateway
 	}
 	body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": status, "status": geminiRPCStatus(status), "message": message}})
+	return aicodeHTTPErrorResponse(req, status, body, retryAfter)
+}
+
+/**
+ * @brief 以已校验的 HTTP 状态及 Google RPC 信封构造 AICode 错误响应。
+ * @param req 原推理请求。
+ * @param status HTTP 错误状态。
+ * @param body 可交付给客户端的 RPC 正文。
+ * @param retryAfter 上游恢复时间，没有时为零值。
+ * @return 调用方负责关闭响应 Body。
+ */
+func aicodeHTTPErrorResponse(req *http.Request, status int, body []byte, retryAfter time.Time) *http.Response {
 	headers := http.Header{"Content-Type": {"application/json"}}
 	if !retryAfter.IsZero() {
 		headers.Set("Retry-After", retryAfter.UTC().Format(http.TimeFormat))

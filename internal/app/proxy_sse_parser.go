@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	protocolcommon "ccLoad/internal/protocol/cliproxy/common"
+	protocolutil "ccLoad/internal/protocol/cliproxy/util"
 	"ccLoad/internal/util"
 
 	"github.com/tidwall/gjson"
@@ -731,6 +733,7 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 	// event: 行与 JSON type 都要认，和 isSuccessfulResponsesTerminal 一样。只有真正的
 	// 内容事件才标记为有流输出，以便 deferredWriter 在 error 到来前不会过早 commit。
 	openAIComplete := openAIStreamPayloadComplete(event)
+	geminiComplete := gjsonGeminiStreamComplete(data)
 	if p.upstreamProtocol == util.ProtocolGemini {
 		visible, thought := geminiPayloadOutput(event)
 		if p.geminiFilterNotice != "" {
@@ -742,13 +745,13 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 		p.geminiVisibleOutput = p.geminiVisibleOutput || visible
 		_, hasCandidates := event["candidates"]
 		p.geminiSawPayload = p.geminiSawPayload || hasCandidates || usage != nil
-		if reason := geminiAbnormalFinishReason(event); reason != "" && !p.geminiVisibleOutput {
+		if reason := geminiAbnormalFinishReason([]byte(data)); reason != "" && !p.geminiVisibleOutput {
 			p.geminiAbnormalFinish = reason
 			p.geminiErrorUsage = usage != nil
 			p.recordError(geminiZeroOutputErrorBody("Gemini response finished with " + reason))
 			return nil
 		}
-		p.hasStreamOutput = p.hasStreamOutput || visible || thought || geminiStreamPayloadComplete(event)
+		p.hasStreamOutput = p.hasStreamOutput || visible || thought || geminiComplete
 	} else if isResponsesPreOutputEvent(effectiveType, data) {
 		p.hasStreamMetadata = true
 	} else if p.upstreamProtocol == util.ProtocolOpenAI && !openAIComplete && isOpenAIStreamMetadata(event) {
@@ -775,7 +778,7 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 	// OpenAI Chat Completions 与 Gemini 在 finish_reason 处、Anthropic 在 message_delta.stop_reason
 	// 处就已给出语义终态，之后的 usage 分片、[DONE]、message_stop 都是可选尾巴。客户端常在读到
 	// 终态时立刻断开，此处不认终态会把完整响应误判成 499（客户端取消）或 599（流不完整）。
-	if openAIComplete || geminiStreamPayloadComplete(event) || anthropicStreamPayloadComplete(event) {
+	if openAIComplete || geminiComplete || anthropicStreamPayloadComplete(event) {
 		p.streamComplete = true
 	}
 	if isSuccessfulResponsesTerminal(terminalType) {
@@ -1147,20 +1150,17 @@ func gjsonOpenAIStreamComplete(data string) bool {
 	return false
 }
 
+/**
+ * @brief 识别 Gemini 流的候选终态或提示词拒绝，跳过占位结束原因。
+ * @param data 上游 SSE JSON 数据。
+ * @return 任一候选真正终止或提示词被拒绝时为 true。
+ */
 func gjsonGeminiStreamComplete(data string) bool {
 	if strings.TrimSpace(gjson.Get(data, "promptFeedback.blockReason").String()) != "" {
 		return true
 	}
-	candidates := gjson.Get(data, "candidates")
-	if !candidates.IsArray() {
-		return false
-	}
-	for _, candidate := range candidates.Array() {
-		if strings.TrimSpace(candidate.Get("finishReason").String()) != "" {
-			return true
-		}
-	}
-	return false
+	_, terminal := protocolcommon.AntigravityTerminalFinishReason([]byte(data))
+	return terminal
 }
 
 /**
@@ -1345,15 +1345,14 @@ func geminiPartHasStructuredOutput(part map[string]any) bool {
 
 /**
  * @brief 识别上游明确的生成异常，不把正常限长和内容拒绝当作可重试失败。
- * @param payload 已解码的 Gemini 响应或流事件。
+ * @param payload Gemini 响应或流事件的 JSON。
  * @return 已识别的异常 finishReason；正常或未知原因返回空字符串。
  */
-func geminiAbnormalFinishReason(payload map[string]any) string {
-	candidates, _ := payload["candidates"].([]any)
-	for _, item := range candidates {
-		candidate, _ := item.(map[string]any)
-		reason, _ := candidate["finishReason"].(string)
-		switch reason = strings.ToUpper(strings.TrimSpace(reason)); reason {
+func geminiAbnormalFinishReason(payload []byte) string {
+	candidates := protocolutil.GetGJSONBytesNoCopy(payload, "candidates")
+	for _, candidate := range candidates.Array() {
+		reason, _ := protocolcommon.AntigravityCandidateTerminalFinishReason(candidate)
+		switch reason {
 		case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE":
 			return reason
 		}
@@ -1384,7 +1383,7 @@ func geminiNonStreamResponseErrorBody(response []byte, antigravityOAuth bool) []
 	if antigravityOAuth && len(payload) == 0 {
 		return geminiZeroOutputErrorBody("Antigravity returned an empty response object")
 	}
-	if reason := geminiAbnormalFinishReason(payload); reason != "" {
+	if reason := geminiAbnormalFinishReason(response); reason != "" {
 		if visible, _ := geminiPayloadOutput(payload); !visible {
 			return geminiZeroOutputErrorBody("Gemini response finished with " + reason)
 		}
@@ -1400,28 +1399,6 @@ func (p *sseUsageParser) finalizeGeminiOutput() {
 	if p.geminiSawPayload && !p.hasStreamOutput && !p.streamComplete && p.lastError == nil {
 		p.recordError(geminiZeroOutputErrorBody("Gemini stream closed with zero output"))
 	}
-}
-
-// geminiStreamPayloadComplete 判断 Gemini 流分片是否给出终态。
-// Gemini SSE 没有 [DONE]：非空 finishReason 是正常完成信号；提示词被拦截时
-// 只回 promptFeedback.blockReason、不带 candidates，同样是终态。
-func geminiStreamPayloadComplete(payload map[string]any) bool {
-	if feedback, _ := payload["promptFeedback"].(map[string]any); feedback != nil {
-		if reason, _ := feedback["blockReason"].(string); strings.TrimSpace(reason) != "" {
-			return true
-		}
-	}
-	candidates, _ := payload["candidates"].([]any)
-	for _, item := range candidates {
-		candidate, _ := item.(map[string]any)
-		if candidate == nil {
-			continue
-		}
-		if reason, _ := candidate["finishReason"].(string); strings.TrimSpace(reason) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // isHeartbeatEventType 判断事件类型是否为纯心跳。

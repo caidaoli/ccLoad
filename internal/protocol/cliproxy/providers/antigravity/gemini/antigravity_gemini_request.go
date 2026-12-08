@@ -241,9 +241,9 @@ func normalizeAntigravityContentMedia(content ojson.Result) string {
 }
 
 func normalizeAntigravityMediaPart(part ojson.Result) string {
-	raw := moveAntigravityMediaAlias(part.Raw, "inline_data", "inlineData")
+	raw := moveAntigravityMediaObjectAlias(part.Raw, "inline_data", "inlineData")
 	raw = moveAntigravityMediaAlias(raw, "inlineData.mime_type", "inlineData.mimeType")
-	raw = moveAntigravityMediaAlias(raw, "file_data", "fileData")
+	raw = moveAntigravityMediaObjectAlias(raw, "file_data", "fileData")
 	raw = moveAntigravityMediaAlias(raw, "fileData.mime_type", "fileData.mimeType")
 	raw = moveAntigravityMediaAlias(raw, "fileData.file_uri", "fileData.fileUri")
 	for _, path := range []string{"functionResponse.parts", "function_response.parts"} {
@@ -288,6 +288,16 @@ func rewriteAntigravityMediaArray(array ojson.Result, rewrite func(ojson.Result)
 func moveAntigravityMediaAlias(raw, snake, camel string) string {
 	if alias := ojson.Get(raw, snake); alias.Exists() {
 		if canonical := ojson.Get(raw, camel); canonical.Type == ojson.Null || canonical.Type == ojson.String && canonical.Str == "" {
+			raw, _ = ojson.SetRaw(raw, camel, alias.Raw)
+		}
+		raw, _ = ojson.Delete(raw, snake)
+	}
+	return raw
+}
+
+func moveAntigravityMediaObjectAlias(raw, snake, camel string) string {
+	if alias := ojson.Get(raw, snake); alias.IsObject() {
+		if !ojson.Get(raw, camel).IsObject() {
 			raw, _ = ojson.SetRaw(raw, camel, alias.Raw)
 		}
 		raw, _ = ojson.Delete(raw, snake)
@@ -505,11 +515,20 @@ func SanitizeAntigravityClaudeGeminiRequestSignatures(modelName string, rawJSON 
 	contentsArray := contents.Array()
 	changed := false
 	rewrittenContents := make([][]byte, 0, len(contentsArray))
+	mergeBefore := make([]bool, 0, len(contentsArray))
+	droppedModel := false
+	hasDroppedModelBoundary := false
+	appendContent := func(raw []byte) {
+		rewrittenContents = append(rewrittenContents, raw)
+		mergeBefore = append(mergeBefore, droppedModel)
+		hasDroppedModelBoundary = hasDroppedModelBoundary || droppedModel
+		droppedModel = false
+	}
 
 	for contentIndex, content := range contentsArray {
 		parts := content.Get("parts")
 		if !parts.IsArray() {
-			rewrittenContents = append(rewrittenContents, []byte(content.Raw))
+			appendContent([]byte(content.Raw))
 			continue
 		}
 
@@ -629,6 +648,7 @@ func SanitizeAntigravityClaudeGeminiRequestSignatures(modelName string, rawJSON 
 
 		if len(rewrittenParts) == 0 {
 			changed = true
+			droppedModel = droppedModel || strings.EqualFold(strings.TrimSpace(content.Get("role").Str), "model")
 			continue
 		}
 		if contentChanged || len(rewrittenParts) != len(partsArray) {
@@ -638,20 +658,113 @@ func SanitizeAntigravityClaudeGeminiRequestSignatures(modelName string, rawJSON 
 			if setErr != nil {
 				return rawJSON
 			}
-			rewrittenContents = append(rewrittenContents, contentBytes)
+			appendContent(contentBytes)
 		} else {
-			rewrittenContents = append(rewrittenContents, []byte(content.Raw))
+			appendContent([]byte(content.Raw))
 		}
 	}
 
 	if !changed {
 		return rawJSON
 	}
+	if hasDroppedModelBoundary {
+		rewrittenContents = mergeAntigravityClaudeUserTurns(rewrittenContents, mergeBefore)
+	}
 	out, errSet := ojson.SetRawBytes(rawJSON, "request.contents", translatorcommon.JoinRawArray(rewrittenContents))
 	if errSet != nil {
 		return rawJSON
 	}
 	return out
+}
+
+// mergeAntigravityClaudeUserTurns closes only gaps introduced by dropped model
+// turns. Tool results keep the separate user turn required by Claude.
+func mergeAntigravityClaudeUserTurns(contents [][]byte, mergeBefore []bool) [][]byte {
+	merged := make([][]byte, 0, len(contents))
+	for i := 0; i < len(contents); {
+		start := i
+		i++
+		if i == len(contents) || !mergeBefore[i] {
+			merged = append(merged, contents[start])
+			continue
+		}
+		firstParts, firstPartsCount, ok := antigravityClaudeMergeableUserParts(contents[start])
+		if !ok {
+			merged = append(merged, contents[start])
+			continue
+		}
+		parts := firstParts
+		for i < len(contents) && mergeBefore[i] {
+			nextParts, _, ok := antigravityClaudeMergeableUserParts(contents[i])
+			if !ok {
+				break
+			}
+			parts = append(parts, nextParts...)
+			i++
+		}
+		if i == start+1 || len(parts) == 0 {
+			merged = append(merged, contents[start])
+			continue
+		}
+		doc := ojson.NewDoc(contents[start])
+		if firstPartsCount > 1 {
+			for range firstPartsCount {
+				_ = doc.Delete("parts")
+			}
+		}
+		if err := doc.SetRawBytes("parts", translatorcommon.JoinRawArray(parts)); err != nil {
+			merged = append(merged, contents[start:i]...)
+			continue
+		}
+		merged = append(merged, doc.Bytes())
+	}
+	return merged
+}
+
+func antigravityClaudeMergeableUserParts(raw []byte) ([][]byte, int, bool) {
+	var role string
+	var parts ojson.Result
+	var count int
+	ojson.ParseBytes(raw).ForEach(func(key, value ojson.Result) bool {
+		switch key.Str {
+		case "role":
+			role = value.Str
+		case "parts":
+			parts = value
+			count++
+		}
+		return true
+	})
+	if !strings.EqualFold(strings.TrimSpace(role), "user") {
+		return nil, count, false
+	}
+	if parts.Type == ojson.Null {
+		return nil, count, true
+	}
+	if parts.IsArray() {
+		if translatorcommon.GeminiPartsHaveFunctionResponse(parts) {
+			return nil, count, false
+		}
+		rawParts := translatorcommon.NewRawArrayItems(parts.Get("#").Int())
+		parts.ForEach(func(_, part ojson.Result) bool {
+			rawParts = append(rawParts, []byte(part.Raw))
+			return true
+		})
+		return rawParts, count, true
+	}
+	if !parts.IsObject() || translatorcommon.GeminiPartFunctionResponse(parts).IsObject() {
+		return nil, count, false
+	}
+	if parts.Get("text").Type == ojson.String {
+		return [][]byte{[]byte(parts.Raw)}, count, true
+	}
+	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data", "functionCall", "function_call",
+		"executableCode", "executable_code", "codeExecutionResult", "code_execution_result", "videoMetadata", "video_metadata"} {
+		if parts.Get(key).IsObject() {
+			return [][]byte{[]byte(parts.Raw)}, count, true
+		}
+	}
+	return nil, count, false
 }
 
 var antigravityClaudeGeminiThoughtSignaturePaths = [][]string{
@@ -904,13 +1017,13 @@ func selectGroupResponses(collected []ojson.Result, group *FunctionCallGroup) ([
 
 func normalizeAntigravityInlineDataPart(part ojson.Result) ([]byte, bool) {
 	inline := part.Get("inlineData")
-	if inline.Type == ojson.Null {
+	if !inline.IsObject() {
 		inline = part.Get("inline_data")
 	}
-	if !inline.Exists() {
+	if !inline.IsObject() {
 		return nil, false
 	}
-	data := inline.Get("data").String()
+	data := inline.Get("data").Str
 	if data == "" {
 		return nil, false
 	}
@@ -964,7 +1077,7 @@ func collectFunctionResponsesWithSiblingInlineData(parts ojson.Result) ([]ojson.
 }
 
 func geminiFunctionResponseField(part ojson.Result) string {
-	if part.Get("functionResponse").Exists() {
+	if part.Get("functionResponse").IsObject() {
 		return "functionResponse"
 	}
 	return "function_response"

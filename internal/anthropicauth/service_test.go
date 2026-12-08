@@ -126,3 +126,42 @@ func TestRefreshDoesNotReplayAfterRequestWasSent(t *testing.T) {
 		t.Fatalf("token endpoint requests = %d, want 1", got)
 	}
 }
+
+/**
+ * @brief 验证只有刷新端点的结构化账号限制才触发终态错误。
+ * @param t 当前测试上下文。
+ */
+func TestRefreshRecognizesAccountOnHold(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, body string
+		status     int
+		want       bool
+	}{
+		{"hold reason", `{"error":"invalid_grant","error_description":"account_on_hold"}`, http.StatusBadRequest, true},
+		{"restricted account URL", `{"error":"invalid_grant","error_uri":"https://claude.ai/restricted/account"}`, http.StatusBadRequest, true},
+		{"generic grant", `{"error":"invalid_grant"}`, http.StatusBadRequest, false},
+		{"other host", `{"error":"invalid_grant","error_uri":"https://claude.ai.example/restricted"}`, http.StatusBadRequest, false},
+		{"plain text", `invalid_grant: account_on_hold`, http.StatusBadRequest, false},
+		{"other status", `{"error":"invalid_grant","error_description":"account_on_hold"}`, http.StatusTooManyRequests, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer tokenServer.Close()
+			service := NewService(tokenServer.Client())
+			service.TokenURL = tokenServer.URL
+
+			_, err := service.Refresh(t.Context(), "old-refresh")
+			if got := errors.Is(err, ErrAccountOnHold); got != tt.want {
+				t.Fatalf("Refresh() = %v, account_on_hold = %t, want %t", err, got, tt.want)
+			}
+			_, err = service.ExchangeCode(t.Context(), "code", "state", PKCE{Verifier: "verifier"})
+			if errors.Is(err, ErrAccountOnHold) {
+				t.Fatalf("authorization code exchange classified as refresh account hold: %v", err)
+			}
+		})
+	}
+}

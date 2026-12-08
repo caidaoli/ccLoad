@@ -309,7 +309,7 @@ func ConvertCodexResponseToGemini(ctx context.Context, modelName string, origina
 			template, _ = ojson.SetBytes(template, "responseId", responseID)
 		}
 		var messages [][]byte
-		for _, event := range params.messages.MissingMessageDoneEvents(response.Get("output")) {
+		for _, event := range params.messages.MissingMessageDoneEvents(response.Get("output"), nil) {
 			messages = append(messages, ConvertCodexResponseToGemini(ctx, modelName, originalRequestRawJSON, requestRawJSON, event, param)...)
 		}
 		if params.PendingThoughtSignature != "" {

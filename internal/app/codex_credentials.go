@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -736,13 +737,50 @@ func codexPassiveResetSamePeriod(a, b codexauth.PassiveUsageWindow) bool {
 	return delta*2 < a.LimitWindowSeconds
 }
 
+/**
+ * @brief 转发 Codex HTTP 请求头。WebSocket 复用已经应用渠道规则的 HTTP 候选头。
+ * @param dst 规则执行前的出站头。
+ * @param src 客户端头，可能含同名不同大小写的键。
+ */
 func copyCodexHTTPHeaders(dst, src http.Header) {
 	if dst == nil {
 		return
 	}
 	for _, name := range codexHTTPForwardHeaders {
-		if value := strings.TrimSpace(src.Get(name)); value != "" {
-			dst.Set(name, value)
+		copyCodexRequestHeader(dst, src, name, false)
+	}
+	for _, name := range [...]string{"X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields"} {
+		copyCodexRequestHeader(dst, src, name, true)
+	}
+}
+
+/**
+ * @brief 规范化 Codex 白名单头的名称，跳过空值并保留首个有效值或每行排除项。
+ * @param dst 可写的出站头。
+ * @param src 客户端头。
+ * @param name 白名单中的头名。
+ * @param repeated 是否保留多行；同名变体按规范键优先，再按原键排序。
+ */
+func copyCodexRequestHeader(dst, src http.Header, name string, repeated bool) {
+	var variants []string
+	canonical := http.CanonicalHeaderKey(name)
+	for key := range src {
+		if key != canonical && strings.EqualFold(key, canonical) {
+			variants = append(variants, key)
+		}
+	}
+	slices.Sort(variants)
+	for _, key := range append([]string{canonical}, variants...) {
+		for _, value := range src[key] {
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			if !repeated {
+				dst.Set(canonical, value)
+				return
+			}
+			dst.Add(canonical, value)
 		}
 	}
 }

@@ -928,7 +928,7 @@ func (s *Server) handleErrorResponse(
 
 	status := resp.StatusCode
 	if (reqCtx.transformPlan.UpstreamProtocol == protocol.Codex || reqCtx.transformPlan.UpstreamProtocol == protocol.OpenAI) &&
-		util.IsBillingQuotaError(rb) {
+		util.AccountQuotaErrorReason(rb) != "" {
 		status = http.StatusTooManyRequests
 	}
 	var detection *cooldown.DetectionEvaluation
@@ -1197,11 +1197,7 @@ func translatedStreamChunkCompletes(clientProtocol protocol.Protocol, chunk []by
 		}
 		return openAIStreamPayloadComplete(payload)
 	case protocol.Gemini:
-		payload, ok := decodeSSEPayload(data)
-		if !ok {
-			return false
-		}
-		return geminiStreamPayloadComplete(payload)
+		return gjson.ValidBytes(data) && gjsonGeminiStreamComplete(string(data))
 	default:
 		return false
 	}
@@ -2152,6 +2148,7 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 	var promptBlockErr error
 	var pendingGeminiFilterEvent []byte
 	codexClient := reqCtx.transformPlan.ClientProtocol == protocol.Codex
+	codexToChat := upstreamProtocol == util.ProtocolCodex && reqCtx.transformPlan.ClientProtocol == protocol.OpenAI
 	recordTranslatedOutput := func(chunks [][]byte) {
 		for _, chunk := range chunks {
 			eventType, data := parseSSEEventChunk(chunk)
@@ -2180,6 +2177,12 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 		for _, chunk := range chunks {
 			if len(chunk) == 0 {
 				continue
+			}
+			if codexToChat && parser.GetLastError() != nil {
+				_, payload := parseSSEEventChunk(chunk)
+				if isErrorPayload(string(payload), true) {
+					continue
+				}
 			}
 			if err := deferredWriter.Commit(); err != nil {
 				return err
@@ -2290,7 +2293,10 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 				markFirstStreamResponse(reqCtx, readStats)
 			}
 			if !deferredWriter.Committed() && parser.GetLastError() != nil && parser.geminiAbnormalFinish == "" {
-				if !parser.responsesSSE || sseErrorHasDetail(parser.GetLastError()) || parser.HasStreamOutput() {
+				// Codex Chat may still hold text waiting for the message phase.
+				// Let the translator release it before deciding whether to fail over.
+				if (!codexToChat || !parser.HasStreamOutput()) &&
+					(!parser.responsesSSE || sseErrorHasDetail(parser.GetLastError()) || parser.HasStreamOutput()) {
 					return errAbortStreamBeforeWrite
 				}
 			}
@@ -2692,7 +2698,7 @@ func shouldProbeSoftError(reqCtx *requestContext, resp *http.Response, upstreamP
  * @return 对应 HTTP 状态或 596/597/599 内部错误状态。
  */
 func classifySSEErrorStatus(body []byte) int {
-	if util.IsBillingQuotaError(body) {
+	if util.AccountQuotaErrorReason(body) != "" {
 		return http.StatusTooManyRequests
 	}
 	// 加密内容失效与 HTTP 400 同属请求语义错误：按 400 才能触发同渠道修复重试，
@@ -3811,6 +3817,11 @@ func (s *Server) handleCommittedAwareProxyError(
 		case reqCtx.clientProtocol == protocol.Gemini &&
 			(len(res.SSEErrorEvent) > 0 || responseContentTypeIsSSE(&http.Response{Header: res.Header}, true)):
 			_ = writeGeminiStreamError(w, res.Status, res.SSEErrorEvent, message)
+		case reqCtx.clientProtocol == protocol.Codex && isResponsesWebsocketResponseWriter(w) &&
+			isAntigravityTOSViolation(cfg, res):
+			result, action := s.handleStreamingErrorNoRetry(ctx, cfg, keyIndex, actualModel, selectedKey, res, duration, reqCtx)
+			_ = writeSyntheticSSEFrame(w, responsesWebsocketAntigravityTOSError(res.SSEErrorEvent))
+			return result, action
 		case res.UnterminatedStream == nil:
 		case reqCtx.clientProtocol == protocol.OpenAI:
 			writeOpenAIStreamErrorEvent(w, message)

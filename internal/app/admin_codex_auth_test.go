@@ -9910,6 +9910,70 @@ func TestHandleRefreshAnthropicCredentialReturnsUpstreamErrorDetails(t *testing.
 	}
 }
 
+/**
+ * @brief 验证显式账号冻结后，管理端刷新会禁用当时的凭证快照，并保留并发重新授权。
+ * @param t 当前测试上下文。
+ */
+func TestHandleRefreshAnthropicCredentialAccountOnHold(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name        string
+		reauthorize bool
+	}{
+		{name: "disable matching credential"},
+		{name: "preserve concurrent reauthorization", reauthorize: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server, store, cleanup := setupAdminTestServer(t)
+			defer cleanup()
+			credential := &anthropicauth.Credential{
+				Type: anthropicauth.ChannelType, AccessToken: "old-access", RefreshToken: "old-refresh",
+				Expired: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), AccountUUID: "account-1",
+			}
+			raw, err := credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			channel, err := store.CreateConfig(t.Context(), newAnthropicOAuthChannel("Anthropic-account-hold", raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			credential.AccessToken, credential.RefreshToken = "new-access", "new-refresh"
+			winner, err := credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.client = &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
+				if tt.reauthorize {
+					updated, err := store.CompareAndSwapOAuthCredential(request.Context(), channel.ID, model.AuthTypeAnthropicOAuth, raw, winner)
+					if err != nil || !updated {
+						t.Errorf("persist concurrent winner: updated=%v err=%v", updated, err)
+					}
+				}
+				return jsonResponseStatus(request, http.StatusBadRequest, `{"error":"invalid_grant","error_description":"account_on_hold"}`)
+			})}
+			c, recorder := newTestContext(t, newRequest(http.MethodPost, fmt.Sprintf("/admin/channels/%d/anthropic-credential/refresh", channel.ID), nil))
+			c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(channel.ID, 10)}}
+			server.HandleRefreshAnthropicCredential(c)
+
+			wantStatus, wantCredential := http.StatusBadGateway, raw
+			if tt.reauthorize {
+				wantStatus, wantCredential = http.StatusOK, winner
+			}
+			if recorder.Code != wantStatus || (!tt.reauthorize && !strings.Contains(recorder.Body.String(), "account_on_hold")) {
+				t.Fatalf("refresh status=%d, want %d, body=%s", recorder.Code, wantStatus, recorder.Body.String())
+			}
+			stored, err := store.GetConfig(t.Context(), channel.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.Enabled != tt.reauthorize || stored.OAuthCredential != wantCredential {
+				t.Fatalf("stored enabled=%v, credential matches expected=%v", stored.Enabled, stored.OAuthCredential == wantCredential)
+			}
+		})
+	}
+}
+
 func TestAnthropicCredentialManagerConsumesConcurrentCASWinnerAfterInvalidGrant(t *testing.T) {
 	t.Parallel()
 	_, store, cleanup := setupAdminTestServer(t)

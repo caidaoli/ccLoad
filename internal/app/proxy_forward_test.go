@@ -655,6 +655,7 @@ func TestCodexOAuthRequestUsesRuntimeCredentialAndCodexWireContract(t *testing.T
 			{Action: model.RuleActionOverride, Name: "User-Agent", Value: "attacker"},
 			{Action: model.RuleActionOverride, Name: "X-Stainless-OS", Value: "attacker"},
 			{Action: model.RuleActionOverride, Name: "X-Configured", Value: "kept"},
+			{Action: model.RuleActionAppend, Name: "X-Codex-Exclude", Value: "configured"},
 		}, Body: []model.CustomBodyRule{
 			{Action: model.RuleActionOverride, Path: "service_tier", Value: json.RawMessage(`"ultrafast"`)},
 		}},
@@ -669,7 +670,10 @@ func TestCodexOAuthRequestUsesRuntimeCredentialAndCodexWireContract(t *testing.T
 		http.Header{
 			"Content-Type":                          []string{"application/json"},
 			"OpenAI-Beta":                           []string{"http-must-drop"},
-			"X-Codex-Beta-Features":                 []string{"feature-1"},
+			"x-CODEX-beta-features":                 []string{"feature-1"},
+			"X-Codex-Exclude":                       []string{" ", "first"},
+			"x-CODEX-exclude":                       []string{" second ", ""},
+			"X-Codex-Exclude-Stream-Fields":         []string{"", "response.output", "  response.usage  "},
 			"Version":                               []string{"1.2.3"},
 			"X-Codex-Turn-State":                    []string{"turn-state-1"},
 			"X-Codex-Turn-Metadata":                 []string{`{"turn_id":"turn-1"}`},
@@ -690,6 +694,12 @@ func TestCodexOAuthRequestUsesRuntimeCredentialAndCodexWireContract(t *testing.T
 	// WebSocket 客户端的 responses-lite 信号在 client_metadata 里，HTTP 上游只认请求头。
 	if got := req.Header.Get("X-OpenAI-Internal-Codex-Responses-Lite"); got != "true" {
 		t.Fatalf("X-OpenAI-Internal-Codex-Responses-Lite = %q, want converted from client_metadata", got)
+	}
+	if got := req.Header.Values("X-Codex-Exclude"); !slices.Equal(got, []string{"first", "second", "configured"}) {
+		t.Fatalf("X-Codex-Exclude = %q, want repeated input and configured values", got)
+	}
+	if got := req.Header.Values("X-Codex-Exclude-Stream-Fields"); !slices.Equal(got, []string{"response.output", "response.usage"}) {
+		t.Fatalf("X-Codex-Exclude-Stream-Fields = %q, want both non-blank values", got)
 	}
 	if got := req.Header.Get("Authorization"); got != "Bearer at-secret" {
 		t.Fatalf("Authorization = %q", got)
@@ -4341,7 +4351,7 @@ func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 	t.Parallel()
 	srv := newInMemoryServer(t)
 	const billingID = "d13474bd-45f5-4506-8f19-075c819d3caf"
-	const nativeBetas = "claude-code-20250219,advanced-tool-use-2025-11-20,effort-2025-11-24," +
+	const nativeBetas = "claude-code-20250219,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24," +
 		"thinking-display-updates-2026-08-18,message-threads-2026-08-12,caller-feature"
 	const nativeBody = `{"model":"claude-sonnet-5","thinking":{"type":"adaptive"},"system":[{"type":"text",` +
 		`"text":"x-anthropic-billing-header: cc_version=2.1.334.abc; cc_entrypoint=sdk-cli; cc_prompt_id=` + billingID + `;"}],` +
@@ -4417,7 +4427,7 @@ func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 			}
 			if tc.oauth {
 				const want = "claude-code-20250219,oauth-2025-04-20,prompt-caching-scope-2026-01-05," +
-					"advanced-tool-use-2025-11-20,tool-provenance-2026-10-26,mid-conversation-system-clear-at-2026-08-21," +
+					"tool-provenance-2026-10-26,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21," +
 					"effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18," +
 					"extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07,message-threads-2026-08-12,caller-feature"
 				if got := strings.Join(betas, ","); got != want {

@@ -1438,6 +1438,17 @@ func TestSSEUsageParser_StreamComplete(t *testing.T) {
 			upstreamProtocol: "gemini",
 			sseData:          "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
 		},
+		{
+			name:             "Gemini placeholder finish reason",
+			upstreamProtocol: "gemini",
+			sseData:          "data: {\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"},{\"finish_reason\":\"CONTINUATION\"}]}\n\n",
+		},
+		{
+			name:             "Gemini later candidate supplies terminal",
+			upstreamProtocol: "gemini",
+			sseData:          "data: {\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"},{\"finish_reason\":\"STOP\"}]}\n\n",
+			want:             true,
+		},
 	}
 
 	for _, tt := range tests {

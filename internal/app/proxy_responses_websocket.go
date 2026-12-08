@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
@@ -38,6 +41,11 @@ const (
 	responsesWebsocketInterruptedCode    = "upstream_stream_interrupted"
 	responsesWebsocketInterruptedMessage = "upstream response was interrupted; reconnect and replay the full conversation state"
 )
+
+/**
+ * @brief Google OAuth 令牌及上游 API Key 不允许出现在下游申诉地址里。
+ */
+var responsesWebsocketAppealCredential = regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9._-]+|1//[A-Za-z0-9._-]+|sk-[A-Za-z0-9._-]{16,})`)
 
 // responsesWebsocketUpgradePaths lists every downstream path that terminates a
 // Responses WebSocket. /backend-api/codex/responses is the Codex CLI direct
@@ -909,7 +917,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 			pendingToolCallIDs: responsesWebsocketPendingToolCallIDs(bridgeWriter.completedOutput),
 		}, nil
 	}
-	s.annotatePoolCooldownRetryAfter(ctx, reqCtx, lastResult)
+	hasPoolRetryAfter := s.annotatePoolCooldownRetryAfter(ctx, reqCtx, lastResult)
 	originalStatus := determineFinalClientStatus(lastResult)
 	status := s.clientFacingFinalStatus(reqCtx.codexClient, lastResult)
 	if originalStatus == http.StatusTooManyRequests && status == http.StatusServiceUnavailable {
@@ -918,6 +926,14 @@ func (s *Server) executeResponsesWebsocketTurn(
 			code:       "upstream_rate_limited",
 			message:    "all upstream channels were rate limited; reconnect and retry the request",
 			retryAfter: lastResult.header.Get("Retry-After"),
+		}
+	}
+	if lastResult != nil && status == http.StatusForbidden && lastResult.channelID != nil &&
+		slices.ContainsFunc(candidates, func(cfg *model.Config) bool {
+			return cfg.ID == *lastResult.channelID && cfg.UsesAntigravityOAuth()
+		}) && isAntigravityPermissionReason(status, lastResult.body, "TOS_VIOLATION") {
+		return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{
+			payload: responsesWebsocketAntigravityTOSError(lastResult.body),
 		}
 	}
 	if lastResult != nil && status == http.StatusRequestEntityTooLarge &&
@@ -932,8 +948,11 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{forwarded: true}
 	}
 	if lastResult != nil && lastResult.upstreamErrorEvent && isResponsesWebsocketFailurePayload(lastResult.body) {
-		payload := normalizeResponsesWebsocketBillingError(lastResult.body)
+		payload := normalizeResponsesWebsocketAccountQuotaError(lastResult.body)
 		if isResponsesWebsocketTerminalPayload(payload) {
+			if hasPoolRetryAfter {
+				payload = reconcileResponsesWebsocketRetryAfter(payload, lastResult.header.Get("Retry-After"))
+			}
 			return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{payload: bytes.Clone(payload)}
 		}
 		// 候选全部失败后剩下的裸 error 事件同样终结不了回合，转发给客户端只会让它
@@ -977,7 +996,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 				headers[name] = values[0]
 			}
 		}
-		if !lastResult.upstreamErrorEvent {
+		if !lastResult.upstreamErrorEvent && !hasPoolRetryAfter {
 			addResponsesWebsocketRetryHeaders(headers, lastResult.body)
 		}
 	}
@@ -992,7 +1011,85 @@ func (s *Server) executeResponsesWebsocketTurn(
 	if err != nil {
 		return responsesWebsocketTurnResult{}, err
 	}
+	if hasPoolRetryAfter {
+		payload = reconcileResponsesWebsocketRetryAfter(payload, lastResult.header.Get("Retry-After"))
+	}
 	return responsesWebsocketTurnResult{}, &responsesWebsocketTerminalError{payload: payload}
+}
+
+/**
+ * @brief 生成终结 Responses WebSocket 回合的 Antigravity 服务条款拒绝事件。
+ * @param body 已确认包含 Antigravity 403 TOS ErrorInfo 的上游错误正文。
+ * @return 标准权限错误及上游提供的有效 HTTPS 申诉地址。
+ */
+func responsesWebsocketAntigravityTOSError(body []byte) []byte {
+	detail := gin.H{
+		"type": "permission_error", "code": "tos_violation",
+		"message": "Antigravity account suspended for TOS_VIOLATION", "retryable": false,
+	}
+appeal:
+	for failure := range antigravityauth.RPCErrorObjects(body) {
+		for _, info := range failure.Get("details").Array() {
+			if info.Get("@type").Str != "type.googleapis.com/google.rpc.ErrorInfo" ||
+				!antigravityauth.IsTOSViolationReason(info.Get("reason").Str) {
+				continue
+			}
+			link := strings.TrimSpace(info.Get("metadata.appeal_url").Str)
+			parsed, err := url.Parse(link)
+			if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+				continue
+			}
+			query, err := url.ParseQuery(parsed.RawQuery)
+			if err != nil {
+				continue
+			}
+			for name := range query {
+				if strings.EqualFold(name, "plt") {
+					query.Set(name, "[REDACTED]")
+				}
+			}
+			parsed.RawQuery = query.Encode()
+			decoded, err := url.QueryUnescape(parsed.String())
+			if err != nil || responsesWebsocketAppealCredential.MatchString(decoded) {
+				continue
+			}
+			detail["appeal_url"] = parsed.String()
+			break appeal
+		}
+	}
+	payload, _ := json.Marshal(gin.H{"type": "error", "status": http.StatusForbidden, "error": detail})
+	return payload
+}
+
+/**
+ * @brief 让最终 WebSocket 失败帧只暴露池级重试时间。
+ * @param payload 将下发的错误 JSON。
+ * @param deadline 网关根据全部可用渠道计算的 Retry-After 秒数。
+ * @return 保留其他字段，更新顶层和已有重试提示的内层 headers。
+ */
+func reconcileResponsesWebsocketRetryAfter(payload []byte, deadline string) []byte {
+	for _, path := range [...]string{"headers", "error.headers", "body.headers", "body.error.headers", "response.error.headers"} {
+		var hints map[string]json.RawMessage
+		if obj := gjson.GetBytes(payload, path); obj.IsObject() {
+			_ = json.Unmarshal([]byte(obj.Raw), &hints)
+		}
+		rewrite := path == "headers"
+		for name := range hints {
+			switch http.CanonicalHeaderKey(strings.TrimSpace(name)) {
+			case "Retry-After", "Retry-After-Ms":
+				delete(hints, name)
+				rewrite = true
+			}
+		}
+		if rewrite {
+			if hints == nil {
+				hints = make(map[string]json.RawMessage)
+			}
+			hints["Retry-After"] = json.RawMessage(jsonEscapedString(deadline))
+			payload, _ = sjson.SetBytes(payload, path, hints)
+		}
+	}
+	return payload
 }
 
 /**
@@ -1117,15 +1214,39 @@ func isResponsesWebsocketTerminalPayload(payload []byte) bool {
 }
 
 /**
- * @brief 让结构化账单错误在 Responses WebSocket 中携带可终结回合的状态。
+ * @brief 让结构化凭证额度错误在 Responses WebSocket 中携带可终结回合的状态。
  * @param payload 响应流中的 JSON 消息。
- * @return 带 HTTP 429 状态的账单 error 帧；其他事件原样返回。
+ * @return 带 HTTP 429 状态的凭证额度 error 帧；普通失败事件保留原结构。
  */
-func normalizeResponsesWebsocketBillingError(payload []byte) []byte {
-	if gjson.GetBytes(payload, "type").Str == "error" && util.IsBillingQuotaError(payload) {
-		if status, _ := websocketErrorStatusAndHeaders(payload); status != http.StatusTooManyRequests {
-			payload, _ = sjson.SetBytes(payload, "status", http.StatusTooManyRequests)
+func normalizeResponsesWebsocketAccountQuotaError(payload []byte) []byte {
+	event := gjson.ParseBytes(payload)
+	eventType := event.Get("type").Str
+	reason := util.AccountQuotaErrorReason(payload)
+	if reason == util.CodexSubscriptionSharingQuotaCode &&
+		(eventType == "error" || responsesTerminalType(eventType, event) == "response.failed") {
+		if eventType != "error" {
+			payload, _ = sjson.SetBytes(payload, "type", "error")
+			payload, _ = sjson.DeleteBytes(payload, "response")
+			eventType = "error"
 		}
+		switch {
+		case event.Get("error").IsObject():
+		case event.Get("response.error").IsObject():
+			payload, _ = sjson.SetRawBytes(payload, "error", []byte(event.Get("response.error").Raw))
+		case event.Get("body.error").IsObject():
+			failure := event.Get("body.error")
+			payload, _ = sjson.SetRawBytes(payload, "error", []byte(failure.Raw))
+			payload, _ = sjson.DeleteBytes(payload, "body")
+		default:
+			message := cmp.Or(event.Get("message").Str, "ChatGPT subscription sharing usage limit exceeded")
+			payload, _ = sjson.SetBytes(payload, "error", openAIProxyErrorBody{
+				Type: "rate_limit_error", Code: reason, Message: message,
+			})
+		}
+	}
+	status := event.Get("status")
+	if eventType == "error" && reason != "" && (status.Type != gjson.Number || status.Int() != http.StatusTooManyRequests) {
+		payload, _ = sjson.SetBytes(payload, "status", http.StatusTooManyRequests)
 	}
 	return payload
 }
@@ -1348,7 +1469,7 @@ func (w *responsesWebsocketBridgeWriter) Write(data []byte) (int, error) {
 			return 0, nil
 		}
 		if eventType == "error" || terminalType == "response.failed" {
-			payload = normalizeResponsesWebsocketBillingError(payload)
+			payload = normalizeResponsesWebsocketAccountQuotaError(payload)
 			w.failed = true
 			w.failedPayload = bytes.Clone(payload)
 			// 裸 error 不能终结回合，由回合层尝试换候选或让客户端重连。

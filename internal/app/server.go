@@ -455,6 +455,7 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 	)
 	s.anthropicCredentials.refreshTracker = s.oauthCredentialRefreshes
 	s.anthropicCredentials.advisorOwners = &s.anthropicAdvisors
+	s.anthropicCredentials.disableAccountOnHold = s.disableTerminalOAuthCredential
 	anthropicModelBaseURL := s.withOAuthBaseURLOverride(newAnthropicOAuthChannel("", "")).URLs[0].RuntimeURL()
 	s.anthropicOAuth = newAnthropicOAuthManager(s.anthropicService, store, anthropicModelBaseURL, func(channelID int64) {
 		s.anthropicCredentials.invalidate(channelID)

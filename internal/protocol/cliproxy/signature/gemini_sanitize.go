@@ -190,7 +190,7 @@ func sanitizeGeminiRequestThoughtSignaturesDoc(doc *ojson.Doc, contentsPath stri
 			return true
 		}
 
-		isModelTurn := content.Get("role").String() == "model"
+		isModelTurn := isGeminiModelTurnRole(content)
 		firstFunctionCallSeen := false
 		partIdx := 0
 		parts.ForEach(func(_, part ojson.Result) bool {
@@ -224,7 +224,7 @@ func sanitizeGeminiRequestThoughtSignaturesDoc(doc *ojson.Doc, contentsPath stri
 			if !isModelTurn {
 				return true
 			}
-			if part.Get("toolCall").Exists() || part.Get("tool_call").Exists() || part.Get("toolResponse").Exists() || part.Get("tool_response").Exists() {
+			if geminiPartHasServerSideTool(part) {
 				return true
 			}
 
@@ -291,7 +291,7 @@ func geminiContentsThoughtSignaturesNeedSanitize(contents ojson.Result, opts gem
 		if !parts.IsArray() {
 			return true
 		}
-		isModelTurn := content.Get("role").String() == "model"
+		isModelTurn := isGeminiModelTurnRole(content)
 		firstFunctionCallSeen := false
 		parts.ForEach(func(_, part ojson.Result) bool {
 			rawSignature, hasSignature := geminiPartThoughtSignature(part)
@@ -306,7 +306,7 @@ func geminiContentsThoughtSignaturesNeedSanitize(contents ojson.Result, opts gem
 			if !isModelTurn {
 				return true
 			}
-			if part.Get("toolCall").Exists() || part.Get("tool_call").Exists() || part.Get("toolResponse").Exists() || part.Get("tool_response").Exists() {
+			if geminiPartHasServerSideTool(part) {
 				return true
 			}
 			hasFunctionCall := geminiPartHasFunctionCall(part)
@@ -353,12 +353,23 @@ var geminiPartThoughtSignaturePaths = []string{
 	"extra_content.google.thought_signature",
 }
 
+func isGeminiModelTurnRole(content ojson.Result) bool {
+	return strings.EqualFold(strings.TrimSpace(content.Get("role").String()), "model")
+}
+
+func geminiPartHasServerSideTool(part ojson.Result) bool {
+	return part.Get("toolCall").IsObject() ||
+		part.Get("tool_call").IsObject() ||
+		part.Get("toolResponse").IsObject() ||
+		part.Get("tool_response").IsObject()
+}
+
 func geminiPartHasFunctionCall(part ojson.Result) bool {
-	return part.Get("functionCall").Exists() || part.Get("function_call").Exists()
+	return part.Get("functionCall").IsObject() || part.Get("function_call").IsObject()
 }
 
 func geminiPartHasFunctionResponse(part ojson.Result) bool {
-	return part.Get("functionResponse").Exists() || part.Get("function_response").Exists()
+	return part.Get("functionResponse").IsObject() || part.Get("function_response").IsObject()
 }
 
 func geminiPartThoughtSignature(part ojson.Result) (string, bool) {
@@ -437,16 +448,16 @@ func deleteGeminiPartThoughtSignatureFieldsDoc(doc *ojson.Doc, partPath string) 
 }
 
 // ExtraContentGoogleThoughtSignature returns the first non-empty thought_signature
-// found across all extra_content.google object occurrences in part, and reports
-// whether any extra_content.google.thought_signature key exists.
+// or thoughtSignature found across all extra_content.google and extraContent.google
+// object occurrences in part, and reports whether any such key exists.
 func ExtraContentGoogleThoughtSignature(part ojson.Result) (string, bool) {
-	if !part.IsObject() || !part.Get("extra_content").Exists() {
+	if !part.IsObject() || (!part.Get("extra_content").Exists() && !part.Get("extraContent").Exists()) {
 		return "", false
 	}
 	foundEmpty := false
 	foundSig := ""
 	part.ForEach(func(key, val ojson.Result) bool {
-		if key.String() != "extra_content" || !val.IsObject() {
+		if (key.String() != "extra_content" && key.String() != "extraContent") || !val.IsObject() {
 			return true
 		}
 		val.ForEach(func(ecKey, ecVal ojson.Result) bool {
@@ -454,7 +465,7 @@ func ExtraContentGoogleThoughtSignature(part ojson.Result) (string, bool) {
 				return true
 			}
 			ecVal.ForEach(func(gKey, gVal ojson.Result) bool {
-				if gKey.String() != "thought_signature" {
+				if gKey.String() != "thought_signature" && gKey.String() != "thoughtSignature" {
 					return true
 				}
 				if sig := gVal.String(); strings.TrimSpace(sig) != "" {
@@ -475,8 +486,9 @@ func ExtraContentGoogleThoughtSignature(part ojson.Result) (string, bool) {
 }
 
 // StripExtraContentGoogleThoughtSignatureDoc removes every occurrence of
-// extra_content.google.thought_signature from the part at partPath and prunes
-// empty google and extra_content wrapper objects while preserving non-empty siblings.
+// extra_content.google.thought_signature and extraContent.google.thoughtSignature
+// from the part at partPath and prunes empty google and wrapper objects while
+// preserving non-empty siblings.
 func StripExtraContentGoogleThoughtSignatureDoc(doc *ojson.Doc, partPath string) bool {
 	if doc == nil || partPath == "" {
 		return false
@@ -502,13 +514,13 @@ func StripExtraContentGoogleThoughtSignaturePartDoc(doc *ojson.Doc) (*ojson.Doc,
 }
 
 func stripExtraContentGoogleThoughtSignaturePartRaw(part ojson.Result) (string, bool) {
-	if !part.IsObject() || !part.Get("extra_content").Exists() {
+	if !part.IsObject() || (!part.Get("extra_content").Exists() && !part.Get("extraContent").Exists()) {
 		return "", false
 	}
 	var partPairs []string
 	partChanged := false
 	part.ForEach(func(key, val ojson.Result) bool {
-		if key.String() != "extra_content" || !val.IsObject() {
+		if (key.String() != "extra_content" && key.String() != "extraContent") || !val.IsObject() {
 			partPairs = append(partPairs, key.Raw+":"+val.Raw)
 			return true
 		}
@@ -565,7 +577,7 @@ func stripGoogleThoughtSignatureObject(google ojson.Result) (string, bool, bool)
 	var googlePairs []string
 	googleChanged := false
 	google.ForEach(func(key, val ojson.Result) bool {
-		if key.String() == "thought_signature" {
+		if key.String() == "thought_signature" || key.String() == "thoughtSignature" {
 			googleChanged = true
 			return true
 		}

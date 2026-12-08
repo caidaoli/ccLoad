@@ -287,12 +287,16 @@ func convertOpenAIRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 						part, _ = ojson.SetBytes(part, "functionResponse.id", call.id)
 						part, _ = ojson.SetBytes(part, "functionResponse.name", call.name)
 						response := "{}"
+						var mediaParts [][]byte
 						if content := responses[index].Get("content"); content.Exists() {
-							response = content.String()
+							response, mediaParts = antigravityOpenAIToolResponseContent(content)
 						}
 						// Keep it as a string instead of parsing it into JSON.
 						// Parsing it as JSON, similar to reading a JSON file with readFile, may trigger an upstream 400 error.
 						part, _ = ojson.SetBytes(part, "functionResponse.response.result", response)
+						if len(mediaParts) > 0 {
+							part, _ = ojson.SetRawBytes(part, "functionResponse.parts", translatorcommon.JoinRawArray(mediaParts))
+						}
 						responseParts = append(responseParts, part)
 					}
 					if len(responseParts) > 0 {
@@ -438,6 +442,42 @@ func antigravityOpenAITextPart(text string) []byte {
 	part := []byte(`{"text":""}`)
 	part, _ = ojson.SetBytes(part, "text", text)
 	return part
+}
+
+// antigravityOpenAIToolResponseContent extracts inline images from tool content
+// arrays, retaining other parts as a single string result.
+func antigravityOpenAIToolResponseContent(content ojson.Result) (string, [][]byte) {
+	if !content.IsArray() {
+		return content.String(), nil
+	}
+	var media [][]byte
+	var texts []string
+	for _, item := range content.Array() {
+		switch item.Get("type").String() {
+		case "text":
+			if text := item.Get("text").String(); text != "" {
+				texts = append(texts, text)
+			}
+		case "image_url":
+			if mimeType, data, ok := gemini.NormalizeAntigravityOpenAIDataURL(item.Get("image_url.url").String()); ok {
+				media = append(media, gemini.AntigravityInlineDataPart(mimeType, data))
+				continue
+			}
+			texts = append(texts, item.Raw)
+		default:
+			if item.Type == ojson.String {
+				if text := item.String(); text != "" {
+					texts = append(texts, text)
+				}
+			} else {
+				texts = append(texts, item.Raw)
+			}
+		}
+	}
+	if len(media) == 0 {
+		return content.String(), nil
+	}
+	return strings.Join(texts, "\n"), media
 }
 
 type antigravityOpenAIAssistantToolCall struct {

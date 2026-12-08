@@ -642,35 +642,47 @@ func TestRegistry_CodexStreamRecoversUnstreamedMessageParts(t *testing.T) {
 		{protocol.Gemini, "candidates.0.content.parts.#.text", "candidates.0.finishReason", "STOP", "MAX_TOKENS"},
 	} {
 		for _, tc := range []struct {
-			name         string
-			events       []string
-			text         string
-			status       string
-			textAfterTwo string
+			name               string
+			events             []string
+			text               string
+			status             string
+			textAfterTwo       string
+			phaseKnownAfterTwo bool
+			chatText           string
 		}{
-			{"only terminal", []string{terminal("completed", item)}, "Intro. Declined.", "completed", ""},
-			{"only item done", []string{done, terminal("completed", item)}, "Intro. Declined.", "completed", ""},
-			{"empty delta before item done", []string{textDelta, emptyDelta, done, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. "},
-			{"contiguous deltas stay immediate", []string{textDelta, refusalDelta, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. Declined."},
-			{"earlier part appears at item done", []string{refusalDelta, done, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. Declined."},
-			{"earlier part appears at terminal", []string{refusalDelta, terminal("completed", item)}, "Intro. Declined.", "completed", ""},
-			{"earlier delta arrives late", []string{refusalDelta, textDelta, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. "},
-			{"empty earlier part does not hold later delta", []string{emptyFirstPart, refusalDelta, terminal("completed", withoutFirstPart)}, "Declined.", "completed", "Declined."},
-			{"terminal snapshot omits buffered part", []string{refusalDelta, terminal("incomplete", withoutLastPart)}, "Intro. Declined.", "incomplete", ""},
-			{"terminal snapshot omits buffered message", []string{refusalDelta, terminal("completed", "")}, "Declined.", "completed", ""},
-			{"one part appears only at terminal", []string{textDelta, terminal("incomplete", item)}, "Intro. Declined.", "incomplete", ""},
-			{"streamed item plus unseen item at reused index", []string{textDelta, refusalDelta, done, terminal("completed", nextItem+","+item)}, "Intro. Declined. Next.", "completed", "Intro. Declined."},
-			{"interleaved messages with item_id on done", []string{firstItemAdded, keyedDelta, secondItemAdded, firstItemDoneWithAlias, secondItemDone, terminal("completed", firstItemSnapshot+","+nextItem)}, "Same. Next.", "completed", "Same."},
-			{"interleaved messages with item_id on added", []string{firstItemAddedWithAlias, unkeyedDelta, secondItemAdded, firstItemDone, secondItemDone, terminal("completed", firstItemSnapshot+","+nextItem)}, "Same. Next.", "completed", "Same."},
-			{"terminal omits reasoning", []string{reasoningDone, shiftedDelta, terminal("completed", anonymousItem)}, "Same.", "completed", "Same."},
-			{"terminal retains reasoning", []string{reasoningDone, shiftedDelta, terminal("completed", reasoningItem+","+anonymousItem)}, "Same.", "completed", "Same."},
-			{"shifted item has a missing part", []string{reasoningDone, shiftedDelta, terminal("completed", anonymousMultipartItem)}, "Same.Declined.", "completed", "Same."},
-			{"shifted terminal contains distinct items with identical text", []string{reasoningDone, shiftedDelta, terminal("completed", anonymousMultipartItem+","+anonymousItem)}, "Same.Declined.Same.", "completed", "Same."},
+			{"only terminal", []string{terminal("completed", item)}, "Intro. Declined.", "completed", "", true, ""},
+			{"only item done", []string{done, terminal("completed", item)}, "Intro. Declined.", "completed", "", true, ""},
+			{"empty delta before item done", []string{textDelta, emptyDelta, done, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. ", false, ""},
+			{"contiguous deltas without an item announcement", []string{textDelta, refusalDelta, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. Declined.", false, ""},
+			{"announced indexed deltas stay immediate", []string{firstItemAdded, textDelta, refusalDelta, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. ", true, ""},
+			{"earlier part appears at item done", []string{refusalDelta, done, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. Declined.", true, ""},
+			{"earlier part appears at terminal", []string{refusalDelta, terminal("completed", item)}, "Intro. Declined.", "completed", "", true, ""},
+			{"earlier delta arrives late", []string{refusalDelta, textDelta, terminal("completed", item)}, "Intro. Declined.", "completed", "Intro. ", false, ""},
+			{"empty earlier part does not hold later delta", []string{emptyFirstPart, refusalDelta, terminal("completed", withoutFirstPart)}, "Declined.", "completed", "Declined.", false, ""},
+			{"terminal snapshot omits buffered part", []string{refusalDelta, terminal("incomplete", withoutLastPart)}, "Intro. Declined.", "incomplete", "", true, ""},
+			{"terminal snapshot omits buffered message", []string{refusalDelta, terminal("completed", "")}, "Declined.", "completed", "", true, ""},
+			{"one part appears only at terminal", []string{textDelta, terminal("incomplete", item)}, "Intro. Declined.", "incomplete", "", true, ""},
+			{"streamed item plus unseen item at reused index", []string{textDelta, refusalDelta, done, terminal("completed", nextItem+","+item)}, "Intro. Declined. Next.", "completed", "Intro. Declined.", false, "Intro. Declined.\n\n Next."},
+			{"interleaved messages with item_id on done", []string{firstItemAdded, keyedDelta, secondItemAdded, firstItemDoneWithAlias, secondItemDone, terminal("completed", firstItemSnapshot+","+nextItem)}, "Same. Next.", "completed", "Same.", true, "Same.\n\n Next."},
+			{"interleaved messages with item_id on added", []string{firstItemAddedWithAlias, unkeyedDelta, secondItemAdded, firstItemDone, secondItemDone, terminal("completed", firstItemSnapshot+","+nextItem)}, "Same. Next.", "completed", "Same.", true, "Same.\n\n Next."},
+			{"terminal omits reasoning", []string{reasoningDone, shiftedDelta, terminal("completed", anonymousItem)}, "Same.", "completed", "Same.", false, ""},
+			{"terminal retains reasoning", []string{reasoningDone, shiftedDelta, terminal("completed", reasoningItem+","+anonymousItem)}, "Same.", "completed", "Same.", false, ""},
+			{"shifted item has a missing part", []string{reasoningDone, shiftedDelta, terminal("completed", anonymousMultipartItem)}, "Same.Declined.", "completed", "Same.", false, ""},
+			{"shifted terminal contains distinct items with identical text", []string{reasoningDone, shiftedDelta, terminal("completed", anonymousMultipartItem+","+anonymousItem)}, "Same.Declined.Same.", "completed", "Same.", false, "Same.Declined.\n\nSame."},
 		} {
 			t.Run(string(target.protocol)+"/"+tc.name, func(t *testing.T) {
 				var state any
 				var visible strings.Builder
 				var finishReasons []string
+				wantText, wantAfterTwo := tc.text, tc.textAfterTwo
+				if target.protocol == protocol.OpenAI {
+					if tc.chatText != "" {
+						wantText = tc.chatText
+					}
+					if !tc.phaseKnownAfterTwo {
+						wantAfterTwo = ""
+					}
+				}
 				for frameIndex, payload := range tc.events {
 					frame := []byte("event: " + gjson.Get(payload, "type").String() + "\ndata: " + payload + "\n\n")
 					chunks, err := reg.TranslateResponseStream(t.Context(), protocol.Codex, target.protocol, "test", nil, nil, frame, &state)
@@ -690,16 +702,16 @@ func TestRegistry_CodexStreamRecoversUnstreamedMessageParts(t *testing.T) {
 							finishReasons = append(finishReasons, reason)
 						}
 					}
-					if frameIndex == 1 && tc.textAfterTwo != "" && visible.String() != tc.textAfterTwo {
-						t.Fatalf("text after the first two events = %q, want %q", visible.String(), tc.textAfterTwo)
+					if frameIndex == 1 && tc.textAfterTwo != "" && visible.String() != wantAfterTwo {
+						t.Fatalf("text after the first two events = %q, want %q", visible.String(), wantAfterTwo)
 					}
 				}
 				wantFinish := target.completed
 				if tc.status == "incomplete" {
 					wantFinish = target.incomplete
 				}
-				if visible.String() != tc.text || !slices.Equal(finishReasons, []string{wantFinish}) {
-					t.Fatalf("text = %q, finish = %v, want %q and [%s]", visible.String(), finishReasons, tc.text, wantFinish)
+				if visible.String() != wantText || !slices.Equal(finishReasons, []string{wantFinish}) {
+					t.Fatalf("text = %q, finish = %v, want %q and [%s]", visible.String(), finishReasons, wantText, wantFinish)
 				}
 			})
 		}

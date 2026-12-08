@@ -39,6 +39,11 @@ const (
 	unsentRetryDelay     = time.Second ///< 请求未写出时重试前的等待，避开同一瞬时的握手故障
 )
 
+/**
+ * @brief 令牌端点确认 Anthropic 账号受限，旧令牌也不再用于推理。
+ */
+var ErrAccountOnHold = errors.New("account_on_hold")
+
 // PKCE is one S256 verifier/challenge pair.
 type PKCE struct {
 	Verifier  string
@@ -176,15 +181,52 @@ func (s *Service) ExchangeCode(ctx context.Context, code, state string, pkce PKC
 	return credential, nil
 }
 
-// Refresh exchanges a refresh token for the next rotating credential.
+/**
+ * @brief 交换刷新令牌，获取轮换后的 OAuth 凭证。
+ * @param ctx 本次刷新上下文。
+ * @param refreshToken 现有刷新令牌。
+ * @return 轮换凭证，失败时为 nil。
+ * @return 刷新失败的原因，账号已受限时匹配 ErrAccountOnHold。
+ */
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (*Credential, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return nil, errors.New("anthropic refresh token is required")
 	}
-	return s.requestToken(ctx, map[string]string{
+	credential, err := s.requestToken(ctx, map[string]string{
 		"grant_type": "refresh_token", "refresh_token": refreshToken, "client_id": s.ClientID,
 	})
+	if failure, ok := errors.AsType[*upstreamResponseError](err); ok && failure.statusCode == http.StatusBadRequest &&
+		anthropicAccountOnHold(failure.responseBody) {
+		return nil, fmt.Errorf("%w: %w", ErrAccountOnHold, err)
+	}
+	return credential, err
+}
+
+/**
+ * @brief 识别 Anthropic 刷新服务明确声明的账号级限制。
+ * @param body HTTP 400 响应的原始 JSON。
+ * @return 结构化 invalid_grant 指向账号限制时为 true。
+ */
+func anthropicAccountOnHold(body string) bool {
+	var payload struct {
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+		URI         string `json:"error_uri"`
+	}
+	if json.Unmarshal([]byte(body), &payload) != nil || !strings.EqualFold(strings.TrimSpace(payload.Error), "invalid_grant") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(payload.Description), "account_on_hold") {
+		return true
+	}
+	uri, err := url.Parse(strings.TrimSpace(payload.URI))
+	if err != nil || !strings.EqualFold(uri.Scheme, "https") || !strings.EqualFold(uri.Hostname(), "claude.ai") ||
+		(uri.Port() != "" && uri.Port() != "443") {
+		return false
+	}
+	path := strings.ToLower(uri.Path)
+	return path == "/restricted" || strings.HasPrefix(path, "/restricted/")
 }
 
 func (s *Service) validate() error {

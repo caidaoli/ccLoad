@@ -48,10 +48,10 @@ func validateAntigravityMediaParts(parts ojson.Result, allowOpaqueFileReferences
 	visit := func(_, part ojson.Result) bool {
 		for _, fields := range [][2]string{{"inlineData", "inline_data"}, {"fileData", "file_data"}} {
 			media := part.Get(fields[0])
-			if media.Type == ojson.Null {
+			if !media.IsObject() {
 				media = part.Get(fields[1])
 			}
-			if media.Type != ojson.Null {
+			if media.IsObject() {
 				mimeType := antigravityMediaMIMEType(media)
 				// Responses file IDs and remote URLs carry references with no known MIME.
 				if allowOpaqueFileReferences && fields[0] == "fileData" && mimeType == "application/octet-stream" &&

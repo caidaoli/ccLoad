@@ -290,11 +290,12 @@ func (s *Server) loadChannelCooldownState(ctx context.Context, channels []*model
  * @param ctx 当前请求上下文
  * @param reqCtx 已完成尝试的请求身份及渠道约束
  * @param result 最终上游失败结果；nil 或非 429 时不处理
- * @note 仅修改结果的 Retry-After；存在可用候选或无法读取候选状态时保留原响应
+ * @return 所有合格候选都在冷却且已写入池级重试时间时为 true。
+ * @note 存在可用候选或无法读取候选状态时保留原响应。
  */
-func (s *Server) annotatePoolCooldownRetryAfter(ctx context.Context, reqCtx *proxyRequestContext, result *proxyResult) {
+func (s *Server) annotatePoolCooldownRetryAfter(ctx context.Context, reqCtx *proxyRequestContext, result *proxyResult) bool {
 	if result == nil || result.status != http.StatusTooManyRequests || result.header == nil || result.zaiLocalPlanKind != "" {
-		return
+		return false
 	}
 	var channels []*modelpkg.Config
 	var err error
@@ -309,7 +310,7 @@ func (s *Server) annotatePoolCooldownRetryAfter(ctx context.Context, reqCtx *pro
 		channels, err = s.fuzzyModelCandidates(ctx, reqCtx.originalModel)
 	}
 	if err != nil {
-		return
+		return false
 	}
 	ctx = withChannelRestrictionToken(ctx, reqCtx.tokenHash)
 	// 普通与 Credits 候选可共享渠道 ID，但模型行的额度约束不同，分别计算避免覆盖就绪状态。
@@ -317,7 +318,7 @@ func (s *Server) annotatePoolCooldownRetryAfter(ctx context.Context, reqCtx *pro
 	if reqCtx.requestMethod == http.MethodPost && protocol.DetectRequestFamily(reqCtx.requestPath) != protocol.RequestFamilyAlphaSearch {
 		paid, poolErr := s.antigravityCreditsCandidatePool(ctx, reqCtx.originalModel, reqCtx.body)
 		if poolErr != nil {
-			return
+			return false
 		}
 		for _, cfg := range paid {
 			cfg.AntigravityCredits = true
@@ -331,13 +332,13 @@ func (s *Server) annotatePoolCooldownRetryAfter(ctx context.Context, reqCtx *pro
 		pool, _ = filterByRequestedChannel(pool, channelFilter)
 		state, loadErr := s.loadChannelCooldownState(ctx, pool, reqCtx.originalModel, string(reqCtx.clientProtocol))
 		if loadErr != nil || !state.loaded {
-			return
+			return false
 		}
 		if len(state.channels) == 0 {
 			continue
 		}
 		if len(s.filterCooledChannels(state, reqCtx.originalModel)) > 0 {
-			return
+			return false
 		}
 		_, readyIn := s.pickBestChannelWhenAllCooled(state, false)
 		deadline := state.now.Add(readyIn)
@@ -348,7 +349,10 @@ func (s *Server) annotatePoolCooldownRetryAfter(ctx context.Context, reqCtx *pro
 	readyIn := time.Until(earliest)
 	if readyIn > 0 {
 		result.header.Set("Retry-After", strconv.FormatInt(int64((readyIn-1)/time.Second)+1, 10))
+		result.header.Del("Retry-After-Ms")
+		return true
 	}
+	return false
 }
 
 func filterAvailableTimeChannels(channels []*modelpkg.Config, now time.Time) []*modelpkg.Config {

@@ -18,16 +18,17 @@ import (
 )
 
 type anthropicCredentialManager struct {
-	mu               sync.RWMutex
-	entries          map[int64]*anthropicauth.Credential
-	refreshes        singleflight.Group
-	refreshTracker   *oauthCredentialRefreshTracker
-	advisorOwners    *anthropicAdvisorOwners ///< 只记录刷新端点证实的 advisor 凭证连续性。
-	service          *anthropicauth.Service
-	store            storage.Store
-	clientFor        func(*model.Config) *http.Client
-	invalidateConfig func(int64)
-	now              func() time.Time
+	mu                   sync.RWMutex
+	entries              map[int64]*anthropicauth.Credential
+	refreshes            singleflight.Group
+	refreshTracker       *oauthCredentialRefreshTracker
+	advisorOwners        *anthropicAdvisorOwners ///< 只记录刷新端点证实的 advisor 凭证连续性。
+	service              *anthropicauth.Service
+	store                storage.Store
+	clientFor            func(*model.Config) *http.Client
+	invalidateConfig     func(int64)
+	disableAccountOnHold func(context.Context, *model.Config, string, error) bool ///< 按失败凭证快照禁用渠道并失效缓存。
+	now                  func() time.Time
 }
 
 type anthropicCredentialMetadata struct {
@@ -75,6 +76,16 @@ func (m *anthropicCredentialManager) credentialAfterUnauthorized(
 	return m.credentialForRejectedAccessToken(ctx, cfg, true, rejectedAccessToken)
 }
 
+/**
+ * @brief 加载或刷新 Anthropic OAuth 凭证，合并同一令牌的并发刷新。
+ * @param ctx 请求上下文；取消时停止等待共享结果。
+ * @param cfg 原始渠道快照。
+ * @param forceRefresh 管理操作或上游拒绝触发的强制刷新。
+ * @param rejectedAccessToken 已实际被拒绝的 access token；主动刷新时为空。
+ * @return 可尝试的凭证；账号已确认受限时为 nil。
+ * @return 凭证加载或刷新失败的原因。
+ * @note 刷新成功可写入轮换凭证，确认账号受限可按快照禁用渠道。
+ */
 func (m *anthropicCredentialManager) credentialForRejectedAccessToken(
 	ctx context.Context,
 	cfg *model.Config,
@@ -146,7 +157,11 @@ func (m *anthropicCredentialManager) credentialForRejectedAccessToken(
 					return cloneAnthropicCredential(winnerCredential), nil
 				}
 			}
-			return nil, newCodexCredentialRefreshError(currentCfg, fmt.Errorf("refresh Anthropic credential for channel %d: %w", currentCfg.ID, refreshErr))
+			failure := newCodexCredentialRefreshError(currentCfg, fmt.Errorf("refresh Anthropic credential for channel %d: %w", currentCfg.ID, refreshErr))
+			if errors.Is(refreshErr, anthropicauth.ErrAccountOnHold) && m.disableAccountOnHold != nil {
+				m.disableAccountOnHold(refreshCtx, currentCfg, "Anthropic", failure)
+			}
+			return nil, failure
 		}
 		return m.persistRefreshResult(refreshCtx, currentCfg, current, refreshed)
 	})
@@ -157,6 +172,9 @@ func (m *anthropicCredentialManager) credentialForRejectedAccessToken(
 		return cloneAnthropicCredential(credential), ctx.Err()
 	}
 	if result.Err != nil {
+		if errors.Is(result.Err, anthropicauth.ErrAccountOnHold) {
+			return nil, result.Err
+		}
 		return cloneAnthropicCredential(credential), result.Err
 	}
 	if _, redirected := result.Val.(oauthCredentialRefreshRedirect); redirected {
