@@ -9755,14 +9755,17 @@ func TestResponsesWebsocketTokenRPMSharedAdmissionAndRecovery(t *testing.T) {
 	}
 	writeTurn("response.create", "concurrency-rejected")
 	var concurrencyEvent struct {
-		Type  string `json:"type"`
-		Error struct {
+		Type   string `json:"type"`
+		Status int    `json:"status"`
+		Error  struct {
+			Type string `json:"type"`
 			Code string `json:"code"`
 		} `json:"error"`
 	}
 	errConcurrency := conn.ReadJSON(&concurrencyEvent)
 	releaseToken()
-	if errConcurrency != nil || concurrencyEvent.Type != "error" || concurrencyEvent.Error.Code != "upstream_error" {
+	if errConcurrency != nil || concurrencyEvent.Type != "error" || concurrencyEvent.Status != http.StatusTooManyRequests ||
+		concurrencyEvent.Error.Type != "rate_limit_error" || concurrencyEvent.Error.Code != "token_concurrency_exceeded" {
 		t.Fatalf("concurrency event=%+v err=%v", concurrencyEvent, errConcurrency)
 	}
 	writeTurn("response.create", "first")

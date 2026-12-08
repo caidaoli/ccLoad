@@ -243,28 +243,26 @@ func (r *sseErrorResponse) ErrorType() string {
 }
 
 /**
- * @brief Identifies an upstream context overflow in native Anthropic, OpenAI, or Google errors.
+ * @brief Identifies an upstream context overflow in native Anthropic, OpenAI, xAI, or Google errors.
  * @param responseBody HTTP error body or SSE error payload.
  * @return True if the error identifies an exceeded input context window.
+ * @details xAI reports the overflow as a flat string `error` beside a non-generic top-level
+ * `code` (`invalid-argument`); the string container is judged by its message alone.
  */
 func IsContextLengthExceededError(responseBody []byte) bool {
-	if len(responseBody) == 0 {
+	var payload map[string]any
+	if json.Unmarshal(responseBody, &payload) != nil {
 		return false
 	}
 
-	var payload sseErrorResponse
-	if err := json.Unmarshal(responseBody, &payload); err != nil {
-		// Google RPC encodes error.code as an HTTP status number.
-		return GoogleInputTokenLimitMessage(responseBody) != ""
-	}
-
+	response, _ := payload["response"].(map[string]any)
 	details := [...]sseErrorDetail{
-		payload.Error,
-		payload.Response.Error,
-		{Type: payload.Type, Code: payload.Code, Message: payload.Message},
+		requestErrorDetail(payload["error"]),
+		requestErrorDetail(response["error"]),
+		requestErrorDetail(payload),
 	}
 	for _, detail := range details {
-		code := strings.ToLower(strings.TrimSpace(detail.Code))
+		code := detail.Code
 		if isContextLengthErrorCode(code) {
 			return true
 		}
@@ -272,7 +270,7 @@ func IsContextLengthExceededError(responseBody []byte) bool {
 			continue
 		}
 
-		errorType := strings.ToLower(strings.TrimSpace(detail.Type))
+		errorType := detail.Type
 		if errorType != "" && errorType != "error" && errorType != "invalid_request_error" && errorType != "bad_request_error" {
 			continue
 		}
@@ -286,7 +284,8 @@ func IsContextLengthExceededError(responseBody []byte) bool {
 			return true
 		}
 	}
-	return false
+	// Google RPC encodes error.code as an HTTP status number.
+	return GoogleInputTokenLimitMessage(responseBody) != ""
 }
 
 /**

@@ -226,6 +226,10 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 							Type: "rate_limit_error", Code: "token_rpm_exceeded", Message: rpmErr.Error(),
 							RetryAfter: rpmErr.retryAfterSeconds(),
 						})
+					} else if errors.Is(errSlots, errTokenConcurrencyExceeded) {
+						errWrite = writeResponsesWebsocketErrorPayload(conn, http.StatusTooManyRequests, openAIProxyErrorBody{
+							Type: "rate_limit_error", Code: "token_concurrency_exceeded", Message: errSlots.Error(),
+						})
 					} else {
 						errWrite = writeResponsesWebsocketError(conn, "upstream_error", errSlots.Error())
 					}
@@ -626,6 +630,11 @@ func (e *responsesWebsocketClientRetryError) responseStatus() int {
 	return http.StatusBadGateway
 }
 
+/**
+ * @brief 令牌并发槽已满，WebSocket 回合按 HTTP 同语义返回 429 token_concurrency_exceeded
+ */
+var errTokenConcurrencyExceeded = errors.New("token concurrency limit exceeded")
+
 // acquireResponsesWebsocketTurnSlots admits one client turn before transcript
 // normalization or execution. Replays and retries inside the turn reuse it.
 func (s *Server) acquireResponsesWebsocketTurnSlots(ctx context.Context, tokenHash string, tokenID int64) (func(), error) {
@@ -636,7 +645,7 @@ func (s *Server) acquireResponsesWebsocketTurnSlots(ctx context.Context, tokenHa
 	releaseToken, active, limit, acquired := s.authService.acquireTokenConcurrencySlot(tokenHash)
 	if !acquired {
 		releaseGlobal()
-		return nil, fmt.Errorf("token concurrency limit exceeded: %d active of %d limit", active, limit)
+		return nil, fmt.Errorf("%w: %d active of %d limit", errTokenConcurrencyExceeded, active, limit)
 	}
 	if err := ctx.Err(); err != nil {
 		releaseToken()

@@ -1338,6 +1338,10 @@ func TestClassifyHTTPResponseContextLengthExceededIsClientError(t *testing.T) {
 			name: "google_input_token_count_with_parentheses",
 			body: []byte(`{"error":{"code":400,"message":"The input token count (1050377) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}`),
 		},
+		{
+			name: "xai_flat_string_error",
+			body: []byte(`{"code":"invalid-argument","error":"Failed to start sampling: [input_too_large] The prompt is too long for this model’s context window (612345 tokens > 500000 tokens)"}`),
+		},
 	}
 
 	for _, tt := range tests {
@@ -1366,6 +1370,10 @@ func TestClassifyHTTPResponseContextLengthMessageDoesNotHideServerError(t *testi
 		{
 			name: "top_level_explicit_non_context_code",
 			body: []byte(`{"type":"error","code":"billing_config_error","message":"Documentation mentions too many tokens, but billing configuration failed."}`),
+		},
+		{
+			name: "flat_string_error_unrelated",
+			body: []byte(`{"code":"invalid-argument","error":"Failed to start sampling: model is unavailable"}`),
 		},
 		{
 			name: "google_output_token_count",
