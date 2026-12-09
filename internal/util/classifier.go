@@ -96,6 +96,7 @@ const (
 	// RetryAfterThresholdSeconds Retry-After超过此值视为渠道级限流
 	RetryAfterThresholdSeconds     = 60
 	CodexUsageFrequencyLimitReason = "CODEX_USAGE_FREQUENCY_LIMIT" ///< 6004 模型额度错误给出了有效重置时间。
+	OpenCodeFreeUsageLimitError    = "FreeUsageLimitError"         ///< OpenCode 免费模型额度拒绝。
 	// anthropicRateLimitUnifiedResetHeader 是 Anthropic 当前被拒绝配额窗口的 Unix 秒重置时间。
 	anthropicRateLimitUnifiedResetHeader = "Anthropic-Ratelimit-Unified-Reset"
 	// anthropicMaxRateLimitWindow 是 Anthropic 最长限流窗口（7d）加 1h 时钟偏差余量；
@@ -604,6 +605,17 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 	}
 
 	if statusCode == http.StatusTooManyRequests {
+		if gjson.GetBytes(responseBody, "error.type").Str == OpenCodeFreeUsageLimitError && gjson.ValidBytes(responseBody) {
+			until, hasUntil := ParseRetryAfter(headers, now)
+			return HTTPResponseClassification{
+				Level:                 ErrorLevelChannel,
+				ModelScoped:           true,
+				PreventKeyFallback:    true,
+				ModelCooldownUntil:    until,
+				HasModelCooldownUntil: hasUntil,
+				ModelCooldownReason:   OpenCodeFreeUsageLimitError,
+			}
+		}
 		if quota, reason := accountQuotaError(responseBody); reason != "" {
 			classification := HTTPResponseClassification{
 				Level:             ErrorLevelKey,

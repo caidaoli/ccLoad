@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"math/big"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
@@ -181,15 +183,34 @@ func opencodeHeaderValue(headers http.Header, name string) string {
 // OpenCode validates the descending session layout, including the counter bits.
 var openCodeSessionPattern = regexp.MustCompile(`^ses_[0-9a-f]{9}f[c-f][0-9a-f][0-9A-Za-z]{14}$`)
 
-func openCodeSessionID(signal string) string {
+/**
+ * @brief 派生会话的创建时间最远早于当前的时长
+ * @details Zen 免费通道按会话 ID 编码的创建时间放行：2026-12-09 实测 30 天内放行，90 天及更早返回 429 FreeUsageLimitError。
+ */
+const openCodeSessionPeriod = 7 * 24 * time.Hour
+
+/**
+ * @brief 把客户端会话信号转换为 OpenCode 降序会话 ID
+ * @param signal 客户端会话标识或执行身份；已是 OpenCode 会话 ID 时原样返回
+ * @param now 当前时间，决定派生 ID 编码的创建时间
+ * @return `ses_` 开头的会话 ID；同一信号在同一 7 天周期内不变
+ * @details 创建时间取 (now-7d, now] 内按信号哈希错开的周期起点，随后按 OpenCode 布局编码为 ~(毫秒*0x1000+计数1) 的低 48 位，随机段由同一哈希确定。
+ */
+func openCodeSessionID(signal string, now time.Time) string {
 	if openCodeSessionPattern.MatchString(signal) {
 		return signal
 	}
 	sum := sha256.Sum256([]byte("ses\x00" + signal))
-	// Invert the 36-bit time signal and encode counter 1 as its complement.
-	timeBytes := []byte{^sum[0], ^sum[1], ^sum[2], ^sum[3], (^sum[4] & 0xf0) | 0xf, 0xfe}
+	period := openCodeSessionPeriod.Milliseconds()
+	offset := int64(binary.BigEndian.Uint64(sum[:8]) % uint64(period))
+	created := (now.UnixMilli()-offset)/period*period + offset
+	encoded := ^(uint64(created)<<12 | 1)
+	timeBytes := make([]byte, 6)
+	for i := range timeBytes {
+		timeBytes[i] = byte(encoded >> (40 - 8*i))
+	}
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	n := new(big.Int).SetBytes(sum[6:16])
+	n := new(big.Int).SetBytes(sum[8:18])
 	base, remainder := big.NewInt(62), new(big.Int)
 	suffix := make([]byte, 14)
 	for i := len(suffix) - 1; i >= 0; i-- {
@@ -211,7 +232,7 @@ func injectOpenCodeHeaders(req *http.Request, cfg *model.Config, upstream protoc
 	}
 	identity := cloneHeaders(req.Header)
 	ensureOpenCodeSessionHeader(identity, source, executionIdentity)
-	session := openCodeSessionID(identity.Get(opencodeSessionHeader))
+	session := openCodeSessionID(identity.Get(opencodeSessionHeader), time.Now())
 	project := opencodeHeaderValue(source, "x-opencode-project")
 	if project == "" {
 		project = "ccload:default-project"

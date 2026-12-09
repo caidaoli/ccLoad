@@ -61,6 +61,9 @@ type Manager struct {
 	store storage.Store
 }
 
+/**
+ * @brief 一次上游失败的冷却范围和路由动作。
+ */
 type cooldownDecision struct {
 	action                  Action
 	keyCooldownUntil        time.Time
@@ -69,6 +72,7 @@ type cooldownDecision struct {
 	model                   string
 	modelScoped             bool
 	preventKeyFallback      bool
+	preventChannelPromotion bool ///< 模型冷却期内，同渠道其他上游 URL 也不能恢复该模型。
 	modelCooldownUntil      time.Time
 	hasModelCooldownUntil   bool
 	channelCooldownUntil    time.Time
@@ -156,7 +160,8 @@ func (m *Manager) classifyDecision(in ErrorInput) cooldownDecision {
 
 		// HTTP错误: 使用智能分类器(结合响应体内容和headers)
 		classification := util.ClassifyHTTPResponseWithMeta(statusCode, in.Headers, errorBody)
-		rateLimitKey := statusCode == http.StatusTooManyRequests
+		openCodeFreeLimit := classification.ModelCooldownReason == util.OpenCodeFreeUsageLimitError
+		rateLimitKey := statusCode == http.StatusTooManyRequests && !openCodeFreeLimit
 		if classification.ModelCooldownReason == util.CodexUsageFrequencyLimitReason {
 			rateLimitKey = in.ChannelKeyCount > 1
 		}
@@ -176,6 +181,7 @@ func (m *Manager) classifyDecision(in ErrorInput) cooldownDecision {
 		decision.hasChannelCooldownUntil = classification.HasChannelCooldownUntil
 		decision.channelCooldownReason = classification.ChannelCooldownReason
 		decision.preventKeyFallback = classification.PreventKeyFallback
+		decision.preventChannelPromotion = openCodeFreeLimit
 
 		// OAuth 渠道没有独立 Key。结构化配额错误给出的模型和精确 Key 截止时间
 		// 必须落到上游确认的模型；响应未提供模型时才回退请求侧身份。
@@ -432,7 +438,7 @@ func (m *Manager) handleErrorDecision(ctx context.Context, in ErrorInput, decisi
 				channelID, decision.model,
 				modelCooldownUntil.Format("2006-01-02 15:04:05"), duration.Minutes())
 		}
-		if m.promoteExhaustedResources(ctx, in) {
+		if !decision.preventChannelPromotion && m.promoteExhaustedResources(ctx, in) {
 			return ActionRetryChannel
 		}
 		return ActionRetryModel

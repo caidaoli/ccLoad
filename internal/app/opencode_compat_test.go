@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,35 @@ func TestOpenCodeSessionHeaderUsesDeterministicKnownHeaderFallback(t *testing.T)
 	ensureOpenCodeSessionHeader(dst, src, "execution-fallback")
 	if got := dst.Get(opencodeSessionHeader); got != "alpha" {
 		t.Fatalf("session header=%q, want alphabetically first session id", got)
+	}
+}
+
+func TestOpenCodeSessionIDEncodesRecentCreationTime(t *testing.T) {
+	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	id := openCodeSessionID("client-session", now)
+	if !openCodeSessionPattern.MatchString(id) {
+		t.Fatalf("session id %q does not match OpenCode layout", id)
+	}
+	encoded, err := strconv.ParseUint(id[4:16], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// OpenCode stores ~(ms*0x1000+counter) truncated to 48 bits.
+	value := ^encoded & (1<<48 - 1)
+	const msMask = 1<<36 - 1
+	age := (now.UnixMilli() - int64(value>>12)) & msMask
+	if value&0xfff != 1 || age < 0 || age >= openCodeSessionPeriod.Milliseconds() {
+		t.Fatalf("session id %q encodes counter=%d age=%dms", id, value&0xfff, age)
+	}
+	created := now.UnixMilli() - age
+	if got := openCodeSessionID("client-session", time.UnixMilli(created+openCodeSessionPeriod.Milliseconds()-1)); got != id {
+		t.Fatalf("session id changed within its period: %q != %q", got, id)
+	}
+	if got := openCodeSessionID("client-session", time.UnixMilli(created+openCodeSessionPeriod.Milliseconds())); got == id {
+		t.Fatalf("session id did not roll over after its period: %q", got)
+	}
+	if got := openCodeSessionID(id, now.AddDate(1, 0, 0)); got != id {
+		t.Fatalf("client OpenCode session id was rewritten: %q", got)
 	}
 }
 
@@ -902,11 +932,13 @@ func TestOpenCodeRequestBodyFreeToolsAndStreaming(t *testing.T) {
 				request := map[string]any{"model": modelName, "stream": false, "provider_extension": json.Number("9007199254740993"), "tools": tools}
 				if tc.upstream == "codex" {
 					request["input"] = "hi"
+					request["instructions"] = "client system"
 				} else {
 					request["messages"] = []any{map[string]any{"role": "user", "content": "hi"}}
 				}
 				if tc.upstream == "anthropic" {
 					request["max_tokens"] = 64
+					request["system"] = []any{map[string]any{"type": "text", "text": "client"}, map[string]any{"type": "text", "text": "system"}}
 				}
 				if tc.upstream == "openai" {
 					request["stream_options"] = map[string]any{"include_usage": false, "provider_extension": true}
@@ -924,6 +956,22 @@ func TestOpenCodeRequestBodyFreeToolsAndStreaming(t *testing.T) {
 					}
 					if tc.upstream == "openai" && (!root.Get("stream_options.include_usage").Bool() || !root.Get("stream_options.provider_extension").Bool()) {
 						t.Fatalf("Chat usage options not preserved: %s", body)
+					}
+					// The free lane rejects requests whose system prompt lacks the
+					// OpenCode environment block; client instructions stay first.
+					switch tc.upstream {
+					case "openai":
+						if root.Get("messages.0.role").String() != "system" || root.Get("messages.0.content").String() != openCodeFreeEnvironment || root.Get("messages.1.content").String() != "hi" {
+							t.Fatalf("Chat environment message missing: %s", body)
+						}
+					case "codex":
+						if root.Get("instructions").String() != "client system\n\n"+openCodeFreeEnvironment {
+							t.Fatalf("Responses environment instructions missing: %s", body)
+						}
+					default:
+						if root.Get("system").String() != "client\n\nsystem\n\n"+openCodeFreeEnvironment {
+							t.Fatalf("Messages environment system missing: %s", body)
+						}
 					}
 					seen := map[string]int{}
 					for _, entry := range root.Get("tools").Array() {
@@ -1045,6 +1093,16 @@ func TestOpenCodeRequestBodyFreeWithoutTools(t *testing.T) {
 			}
 			if !gjson.GetBytes(wire, "stream").Bool() || len(gjson.GetBytes(wire, "tools").Array()) != 5 {
 				t.Fatalf("missing agent tools/stream: %s", wire)
+			}
+			system := gjson.GetBytes(wire, "system").String()
+			switch upstream {
+			case protocol.OpenAI:
+				system = gjson.GetBytes(wire, "messages.0.content").String()
+			case protocol.Codex:
+				system = gjson.GetBytes(wire, "instructions").String()
+			}
+			if system != openCodeFreeEnvironment {
+				t.Fatalf("missing environment system prompt: %s", wire)
 			}
 			for index, name := range []string{"shell", "edit", "glob", "grep", "read"} {
 				tool := gjson.GetBytes(wire, fmt.Sprintf("tools.%d", index))
@@ -1195,6 +1253,124 @@ func TestOpenCodeFreeNonStreamRejectsFailedOrTruncatedSSE(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+/**
+ * @brief 验证 OpenCode 免费额度耗尽后只冷却该模型，跳过备用 Key 和 URL，并保留付费模型可用性。
+ * @param t 测试上下文。
+ */
+func TestProxyOpenCodeFreeUsageLimitCoolsOnlyAffectedModel(t *testing.T) {
+	const (
+		freeModel   = "subq-savant-1.4-free"
+		paidModel   = "deepseek-v4-pro"
+		retryAfter  = 85315
+		quotaError  = "FreeUsageLimitError"
+		quotaDetail = "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"
+	)
+	for _, tc := range []struct {
+		name, endpoints string
+		withPaidModel   bool
+	}{
+		{name: "Zen", endpoints: "https://opencode.ai/zen", withPaidModel: true},
+		{name: "Zen Go", endpoints: "https://opencode.ai/zen/go", withPaidModel: true},
+		{name: "single free model with two URLs", endpoints: "https://opencode.ai/zen\nhttps://opencode.ai/zen/go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configuredModels := freeModel
+			if tc.withPaidModel {
+				configuredModels += "," + paidModel
+			}
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{
+				name: "OpenCode", models: configuredModels, apiKey: "primary-key", retryOtherKeysOnFailure: true,
+			}}, map[int]string{0: tc.endpoints}, map[string]string{"cooldown_fallback_enabled": "false"})
+			ctx := t.Context()
+			cfg, err := env.store.GetConfig(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := env.store.CreateAPIKeysBatch(ctx, []*model.APIKey{{
+				ChannelID: cfg.ID, KeyIndex: 1, APIKey: "backup-key", Priority: -1,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+
+			var attempts []string
+			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				actualModel := gjson.GetBytes(body, "model").String()
+				attempts = append(attempts, actualModel)
+				if actualModel == freeModel {
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Content-Type": {"application/json"}, "Retry-After": {strconv.Itoa(retryAfter)}},
+						Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"` + quotaError + `","message":"` + quotaDetail + `"}}`)),
+						Request:    r,
+					}, nil
+				}
+				return jsonResponseStatus(r, http.StatusOK, `{"id":"paid-reply","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+			})}
+
+			messages := []map[string]string{{"role": "user", "content": "hi"}}
+			freeRequest := map[string]any{"model": freeModel, "messages": messages}
+			started := time.Now()
+			response := doProxyRequest(t, env.engine, "/v1/chat/completions", freeRequest, nil)
+			finished := time.Now()
+			if response.Code != http.StatusTooManyRequests || len(attempts) != 1 || attempts[0] != freeModel {
+				t.Fatalf("free request status=%d attempts=%v body=%s", response.Code, attempts, response.Body.String())
+			}
+			failure := gjson.ParseBytes(response.Body.Bytes())
+			if failure.Get("type").String() != "error" || failure.Get("error.type").String() != quotaError || failure.Get("error.message").String() != quotaDetail {
+				t.Fatalf("upstream error changed: %s", response.Body.String())
+			}
+			seconds, err := strconv.Atoi(response.Header().Get("Retry-After"))
+			elapsedSeconds := int(finished.Sub(started)/time.Second) + 1
+			if err != nil || seconds < retryAfter-elapsedSeconds || seconds > retryAfter {
+				t.Fatalf("Retry-After=%q, want close to %d seconds", response.Header().Get("Retry-After"), retryAfter)
+			}
+
+			models, err := env.store.GetAllModelCooldowns(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDelay := retryAfter * time.Second
+			cooldowns := models[cfg.ID]
+			until := cooldowns[freeModel].Unix()
+			if len(cooldowns) != 1 || until < started.Add(wantDelay).Unix() || until > finished.Add(wantDelay).Unix() {
+				t.Fatalf("model cooldowns=%v, want only %s for %s", models, freeModel, wantDelay)
+			}
+			keys, err := env.store.GetAllKeyCooldowns(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			channels, err := env.store.GetAllChannelCooldowns(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(keys) != 0 || len(channels) != 0 {
+				t.Fatalf("free model limit affected other traffic: keys=%v channels=%v", keys, channels)
+			}
+			for _, stat := range env.server.urlSelector.GetURLStats(cfg.ID, cfg.GetURLs()) {
+				if stat.CooledDown {
+					t.Fatalf("free model limit cooled URL: %+v", stat)
+				}
+			}
+
+			blocked := doProxyRequest(t, env.engine, "/v1/chat/completions", freeRequest, nil)
+			if blocked.Code != http.StatusServiceUnavailable || len(attempts) != 1 {
+				t.Fatalf("free model cooldown status=%d attempts=%v body=%s", blocked.Code, attempts, blocked.Body.String())
+			}
+			if !tc.withPaidModel {
+				return
+			}
+			paid := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": paidModel, "messages": messages}, nil)
+			if paid.Code != http.StatusOK || len(attempts) != 2 || attempts[1] != paidModel || gjson.GetBytes(paid.Body.Bytes(), "id").String() != "paid-reply" {
+				t.Fatalf("paid request status=%d attempts=%v body=%s", paid.Code, attempts, paid.Body.String())
+			}
+		})
 	}
 }
 
