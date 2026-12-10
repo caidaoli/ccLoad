@@ -234,3 +234,11 @@ test('image generation result persists across page loads and drops invalid image
     else global.window = previousWindow;
   }
 });
+
+test('MiniMax image tests use automatic options', () => {
+  assert.deepEqual(imageSizeOptions('minimax_image').map(([size]) => size), ['auto']);
+  assert.deepEqual(buildRequestPayload({
+    generationAPI: 'minimax_image', model: 'image-01', prompt: 'A cat',
+    size: 'auto', quality: 'high', outputFormat: 'png'
+  }), { generation_api: 'minimax_image', model: 'image-01', prompt: 'A cat' });
+});

@@ -30,6 +30,7 @@ const (
 	directImageGenerationPath          = "/images/generations"
 	imageGenerationDiagnosticBodyLimit = 64 << 10
 	imageGenerationAPIImages           = "images"
+	imageGenerationAPIMiniMax          = "minimax_image"
 	imageGenerationAPIChatCompletions  = "chat_completions"
 )
 
@@ -66,8 +67,14 @@ func (r *imageGenerationTestRequest) Validate() error {
 	if r.Prompt == "" || len(r.Prompt) > 32*1024 {
 		return errors.New("prompt is required and must not exceed 32 KiB")
 	}
+	if r.GenerationAPI == imageGenerationAPIMiniMax {
+		if !oneOf(r.Size, "", "auto") || !oneOf(r.Quality, "", "auto") || !oneOf(r.Background, "", "auto") || !oneOf(r.OutputFormat, "", "auto") {
+			return errors.New("MiniMax image generation uses automatic image options")
+		}
+		return nil
+	}
 	if !oneOf(r.GenerationAPI, imageGenerationAPIImages, imageGenerationAPIChatCompletions) {
-		return errors.New("generation_api must be images or chat_completions")
+		return errors.New("unsupported generation_api")
 	}
 	if r.GenerationAPI == imageGenerationAPIChatCompletions {
 		if !validChatImageGenerationSize(r.Size) {
@@ -147,6 +154,21 @@ func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 	if err != nil {
 		RespondError(c, http.StatusNotFound, fmt.Errorf("channel not found"))
 		return
+	}
+	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
+		if cfg.GetAuthType() != model.AuthTypeAPIKey {
+			RespondErrorMsg(c, http.StatusBadRequest, "MiniMax image generation requires an API key channel")
+			return
+		}
+		cfg = cfg.Clone()
+		cfg.URLs = slices.DeleteFunc(cfg.URLs, func(entry model.ChannelURL) bool {
+			return miniMaxImageEndpoint(entry) == "" || (s.urlSelector != nil && s.urlSelector.IsDisabled(cfg.ID, entry.RuntimeURL()))
+		})
+		if len(cfg.URLs) == 0 {
+			RespondErrorMsg(c, http.StatusBadRequest, "Configure an official MiniMax image endpoint with automatic protocol selection")
+			return
+		}
+		cfg.ProtocolTransformMode = model.ProtocolTransformModeUpstream
 	}
 	modelLookup, _ := imageGenerationModelLookup(cfg, imageReq.Model)
 	selectedCfg, selectErr := s.selectChannelTestModel(cfg, &testutil.TestChannelRequest{Model: modelLookup, TargetModel: imageReq.TargetModel}, false)
@@ -242,6 +264,9 @@ func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 	runtimeCfg = s.imageGenerationRuntimeConfig(runtimeCfg, imageReq.GenerationAPI)
 
 	result := s.testChannelImageGenerationByAPI(c.Request.Context(), runtimeCfg, keySelection.requestCredential, &imageReq)
+	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
+		result["upstream_protocol"] = imageGenerationAPIMiniMax
+	}
 	statusCode, _ := getResultInt(result["status_code"])
 	if cfg.UsesOAuth() && statusCode == http.StatusUnauthorized {
 		refreshedCfg, refreshedSelection, handled, refreshErr := s.prepareRejectedOAuthChannelTestAuth(
@@ -646,6 +671,12 @@ func (s *Server) testChannelImageGenerationWithURL(
 		requestPath = directImageGenerationPath
 	}
 	upstreamURL := buildUpstreamURL(selectedURL, requestPath, "")
+	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
+		upstreamURL = miniMaxImageEndpoint(model.ChannelURL{URL: model.StripExactUpstreamURLMarker(selectedURL), Exact: model.HasExactUpstreamURLMarker(selectedURL)})
+		if upstreamURL == "" {
+			return imageGenerationErrorResult(start, errors.New("invalid MiniMax image endpoint"))
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(body))
 	if err != nil {
 		return imageGenerationErrorResult(start, fmt.Errorf("创建HTTP请求失败: %w", err))
@@ -653,7 +684,9 @@ func (s *Server) testChannelImageGenerationWithURL(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", version.OutboundUserAgent())
-	if !cfg.UsesOAuth() {
+	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	} else if !cfg.UsesOAuth() {
 		injectAPIKeyHeaders(req, apiKey, util.ProtocolOpenAI)
 	}
 	applyHeaderRules(req.Header, cfg.HeaderRules())
@@ -720,6 +753,8 @@ func (s *Server) testChannelImageGenerationWithURL(
 		default:
 			result["error"] = readErr.Error()
 		}
+	} else if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
+		parseMiniMaxImageResponse(result, resp, responseBody)
 	} else {
 		parseImageGenerationResponse(result, resp, responseBody)
 	}
@@ -727,7 +762,7 @@ func (s *Server) testChannelImageGenerationWithURL(
 	// 失败响应才需要原始 body 供错误分类和手工排障。
 	if success, _ := result["success"].(bool); !success && len(responseBody) > 0 {
 		diagnosticBody := imageGenerationDiagnosticBody(responseBody)
-		if _, hasStructuredError := result["api_error"]; !hasStructuredError {
+		if _, hasStructuredError := result["api_error"]; !hasStructuredError || imageReq.GenerationAPI == imageGenerationAPIMiniMax {
 			result["raw_response"] = diagnosticBody
 		}
 		if debugCapture != nil && debugCapture.respBuf != nil {
@@ -748,6 +783,10 @@ func imageGenerationRequestBody(cfg *model.Config, actualModel string, imageReq 
 	payload := map[string]any{
 		"model":  actualModel,
 		"prompt": imageReq.Prompt,
+	}
+	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
+		payload["response_format"] = "url"
+		return sonic.Marshal(payload)
 	}
 	if imageReq.Size != "" && imageReq.Size != "auto" {
 		payload["size"] = imageReq.Size
