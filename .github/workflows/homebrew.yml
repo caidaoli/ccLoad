@@ -5,7 +5,7 @@ on:
   pull_request:
     paths:
       - 'Formula/**'
-      - '.github/scripts/*homebrew*.py'
+      - '.github/scripts/*homebrew*'
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/release.yml'
   push:
@@ -13,7 +13,7 @@ on:
       - master
     paths:
       - 'Formula/**'
-      - '.github/scripts/*homebrew*.py'
+      - '.github/scripts/*homebrew*'
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/release.yml'
 
@@ -26,13 +26,5 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Test formula updater
-        run: python3 -m unittest discover -s .github/scripts -p 'test_update_homebrew.py'
       - name: Install and test formula
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          brew tap --custom-remote caidaoli/ccload "$GITHUB_WORKSPACE"
-          brew install caidaoli/ccload/ccload
-          brew test caidaoli/ccload/ccload
+        run: bash .github/scripts/verify-homebrew.sh

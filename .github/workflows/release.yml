@@ -186,7 +186,7 @@ jobs:
     name: Update Homebrew stable formula
     needs: [metadata, release]
     if: needs.metadata.outputs.channel == 'stable'
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     concurrency:
       group: homebrew-stable
       cancel-in-progress: false
@@ -197,8 +197,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: master
+          persist-credentials: false
 
-      - name: Update formula from published checksums
+      - name: Prepare formula from published checksums
+        id: formula
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
@@ -217,6 +219,18 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Formula/ccload.rb
           git commit -m "chore(homebrew): update ccload to $RELEASE_TAG"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+
+      - name: Install and test candidate formula
+        if: steps.formula.outputs.changed == 'true'
+        run: bash .github/scripts/verify-homebrew.sh
+
+      - name: Publish tested formula
+        if: steps.formula.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
           git push origin HEAD:master
 
   docker:
