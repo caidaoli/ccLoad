@@ -1819,6 +1819,10 @@ func TestCalculateCost_MiniMaxModels(t *testing.T) {
 		}
 	}
 
+	if got := CalculateCostDetailed("MiniMax-M4", 1_000_000, 2_000_000, 3_000_000, 0, 0); !floatEquals(got, 7.15, 0.000001) {
+		t.Errorf("MiniMax-M4 input, output and cache read cost = %v, want 7.15", got)
+	}
+
 	// 模糊匹配测试
 	cost := CalculateCostDetailed("minimax-m2-20260101", 1_000_000, 1_000_000, 0, 0, 0)
 	expected := 0.255 + 1.00
