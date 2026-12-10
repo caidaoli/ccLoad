@@ -11,14 +11,17 @@ import (
 
 const miniMaxImagePath = "/v1/image_generation"
 
-// Accept only configured regional endpoints. Other URLs in the same channel
-// may use a different wire format, even when they accept the same API key.
+/**
+ * @brief 从自动协议的区域地址解析 MiniMax 原生生图端点。
+ * @param entry 渠道配置的上游地址。
+ * @return 已确认的官方生图端点，其他地址返回空字符串。
+ */
 func miniMaxImageEndpoint(entry model.ChannelURL) string {
 	if !entry.UsesAutomaticProtocolDetection() {
 		return ""
 	}
 	raw := strings.TrimRight(entry.URL, "/")
-	for _, base := range []string{"https://api.minimax.io", "https://api.minimaxi.com"} {
+	for _, base := range []string{"https://api.minimax.io", "https://api.minimax.cn", "https://api.minimaxi.com"} {
 		endpoint := base + miniMaxImagePath
 		if raw == endpoint || (!entry.Exact && (raw == base || raw == base+"/v1")) {
 			return endpoint
@@ -27,6 +30,12 @@ func miniMaxImageEndpoint(entry model.ChannelURL) string {
 	return ""
 }
 
+/**
+ * @brief 将 MiniMax 图片与业务错误转换为渠道检测结果。
+ * @param result 检测结果；软错误同时记录有效状态与上游 HTTP 状态。
+ * @param resp 上游 HTTP 响应。
+ * @param body 已限制大小的上游 JSON。
+ */
 func parseMiniMaxImageResponse(result map[string]any, resp *http.Response, body []byte) {
 	var payload struct {
 		Data struct {
@@ -41,12 +50,35 @@ func parseMiniMaxImageResponse(result map[string]any, resp *http.Response, body 
 		result["error"] = "Invalid MiniMax image response"
 		return
 	}
-	if payload.BaseResponse.Code != 0 || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	httpSuccess := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if payload.BaseResponse.Code != 0 || !httpSuccess {
 		message := strings.TrimSpace(payload.BaseResponse.Message)
 		if message == "" {
 			message = "MiniMax image generation failed"
 		}
 		result["error"] = message
+		var status int
+		switch payload.BaseResponse.Code {
+		case 1002:
+			status = http.StatusTooManyRequests
+		case 1004, 2049:
+			status = http.StatusUnauthorized
+		case 1008:
+			status = http.StatusPaymentRequired
+		case 1026, 2013:
+			status = http.StatusBadRequest
+		}
+		if status != 0 && (httpSuccess || resp.StatusCode == status) {
+			apiError := map[string]any{"code": payload.BaseResponse.Code, "message": message}
+			if status == http.StatusBadRequest {
+				apiError["type"] = "image_generation_user_error"
+			}
+			result["api_error"] = apiError
+			if httpSuccess {
+				result["status_code"] = status
+				result["upstream_status_code"] = resp.StatusCode
+			}
+		}
 		return
 	}
 	var images []map[string]any
@@ -60,5 +92,6 @@ func parseMiniMaxImageResponse(result map[string]any, resp *http.Response, body 
 		return
 	}
 	result["success"] = true
+	result["message"] = "图片生成成功"
 	result["images"] = images
 }

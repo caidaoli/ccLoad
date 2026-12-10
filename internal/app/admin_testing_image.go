@@ -762,7 +762,7 @@ func (s *Server) testChannelImageGenerationWithURL(
 	// 失败响应才需要原始 body 供错误分类和手工排障。
 	if success, _ := result["success"].(bool); !success && len(responseBody) > 0 {
 		diagnosticBody := imageGenerationDiagnosticBody(responseBody)
-		if _, hasStructuredError := result["api_error"]; !hasStructuredError {
+		if _, hasStructuredError := result["api_error"]; !hasStructuredError || imageReq.GenerationAPI == imageGenerationAPIMiniMax {
 			result["raw_response"] = diagnosticBody
 		}
 		if debugCapture != nil && debugCapture.respBuf != nil {
