@@ -1,0 +1,38 @@
+name: Homebrew Packaging
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Formula/**'
+      - '.github/scripts/*homebrew*.py'
+      - '.github/workflows/homebrew.yml'
+      - '.github/workflows/release.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'Formula/**'
+      - '.github/scripts/*homebrew*.py'
+      - '.github/workflows/homebrew.yml'
+      - '.github/workflows/release.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    name: Verify Homebrew packaging
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test formula updater
+        run: python3 -m unittest discover -s .github/scripts -p 'test_update_homebrew.py'
+      - name: Install and test formula
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew tap --custom-remote caidaoli/ccload "$GITHUB_WORKSPACE"
+          brew install caidaoli/ccload/ccload
+          brew test caidaoli/ccload/ccload
