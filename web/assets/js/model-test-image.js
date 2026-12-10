@@ -35,7 +35,8 @@
   ];
   const GENERATION_API_OPTIONS = [
     ['images', 'Images API', 'modelTest.image.generationApiImages'],
-    ['chat_completions', 'Chat Completions', 'modelTest.image.generationApiChat']
+    ['chat_completions', 'Chat Completions', 'modelTest.image.generationApiChat'],
+    ['minimax_image', 'MiniMax Image']
   ];
   const QUALITY_OPTIONS = [
     ['auto', '自动', 'modelTest.image.auto'],
@@ -305,10 +306,12 @@
   }
 
   function imageSizeOptions(generationAPI, nativeImages = false) {
+    if (generationAPI === 'minimax_image') return IMAGES_SIZE_OPTIONS.slice(0, 1);
     return generationAPI === 'chat_completions' || nativeImages ? CHAT_SIZE_OPTIONS : IMAGES_SIZE_OPTIONS;
   }
 
   function imageSizeStorageKey() {
+    if (currentGenerationAPI() === 'minimax_image') return 'size_minimax';
     return usesNativeImageSize() ? 'size_native' : 'size_images';
   }
 
