@@ -125,12 +125,17 @@ func reasoningPosition(parent jsonContext, key, event string) reasoningJSONPosit
 /**
  * @brief 匹配编码成 JSON Unicode 转义的协议前缀
  * @param prefix 不含引号、斜杠或反斜杠的 ASCII 标记
+ * @param foldMarker 是否兼容占位符标记的 ASCII 大小写
  * @return 可混合匹配原字符与 Unicode 转义的正则
  */
-func escapedJSONPrefix(prefix string) *regexp.Regexp {
+func escapedJSONPrefix(prefix string, foldMarker bool) *regexp.Regexp {
 	var pattern strings.Builder
 	for _, c := range prefix {
-		fmt.Fprintf(&pattern, `(?:%s|\\u(?i:%04x))`, regexp.QuoteMeta(string(c)), c)
+		if foldMarker && c >= 'A' && c <= 'Z' {
+			fmt.Fprintf(&pattern, `(?i:%c|\\u%04x|\\u%04x)`, c, c, c+32)
+		} else {
+			fmt.Fprintf(&pattern, `(?:%s|\\u(?i:%04x))`, regexp.QuoteMeta(string(c)), c)
+		}
 	}
 	return regexp.MustCompile(pattern.String())
 }
@@ -139,21 +144,17 @@ func escapedJSONPrefix(prefix string) *regexp.Regexp {
  * @brief 可逆占位符和重放签名的 JSON 转义形式
  */
 var (
-	escapedPlaceholderPrefix    = escapedJSONPrefix("{{CCLOAD_")
-	escapedURLPlaceholderPrefix = regexp.MustCompile(`(?:(?:%|\\u0025)(?:7|\\u0037)(?:[Bb]|\\u00[46]2)){2}` +
-		escapedJSONPrefix("CCLOAD_").String())
-	escapedSignaturePrefix = escapedJSONPrefix(ReasoningSignaturePrefix)
+	escapedPlaceholderPrefix = escapedJSONPrefix("CCLOAD_", true)
+	escapedSignaturePrefix   = escapedJSONPrefix(ReasoningSignaturePrefix, false)
 )
 
 /**
  * @brief 判断响应 JSON 是否可能含有完整或跨帧占位符前缀
  * @param body JSON 字节
- * @return 存在原占位符、URL 编码占位符或两者的 JSON 转义表示时为 true
+ * @return 存在大小写兼容的占位符标记或其 JSON 转义表示时为 true
  */
 func MayContainPlaceholder(body []byte) bool {
-	return bytes.Contains(body, []byte("{{CCLOAD_")) ||
-		bytes.Contains(body, []byte("%7")) && encodedPlaceholderPrefix.Match(body) ||
-		bytes.Contains(body, []byte(`\u`)) && (escapedPlaceholderPrefix.Match(body) || escapedURLPlaceholderPrefix.Match(body))
+	return responseMarker.Match(body) || bytes.Contains(body, []byte(`\u`)) && escapedPlaceholderPrefix.Match(body)
 }
 
 /**
@@ -463,7 +464,7 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 	if strings.HasPrefix(item, "data:") || ctx.definition && ctx.key != "description" {
 		return nil
 	}
-	if restore && !hasResponsePlaceholderPrefix(item) {
+	if restore && !responseMarker.MatchString(item) {
 		return nil
 	}
 	if p.decoded != nil {

@@ -26,9 +26,9 @@ const MaxReasoningEdits = maxMatches
  * @brief 推理签名封套的长度限制
  */
 const (
-	reasoningPatchLengthWidth = 8                         ///< 补丁 base64 长度的十六进制字符数
-	maxReasoningPlaceholder   = 60                        ///< 占位符最长字节数，含 URL 编码花括号和最长类型名
-	maxReasoningPatchBytes    = 184*MaxReasoningEdits + 4 ///< 每条编辑的 JSON、数组结构和对齐填充的总预算
+	reasoningPatchLengthWidth = 8                                          ///< 补丁 base64 长度的十六进制字符数
+	maxReasoningPlaceholder   = max(60, 52+2*maxResponsePlaceholderSpaces) ///< URL 编码或含括号内空格的最长占位符字节数
+	maxReasoningPatchBytes    = 184*MaxReasoningEdits + 4                  ///< 每条编辑的 JSON、数组结构和对齐填充的总预算
 )
 
 /**
@@ -42,7 +42,7 @@ var ErrInvalidReasoningSignature = errors.New("invalid privacy reasoning signatu
 type ReasoningEdit struct {
 	Offset      int    `json:"offset"`                ///< 片段在客户端可见文本中的起始字节偏移
 	Length      int    `json:"length"`                ///< 片段在客户端可见文本中的字节数，跨块的占位符续片可以为零
-	Placeholder string `json:"placeholder"`           ///< 上游完整占位符，保留编码花括号的十六进制大小写
+	Placeholder string `json:"placeholder"`           ///< 上游完整占位符，保留原始字节
 	TokenStart  int    `json:"token_start,omitempty"` ///< 签名覆盖的占位符片段起始字节偏移
 	TokenEnd    int    `json:"token_end,omitempty"`   ///< 签名覆盖的占位符片段终止字节偏移；起止同为零表示整个占位符
 	Field       string `json:"field,omitempty"`       ///< 签名覆盖的 Responses 数组及下标；空字符串表示单字段正文
@@ -249,8 +249,8 @@ func validateReasoningEdits(edits []ReasoningEdit, visibleBytes int) (int, error
 			len(edit.Placeholder) > maxReasoningPlaceholder {
 			return 0, ErrInvalidReasoningSignature
 		}
-		span := responsePlaceholderPattern.FindStringIndex(edit.Placeholder)
-		if span == nil || span[0] != 0 || span[1] != len(edit.Placeholder) {
+		placeholderStart, placeholderEnd, incomplete := FindResponsePlaceholder(edit.Placeholder, 0, true)
+		if incomplete || placeholderStart != 0 || placeholderEnd != len(edit.Placeholder) {
 			return 0, ErrInvalidReasoningSignature
 		}
 		start, end := edit.tokenBounds()

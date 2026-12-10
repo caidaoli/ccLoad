@@ -212,12 +212,61 @@ func TestPrivacyResponseWriterChatSplitEveryPosition(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证变体占位符跨 SSE 事件还原，裸占位符必须有完整的标识符边界。
+ * @param t 测试句柄。
+ */
+func TestPrivacyResponseWriterChatSplitPlaceholderVariants(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	const secret = "synthetic private value"
+	token := privacyOutputTestToken(t, session, secret)
+	body := token[2 : len(token)-2]
+	for _, tc := range []struct{ name, before, token, after, want string }{
+		{"spaces", "before ", "{{ " + body + " }}", " after", secret},
+		{"single braces", "before ", "{" + body + "}", " after", secret},
+		{"bare", "before ", body, " after", secret},
+		{"bare at end", "before ", body, "", secret},
+		{"lowercase", "before ", strings.ToLower(token), " after", secret},
+		{"identifier prefix", "before prefix_", body, " after", body},
+		{"identifier suffix", "before ", body, "_suffix after", body},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := func(content string) string {
+				return `data: {"choices":[{"index":0,"delta":{"content":` + privacyOutputTestJSON(t, content) + `}}]}` + "\n\n"
+			}
+			want := tc.before + tc.want + tc.after
+			for split := 0; split <= len(tc.token); split++ {
+				recorder := httptest.NewRecorder()
+				writer := newPrivacyResponseWriter(recorder, session)
+				writer.Header().Set("Content-Type", "text/event-stream")
+				wire := frame(tc.before+tc.token[:split]) + frame(tc.token[split:]+tc.after) + "data: [DONE]\n\n"
+				privacyOutputTestWrite(t, writer, wire, 7)
+				if err := writer.Finish(); err != nil {
+					t.Fatalf("split %d: %v", split, err)
+				}
+				var content strings.Builder
+				for _, event := range privacyOutputTestEvents(t, recorder.Body.String()) {
+					content.WriteString(event.Get("choices.0.delta.content").Str)
+				}
+				if got := content.String(); got != want {
+					t.Fatalf("split %d: content = %q, want %q", split, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestPrivacyResponseWriterParallelToolArguments(t *testing.T) {
 	secrets := []string{"private\"\\first\n值", "second\"\\private", "third\tprivate"}
 	session := privacyOutputTestSession(t)
 	tokens := make([]string, len(secrets))
 	for i, secret := range secrets {
 		tokens[i] = privacyOutputTestToken(t, session, secret)
+	}
+	argumentTokens := []string{
+		strings.ToLower(tokens[0][2 : len(tokens[0])-2]),
+		"{" + tokens[1][2:len(tokens[1])-2] + "}",
+		"{{ " + tokens[2][2:len(tokens[2])-2] + " }}",
 	}
 	tool := func(index int, argument string, initial bool) map[string]any {
 		value := map[string]any{"index": index, "function": map[string]any{"arguments": argument}}
@@ -234,9 +283,9 @@ func TestPrivacyResponseWriterParallelToolArguments(t *testing.T) {
 		return "data: " + privacyOutputTestJSON(t, map[string]any{"choices": choices}) + "\n\n"
 	}
 	split := 15
-	first := frame(choice(0, tool(0, `{"value":"`+tokens[0][:split], true), tool(1, `{"value":"`+tokens[1][:split], true)), choice(1, tool(0, `{"value":"`+tokens[2][:split], true)))
-	second := frame(choice(0, tool(1, tokens[1][split:]+`"}`, false)), choice(1, tool(0, tokens[2][split:]+`"}`, false)))
-	third := frame(choice(0, tool(0, tokens[0][split:]+`"}`, false)))
+	first := frame(choice(0, tool(0, `{"value":"`+argumentTokens[0][:split], true), tool(1, `{"value":"`+argumentTokens[1][:split], true)), choice(1, tool(0, `{"value":"`+argumentTokens[2][:split], true)))
+	second := frame(choice(0, tool(1, argumentTokens[1][split:]+`"}`, false)), choice(1, tool(0, argumentTokens[2][split:]+`"}`, false)))
+	third := frame(choice(0, tool(0, argumentTokens[0][split:]+`"}`, false)))
 	recorder := httptest.NewRecorder()
 	writer := newPrivacyResponseWriter(recorder, session)
 	writer.Header().Set("Content-Type", "text/event-stream")
@@ -448,6 +497,28 @@ func TestPrivacyResponseWriterFinishIncompletePrefix(t *testing.T) {
 			}
 			if err := writer.Finish(); err != nil || recorder.Body.String() != wire+terminal {
 				t.Fatalf("Finish changed incomplete/literal content: %q, %v", recorder.Body.String(), err)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 无法再补成占位符的类型前缀应立即送出，不等待 SSE 终态。
+ * @param t 测试句柄。
+ */
+func TestPrivacyResponseWriterFlushInvalidPlaceholderPrefix(t *testing.T) {
+	for _, prefix := range []string{"{{CCLOAD_1", "{{CCLOAD_" + strings.Repeat("A", 25)} {
+		t.Run(prefix, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			writer := newPrivacyResponseWriter(recorder, privacyOutputTestSession(t))
+			writer.Header().Set("Content-Type", "text/event-stream")
+			content := "literal " + prefix
+			wire := `data: {"choices":[{"index":0,"delta":{"content":` + privacyOutputTestJSON(t, content) + `}}]}` + "\n\n"
+			privacyOutputTestWrite(t, writer, wire, 7)
+			writer.Flush()
+			events := privacyOutputTestEvents(t, recorder.Body.String())
+			if !recorder.Flushed || len(events) != 1 || events[0].Get("choices.0.delta.content").Str != content {
+				t.Fatalf("Flush left invalid placeholder prefix pending: %q", recorder.Body.String())
 			}
 		})
 	}
@@ -721,12 +792,14 @@ func TestPrivacyResponseWriterAnthropicThinking(t *testing.T) {
 	session := privacyOutputTestSession(t)
 	secret := "多字节原值"
 	token := privacyOutputTestToken(t, session, secret)
+	body := token[2 : len(token)-2]
+	bare, spaced := strings.ToLower(body), "{{ "+body+" }}"
 	anthropic := func(event, field string, index int, value map[string]any) string {
 		return "data: " + privacyOutputTestJSON(t, map[string]any{"type": event, "index": index, field: value}) + "\n\n"
 	}
-	wire := anthropic("content_block_start", "content_block", 0, map[string]any{"type": "thinking", "thinking": "思考 " + token[:12], "signature": ""}) +
+	wire := anthropic("content_block_start", "content_block", 0, map[string]any{"type": "thinking", "thinking": "思考 " + bare[:12], "signature": ""}) +
 		anthropic("content_block_delta", "delta", 1, map[string]any{"type": "text_delta", "text": "答复 " + token[:15]}) +
-		anthropic("content_block_delta", "delta", 0, map[string]any{"type": "thinking_delta", "thinking": token[12:] + " and " + token}) +
+		anthropic("content_block_delta", "delta", 0, map[string]any{"type": "thinking_delta", "thinking": bare[12:] + " and " + spaced}) +
 		anthropic("content_block_delta", "delta", 1, map[string]any{"type": "text_delta", "text": token[15:]}) +
 		anthropic("content_block_delta", "delta", 0, map[string]any{"type": "signature_delta", "signature": token}) +
 		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
@@ -750,7 +823,7 @@ func TestPrivacyResponseWriterAnthropicThinking(t *testing.T) {
 		t.Fatalf("answer = %q", got)
 	}
 	originalSignature, originalText, err := privacy.UnwrapReasoningSignature(events[4].Get("delta.signature").String(), thinking)
-	if err != nil || originalSignature != token || originalText != "思考 "+token+" and "+token {
+	if err != nil || originalSignature != token || originalText != "思考 "+bare+" and "+spaced {
 		t.Fatalf("thinking replay = (%q, %q, %v)", originalSignature, originalText, err)
 	}
 	if got := events[6].Get("content_block.data").String(); got != token {

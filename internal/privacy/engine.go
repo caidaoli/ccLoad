@@ -37,22 +37,20 @@ const (
 var errCapacity = errors.New("privacy mapping capacity exceeded")
 
 /**
- * @brief 原占位符及响应中可还原的 URL 编码形式。
+ * @brief 出站占位符正文及可识别的 URL 编码左括号。
  */
 const (
-	placeholderBodyPattern = `CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}` ///< 两种占位符共用的类型与摘要。
+	placeholderBodyPattern = `CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}` ///< 出站占位符的类型与摘要。
 	encodedPlaceholderOpen = `%7[Bb]%7[Bb]`                             ///< URL 编码的左花括号。
-	encodedPlaceholderEnd  = `%7[Dd]%7[Dd]`                             ///< URL 编码的右花括号。
 )
 
 /**
  * @brief 请求原占位符和响应可还原标记的匹配范围。
  */
 var (
-	placeholderPattern         = regexp.MustCompile(`\{\{` + placeholderBodyPattern + `\}\}`)
-	encodedPlaceholderPrefix   = regexp.MustCompile(encodedPlaceholderOpen + `CCLOAD_`)
-	responsePlaceholderPattern = regexp.MustCompile(placeholderPattern.String() + `|` + encodedPlaceholderOpen +
-		placeholderBodyPattern + encodedPlaceholderEnd)
+	placeholderPattern       = regexp.MustCompile(`\{\{` + placeholderBodyPattern + `\}\}`)
+	encodedPlaceholderPrefix = regexp.MustCompile(encodedPlaceholderOpen + `CCLOAD_`)
+	responseMarker           = regexp.MustCompile(`(?i:CCLOAD_)`)
 )
 
 /**
@@ -698,7 +696,7 @@ func (s *Session) ObserveUnrestoredPlaceholder() {
 
 /**
  * @brief 查询已识别的完整占位符，复用不可变字典原值
- * @param token 当前文本通道已识别的占位符，可用原花括号或 URL 编码花括号
+ * @param token 当前文本通道已识别的完整占位符，保留上游写法。
  * @return 原值，URL 编码占位符返回组件转义后的值；字典缺失或过期时返回 token
  * @return 是否命中
  * @note 刷新命中项的空闲时间，在输出观测会话中计数。
@@ -724,37 +722,33 @@ func (s *Session) RestorePlaceholder(token string) (string, bool) {
 /**
  * @brief 将已识别的完整占位符转换为字典键。
  * @param token 完整占位符。
- * @return 使用原花括号的字典键。
+ * @return 使用双花括号、大写类型和小写摘要的字典键。
  */
 func canonicalPlaceholder(token string) string {
-	const open, close = "%7B%7B", "%7D%7D"
-	if len(token) > len(open)+len(close) && token[0] == '%' &&
-		strings.EqualFold(token[:len(open)], open) && strings.EqualFold(token[len(token)-len(close):], close) {
-		return "{{" + token[len(open):len(token)-len(close)] + "}}"
+	var core string
+	if token[0] == '%' {
+		core = token[6 : len(token)-6]
+	} else {
+		core = strings.Trim(token, "{} ")
 	}
-	return token
+	digest := len(core) - 16
+	return "{{" + strings.ToUpper(core[:digest]) + strings.ToLower(core[digest:]) + "}}"
 }
 
 /**
- * @brief 判断已解码文本是否有可还原的占位符前缀。
- * @param text 已解码的文本。
- * @return 在原花括号或 URL 编码花括号之后读到占位符标记时为 true。
- */
-func hasResponsePlaceholderPrefix(text string) bool {
-	return strings.Contains(text, "{{CCLOAD_") || strings.Contains(text, "%7") && encodedPlaceholderPrefix.MatchString(text)
-}
-
-/**
- * @brief 统计原始或 URL 编码形式的待还原候选。
+ * @brief 在已跳过的文本中记录旧格式的损坏或截断前缀。
  * @param text 已解码的文本片段。
- * @return 含损坏与截断候选的前缀数。
+ * @note 仅更新输出观测会话。
  */
-func countResponsePlaceholderPrefixes(text string) int {
+func (s *Session) ObserveUnrestoredPrefixes(text string) {
+	if !s.observe {
+		return
+	}
 	count := strings.Count(text, "{{CCLOAD_")
 	if strings.Contains(text, "%7") {
 		count += len(encodedPlaceholderPrefix.FindAllStringIndex(text, -1))
 	}
-	return count
+	s.unrestored.Add(uint64(count))
 }
 
 /**
@@ -796,17 +790,8 @@ func escapeURLComponent(value string) string {
  */
 func (s *Session) restoreReasoning(text string, edits *[]ReasoningEdit, maxBytes, maxEdits int) (string, error) {
 	var parts []string
-	last, visibleBytes, scan := 0, 0, 0
-	for scan < len(text) {
-		span := responsePlaceholderPattern.FindStringIndex(text[scan:])
-		if span == nil {
-			break
-		}
-		start, end := scan+span[0], scan+span[1]
-		if s.observe {
-			s.unrestored.Add(uint64(countResponsePlaceholderPrefixes(text[scan:start])))
-		}
-		scan = end
+	last, visibleBytes := 0, 0
+	for start, end := range s.responsePlaceholders(text, false) {
 		token := text[start:end]
 		value, ok := s.RestorePlaceholder(token)
 		if !ok {
@@ -822,9 +807,6 @@ func (s *Session) restoreReasoning(text string, edits *[]ReasoningEdit, maxBytes
 		parts = append(parts, prefix, value)
 		visibleBytes += len(value)
 		last = end
-	}
-	if s.observe {
-		s.unrestored.Add(uint64(countResponsePlaceholderPrefixes(text[scan:])))
 	}
 	tail := text[last:]
 	if visibleBytes+len(tail) > maxBytes {
@@ -854,18 +836,13 @@ func (s *Session) restoreSyntax(text string) string {
  * @return 还原文本，无有效字典项时返回原文。
  */
 func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
-	pattern := placeholderPattern
-	if syntaxOnly {
-		if !strings.Contains(text, "{{CCLOAD_") {
-			return text
-		}
-	} else {
-		if !hasResponsePlaceholderPrefix(text) {
-			return text
-		}
-		pattern = responsePlaceholderPattern
+	if !responseMarker.MatchString(text) {
+		return text
 	}
-	spans := pattern.FindAllStringIndex(text, -1)
+	var spans [][2]int
+	for a, b := range s.responsePlaceholders(text, syntaxOnly) {
+		spans = append(spans, [2]int{a, b})
+	}
 	values := s.engine.resolve(s.scope, text, spans, syntaxOnly)
 	if s.observe && !syntaxOnly {
 		resolved := 0
@@ -875,7 +852,7 @@ func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
 			}
 		}
 		s.restored.Add(uint64(resolved))
-		s.unrestored.Add(uint64(countResponsePlaceholderPrefixes(text) - resolved))
+		s.unrestored.Add(uint64(len(spans) - resolved))
 	}
 	if len(values) == 0 {
 		return text
@@ -909,7 +886,7 @@ func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
  * @param syntaxOnly 是否只接受 JSON 语法片段。
  * @return 以文本中的占位符表示方式为键的字典项；未命中时为空。
  */
-func (e *Engine) resolve(scope [32]byte, text string, spans [][]int, syntaxOnly bool) map[string]*entry {
+func (e *Engine) resolve(scope [32]byte, text string, spans [][2]int, syntaxOnly bool) map[string]*entry {
 	if len(spans) == 0 {
 		return nil
 	}

@@ -150,7 +150,7 @@ func (w *privacyResponseWriter) SetWriteDeadline(deadline time.Time) error {
 }
 
 /**
- * @brief 刷新完整响应并释放截断流中无法匹配的占位符前缀。
+ * @brief 刷新完整响应并以流终点确定待定占位符的边界。
  * @return 解析、还原或写入失败时的错误；成功为 nil。
  * @note WebSocket 桥接需要先完成此步骤，再读取终态。
  */
@@ -185,7 +185,9 @@ func (w *privacyResponseWriter) Finish() error {
 		w.err = w.addFrame(frame)
 	}
 	if w.err == nil {
-		w.releaseChannels("")
+		w.err = w.releaseChannels("")
+	}
+	if w.err == nil {
 		w.err = w.drainFrames()
 	}
 	return w.err
@@ -221,7 +223,9 @@ func (w *privacyResponseWriter) restoreJSONBody() ([]byte, error) {
 	if len(frame.fields) == 0 {
 		return w.observer.RestoreJSON(w.pending)
 	}
-	w.releaseChannels("")
+	if err := w.releaseChannels(""); err != nil {
+		return nil, err
+	}
 	if !frame.needsRestoration() {
 		return w.pending, nil
 	}
@@ -289,6 +293,7 @@ type privacyOutputChannel struct {
 	pending         []privacyOutputPiece    ///< 尚未确定是否匹配占位符的字段片段。
 	observer        *privacy.Session        ///< 所属调用方的还原观测会话。
 	tail            string                  ///< 可能成为占位符的文本后缀。
+	previous        byte                    ///< 后缀前的最后一个上游字节，用于判断裸占位符的左边界。
 	kind            privacyOutputFieldKind  ///< 文本用途，决定是否转义或记录签名回放补丁。
 	reasoningLength int                     ///< 签名思考已处理的可见文本 UTF-8 字节数。
 	upstreamLength  int                     ///< 签名思考收到的上游文本 UTF-8 字节数。
@@ -333,13 +338,17 @@ func (w *privacyResponseWriter) addFrame(wire []byte) error {
 	}
 	frame.data = data
 	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
-		w.releaseChannels("")
+		if err := w.releaseChannels(""); err != nil {
+			return err
+		}
 	} else if gjson.ValidBytes(data) {
 		root := gjson.ParseBytes(data)
 		if err := w.collectFields(frame, root); err != nil {
 			return err
 		}
-		w.releaseTerminalChannels(event, root)
+		if err := w.releaseTerminalChannels(event, root); err != nil {
+			return err
+		}
 	}
 	if w.queuedBytes > maxSSEEventBytes {
 		return errors.New("privacy response events exceed size limit")
@@ -389,7 +398,9 @@ func (w *privacyResponseWriter) collectReasoningSignature(frame *privacyOutputFr
 	if state == nil || value.Type != gjson.String || value.Str == "" {
 		return nil
 	}
-	state.release()
+	if err := state.release(); err != nil {
+		return err
+	}
 	delete(w.channels, channel)
 	if len(state.reasoningEdits) == 0 {
 		return nil
@@ -581,7 +592,9 @@ func (w *privacyResponseWriter) collectGeminiFields(frame *privacyOutputFrame, c
 			}
 		}
 		if candidate.Get("finishReason").String() != "" {
-			w.releaseChannels(channel)
+			if err := w.releaseChannels(channel); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -677,13 +690,13 @@ func (w *privacyResponseWriter) collectGeminiToolArguments(frame *privacyOutputF
 		}
 		if !argMore.Bool() {
 			if state := w.channels[channel]; state != nil {
-				state.release()
+				_ = state.release() // 工具字符串参数不生成签名回放补丁。
 				delete(w.channels, channel)
 			}
 		}
 	}
 	if !more.Bool() {
-		w.releaseChannels(tool)
+		_ = w.releaseChannels(tool) // 工具参数通道不生成签名回放补丁。
 		return
 	}
 	if w.geminiTools == nil {
@@ -692,10 +705,18 @@ func (w *privacyResponseWriter) collectGeminiToolArguments(frame *privacyOutputF
 	w.geminiTools[tool] = active
 }
 
-func (w *privacyResponseWriter) releaseTerminalChannels(event string, root gjson.Result) {
+/**
+ * @brief 在协议终态确定裸占位符的右边界并释放对应通道。
+ * @param event SSE 事件名。
+ * @param root 事件的 JSON 负载。
+ * @return 超出签名回放预算时的错误；成功为 nil。
+ */
+func (w *privacyResponseWriter) releaseTerminalChannels(event string, root gjson.Result) error {
 	for index, choice := range root.Get("choices").Array() {
 		if finish := choice.Get("finish_reason"); finish.Exists() && finish.Type != gjson.Null {
-			w.releaseChannels("chat/" + privacyOutputIndex(choice.Get("index"), index) + "/")
+			if err := w.releaseChannels("chat/" + privacyOutputIndex(choice.Get("index"), index) + "/"); err != nil {
+				return err
+			}
 		}
 	}
 	if kind := root.Get("type").String(); kind != "" {
@@ -703,26 +724,30 @@ func (w *privacyResponseWriter) releaseTerminalChannels(event string, root gjson
 	}
 	switch event {
 	case "content_block_stop":
-		w.releaseChannels("anthropic/" + privacyOutputIndex(root.Get("index"), 0) + "/")
+		return w.releaseChannels("anthropic/" + privacyOutputIndex(root.Get("index"), 0) + "/")
 	case "message_stop", "error", "response.completed", "response.done", "response.incomplete", "response.failed":
-		w.releaseChannels("")
+		return w.releaseChannels("")
 	case "response.output_item.done":
 		item := root.Get("output_index").String()
 		if !root.Get("output_index").Exists() {
 			item = root.Get("item.id").String()
 		}
-		w.releaseChannels("responses/" + item + "/")
+		return w.releaseChannels("responses/" + item + "/")
 	}
+	return nil
 }
 
 /**
  * @brief 结束指定前缀下的通道，并释放相关的 detail 别名和工具调用状态。
  * @param prefix 通道前缀；为空时结束全部通道。
+ * @return 超出签名回放预算时的错误；成功为 nil。
  */
-func (w *privacyResponseWriter) releaseChannels(prefix string) {
+func (w *privacyResponseWriter) releaseChannels(prefix string) error {
 	for key, channel := range w.channels {
 		if strings.HasPrefix(key, prefix) {
-			channel.release()
+			if err := channel.release(); err != nil {
+				return err
+			}
 			delete(w.channels, key)
 		}
 	}
@@ -736,11 +761,15 @@ func (w *privacyResponseWriter) releaseChannels(prefix string) {
 			delete(w.geminiTools, key)
 		}
 	}
+	return nil
 }
 
-func (c *privacyOutputChannel) release() {
-	c.observer.RestoreText(c.tail)
-	c.clearPending()
+/**
+ * @brief 以通道终点为边界完成待定的裸占位符并释放挂起帧。
+ * @return 超出签名回放预算时的错误；成功为 nil。
+ */
+func (c *privacyOutputChannel) release() error {
+	return c.scan(c.pending, c.tail, true)
 }
 
 func (c *privacyOutputChannel) clearPending() {
@@ -767,55 +796,70 @@ func (c *privacyOutputChannel) feed(field *privacyOutputField) error {
 	}
 
 	pieces := append(c.pending, privacyOutputPiece{field: field, end: len(field.value)})
+	return c.scan(pieces, c.tail+field.value, false)
+}
+
+/**
+ * @brief 在通道文本中定位占位符，并把还原写入对应响应片段。
+ * @param pieces 文本对应的上游字段及其字节范围。
+ * @param text 拼接后的待扫描文本。
+ * @param final 已到通道终点，后续不会再拼接文本。
+ * @return 超出签名回放预算时的错误；成功为 nil。
+ */
+func (c *privacyOutputChannel) scan(pieces []privacyOutputPiece, text string, final bool) error {
 	tailLength := len(c.tail)
-	text := c.tail + field.value
 	c.clearPending()
-	position, observed, lengthChange := 0, 0, 0
+	position, lengthChange := 0, 0
 	for position < len(text) {
-		length, incomplete := privacyOutputPlaceholder(text[position:])
-		if incomplete {
+		start, end, incomplete := privacy.FindResponsePlaceholder(text[position:], c.previous, final)
+		if start < 0 {
+			start = len(text) - position
+		}
+		plain := text[position : position+start]
+		c.observer.ObserveUnrestoredPrefixes(plain)
+		if c.kind == privacyOutputArguments {
+			for index := range len(plain) {
+				if c.escaped {
+					c.escaped = false
+				} else if c.quoted && plain[index] == '\\' {
+					c.escaped = true
+				} else if plain[index] == '"' {
+					c.quoted = !c.quoted
+				}
+			}
+		}
+		if len(plain) > 0 {
+			c.previous = plain[len(plain)-1]
+		}
+		end += position
+		position += start
+		if incomplete || position == len(text) {
 			break
 		}
-		if length > 0 {
-			c.observer.RestoreText(text[observed:position])
-			token := text[position : position+length]
-			if c.kind == privacyOutputGeminiThought && position < tailLength && privacyOutputMixedSignatures(pieces, position, position+length) {
-				c.observer.ObserveUnrestoredPlaceholder()
-			} else if restored, found := c.observer.RestorePlaceholder(token); found && restored != token {
-				if c.kind == privacyOutputArguments && c.quoted {
-					escaped, _ := json.Marshal(restored)
-					restored = string(escaped[1 : len(escaped)-1])
-				}
-				if c.kind == privacyOutputSignedReasoning {
-					offset := c.reasoningLength + position + lengthChange
-					if len(c.reasoningEdits) == privacy.MaxReasoningEdits || len(restored) > privacy.MaxReasoningTextBytes-offset {
-						return privacy.ErrInvalidReasoningSignature
-					}
-					c.reasoningEdits = append(c.reasoningEdits, privacy.ReasoningEdit{
-						Offset: offset, Length: len(restored), Placeholder: strings.Clone(token),
-					})
-					lengthChange += len(restored) - length
-				}
-				if err := privacyOutputReplace(pieces, position, token, restored); err != nil {
-					return err
-				}
+		token := text[position:end]
+		if c.kind == privacyOutputGeminiThought && position < tailLength && privacyOutputMixedSignatures(pieces, position, end) {
+			c.observer.ObserveUnrestoredPlaceholder()
+		} else if restored, found := c.observer.RestorePlaceholder(token); found && restored != token {
+			if c.kind == privacyOutputArguments && c.quoted {
+				escaped, _ := json.Marshal(restored)
+				restored = string(escaped[1 : len(escaped)-1])
 			}
-			position += length
-			observed = position
-			continue
-		}
-		if c.kind == privacyOutputArguments {
-			if c.escaped {
-				c.escaped = false
-			} else if c.quoted && text[position] == '\\' {
-				c.escaped = true
-			} else if text[position] == '"' {
-				c.quoted = !c.quoted
+			if c.kind == privacyOutputSignedReasoning {
+				offset := c.reasoningLength + position + lengthChange
+				if len(c.reasoningEdits) == privacy.MaxReasoningEdits || len(restored) > privacy.MaxReasoningTextBytes-offset {
+					return privacy.ErrInvalidReasoningSignature
+				}
+				c.reasoningEdits = append(c.reasoningEdits, privacy.ReasoningEdit{
+					Offset: offset, Length: len(restored), Placeholder: strings.Clone(token),
+				})
+				lengthChange += len(restored) - len(token)
+			}
+			if err := privacyOutputReplace(pieces, position, token, restored); err != nil {
+				return err
 			}
 		}
-		position++
+		c.previous, position = text[end-1], end
 	}
-	c.observer.RestoreText(text[observed:position])
 	if c.kind == privacyOutputSignedReasoning {
 		if len(text)+lengthChange > privacy.MaxReasoningTextBytes-c.reasoningLength {
 			return privacy.ErrInvalidReasoningSignature
@@ -908,62 +952,6 @@ func privacyOutputReplace(pieces []privacyOutputPiece, start int, token, restore
 		}
 	}
 	return nil
-}
-
-/**
- * @brief 识别通道中的原占位符、URL 编码占位符或待续写前缀。
- * @param text 从候选位置开始的解码文本。
- * @return 完整占位符的原始字节长度；其他情况为零。
- * @return 文本是合法前缀且需等后续帧时为 true。
- * @details 限制类型名长度，避免无限缓冲普通文本。
- */
-func privacyOutputPlaceholder(text string) (int, bool) {
-	if len(text) == 0 {
-		return 0, false
-	}
-	var prefix, suffix string
-	switch text[0] {
-	case '{':
-		prefix, suffix = "{{CCLOAD_", "}}"
-	case '%':
-		prefix, suffix = "%7B%7BCCLOAD_", "%7D%7D"
-	default:
-		return 0, false
-	}
-	incomplete := false
-	for kindLength := 1; kindLength <= 24; kindLength++ {
-		suffixStart := len(prefix) + kindLength + 1 + 16
-		length := suffixStart + len(suffix)
-		matches := true
-		for index := 0; index < min(len(text), length); index++ {
-			char := text[index]
-			switch {
-			case index < len(prefix):
-				matches = char == prefix[index] || char == 'b' && prefix[index] == 'B'
-			case index == len(prefix):
-				matches = char >= 'A' && char <= 'Z'
-			case index < len(prefix)+kindLength:
-				matches = char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_'
-			case index == len(prefix)+kindLength:
-				matches = char == '_'
-			case index < suffixStart:
-				matches = char >= '0' && char <= '9' || char >= 'a' && char <= 'f'
-			default:
-				expected := suffix[index-suffixStart]
-				matches = char == expected || char == 'd' && expected == 'D'
-			}
-			if !matches {
-				break
-			}
-		}
-		if matches {
-			if len(text) >= length {
-				return length, false
-			}
-			incomplete = true
-		}
-	}
-	return 0, incomplete
 }
 
 func (w *privacyResponseWriter) drainFrames() error {

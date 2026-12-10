@@ -270,6 +270,59 @@ func TestScopeStabilitySnapshotAndConcurrentUse(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证输出只能还原当前调用方的完整占位符，兼容模型改写的括号、空格和大小写。
+ * @param t 测试上下文。
+ */
+func TestRestoreResponsePlaceholderVariants(t *testing.T) {
+	engine := privacy.NewEngine()
+	cfg := enabled()
+	const secret = "4242424242424242"
+	owner := newSession(t, engine, "owner", cfg)
+	other := newSession(t, engine, "other", cfg)
+	token, err := owner.MaskText(secret)
+	if err != nil || !strings.HasPrefix(token, "{{CCLOAD_BANK_CARD_") {
+		t.Fatalf("MaskText = %q, %v", token, err)
+	}
+	if _, err := other.MaskText(secret); err != nil {
+		t.Fatal(err)
+	}
+	body := token[2 : len(token)-2]
+	phrase := func(value string) string { return "返还 (" + value + ")。" }
+	for _, tc := range []struct{ name, input, want string }{
+		{"spaces", "{{ " + body + " }}", secret},
+		{"single braces", "{" + body + "}", secret},
+		{"bare", body, secret},
+		{"lowercase", strings.ToLower(token), secret},
+		{"identifier prefix", "prefix_" + body, "prefix_" + body},
+		{"identifier suffix", body + "_suffix", body + "_suffix"},
+		{"unknown", "{ccload_word_0123456789abcdef}", "{ccload_word_0123456789abcdef}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input, want := phrase(tc.input), phrase(tc.want)
+			if got := owner.RestoreText(input); got != want {
+				t.Errorf("RestoreText = %q, want %q", got, want)
+			}
+			wire := fmt.Appendf(nil, `{"content":%q}`, input)
+			out, err := owner.RestoreJSON(wire)
+			if err != nil || gjson.GetBytes(out, "content").Str != want {
+				t.Errorf("RestoreJSON = %s, %v, want content %q", out, err, want)
+			}
+			if got := other.RestoreText(input); got != input {
+				t.Errorf("RestoreText in another scope = %q, want %q", got, input)
+			}
+		})
+	}
+	t.Run("JSON Unicode escapes", func(t *testing.T) {
+		lower := strings.ToLower(body)
+		wire := []byte(`{"content":"\u007b\u007b\u0063` + lower[1:] + `\u007d\u007d"}`)
+		out, err := owner.RestoreJSON(wire)
+		if err != nil || !json.Valid(out) || gjson.GetBytes(out, "content").Str != secret {
+			t.Fatalf("RestoreJSON = %s, %v, want content %q", out, err, secret)
+		}
+	})
+}
+
 func TestJSONProtocolBoundaryAndRestoreEscaping(t *testing.T) {
 	cfg := enabled()
 	cfg.Words = []string{"my_model", "my_function", "enum_value", "secretname"}
@@ -641,21 +694,33 @@ func TestToolResultEmbeddedJSONRetainsRawTextRules(t *testing.T) {
 					t.Fatalf("raw match %q survived: %s", value, text)
 				}
 			}
-			restored, err := s.RestoreJSON(masked)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var want, got any
+			var want any
 			if err := json.Unmarshal([]byte(tc.payload), &want); err != nil {
 				t.Fatal(err)
 			}
-			if err := json.Unmarshal([]byte(gjson.GetBytes(restored, "input.0.output").String()), &got); err != nil {
-				t.Fatalf("mixed tool result did not restore valid JSON: %s %v", restored, err)
-			}
 			wantJSON, _ := json.Marshal(want)
-			gotJSON, _ := json.Marshal(got)
-			if string(wantJSON) != string(gotJSON) {
-				t.Fatalf("mixed tool result content changed: %s", restored)
+			responses := []string{string(masked)}
+			if tc.name == "number" {
+				token := regexp.MustCompile(`\{\{CCLOAD_RAW_[a-f0-9]{16}\}\}`).FindString(text)
+				if token == "" || !strings.Contains(responses[0], token) {
+					t.Fatalf("missing number placeholder: %s", masked)
+				}
+				variant := strings.ToLower(token[1 : len(token)-1])
+				responses = append(responses, strings.Replace(responses[0], token, variant, 1))
+			}
+			for _, response := range responses {
+				restored, err := s.RestoreJSON([]byte(response))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got any
+				if err := json.Unmarshal([]byte(gjson.GetBytes(restored, "input.0.output").String()), &got); err != nil {
+					t.Fatalf("mixed tool result did not restore valid JSON: %s %v", restored, err)
+				}
+				gotJSON, _ := json.Marshal(got)
+				if string(wantJSON) != string(gotJSON) {
+					t.Fatalf("mixed tool result content changed: %s", restored)
+				}
 			}
 		})
 	}
@@ -1194,8 +1259,9 @@ func TestSignedReasoningRoundTrip(t *testing.T) {
 	if err != nil || token == "sample-value" {
 		t.Fatalf("MaskText = %q, %v", token, err)
 	}
-	rawText := "前缀 sample-value / " + token + " / " + token
-	visible := strings.ReplaceAll(rawText, token, "sample-value")
+	body := token[2 : len(token)-2]
+	rawText := "前缀 sample-value / " + token + " / {{ " + body + " }} / {" + body + "} / " + body + " / " + strings.ToLower(token)
+	visible := "前缀 sample-value" + strings.Repeat(" / sample-value", 5)
 	for _, tc := range []struct{ kind, text, sig string }{
 		{"thinking", "thinking", "signature"},
 		{"reasoning.text", "text", "signature"},
