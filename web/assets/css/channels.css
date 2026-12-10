@@ -3918,26 +3918,6 @@
       z-index: var(--z-raised);
     }
 
-    .health-block.healthy {
-      background: #22c55e;
-    }
-
-    .health-block.warning {
-      background: #f59e0b;
-    }
-
-    .health-block.critical {
-      background: #ef4444;
-    }
-
-    .health-block.rate-limited {
-      background: #facc15;
-    }
-
-    .health-block.unknown {
-      background: #d1d5db;
-    }
-
     .health-rate {
       margin-left: 0;
       font-size: var(--text-xs);

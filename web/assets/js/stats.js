@@ -362,11 +362,19 @@
       return `<span class="stats-model-cell">${modelLink}${buildCornerMultiplierBadge(entry.cost_multiplier_min, entry.cost_multiplier_max)}</span>`;
     }
 
-    // 渠道行首列：折叠按钮 + 头像 + 名称/倍率 + 渠道健康条；单模型渠道同样展开子行，结构统一
-    function buildStatsChannelCell(group, collapsed) {
+    /**
+     * @brief 渲染渠道汇总行首列，仅在有可见模型时提供折叠按钮。
+     * @param group 渠道汇总
+     * @param collapsed 模型子行是否已折叠
+     * @param hasModels 渠道是否有通过显示筛选的模型
+     * @return 渠道名称、健康条和可选折叠按钮的 HTML
+     */
+    function buildStatsChannelCell(group, collapsed, hasModels) {
       const name = group.channel_name || '';
       const authType = group.channel_auth_type || 'api_key';
-      const toggle = `<button type="button" class="stats-tree-toggle" aria-expanded="${!collapsed}" aria-label="${escapeHtml(t('stats.toggleChannelModels', { name }))}">${STATS_CHEVRON_SVG}</button>`;
+      const toggle = hasModels
+        ? `<button type="button" class="stats-tree-toggle" aria-expanded="${!collapsed}" aria-label="${escapeHtml(t('stats.toggleChannelModels', { name }))}">${STATS_CHEVRON_SVG}</button>`
+        : '<span class="stats-tree-toggle" aria-hidden="true"></span>';
       const multiplier = buildCornerMultiplierBadge(group.cost_multiplier_min, group.cost_multiplier_max);
       const successRate = group.total > 0 ? group.success / group.total : 0;
 
@@ -435,7 +443,9 @@
       };
     }
 
-    // 渠道可见时按渠道分组（渠道行汇总 + 可折叠的模型子行）；隐藏渠道时退回按模型平铺
+    /**
+     * @brief 显示渠道分组或平铺模型，汇总始终使用请求筛选返回的全部模型。
+     */
     function renderStatsTable() {
       const tbody = document.getElementById('stats_tbody');
 
@@ -444,16 +454,7 @@
         return;
       }
 
-      // 根据 hideZeroSuccess 过滤数据
-      const filteredStats = hideZeroSuccess
-        ? statsData.stats.filter(entry => (entry.success || 0) > 0)
-        : statsData.stats;
-
-      if (filteredStats.length === 0) {
-        renderStatsEmpty();
-        return;
-      }
-
+      const entries = statsData.stats;
       const grouped = !window.shouldHideChannels?.();
       const fragment = document.createDocumentFragment();
       const appendRow = (data) => {
@@ -463,21 +464,21 @@
       };
 
       if (grouped) {
-        const groups = window.StatsGrouping.groupStatsByChannel(filteredStats).sort(compareStatsEntries);
+        const groups = window.StatsGrouping.groupStatsByChannel(entries, hideZeroSuccess).sort(compareStatsEntries);
         for (const group of groups) {
           const channelKey = String(group.channel_id ?? '');
           const collapsed = collapsedStatsChannels.has(channelKey);
+          const models = group.models.sort(compareStatsEntries);
 
           appendRow({
             rowClass: 'stats-data-row stats-channel-row',
             channelId: channelKey,
             labelCellClass: 'stats-col-tree mobile-card-no-label',
             labelCellMobileLabel: t('stats.channelName'),
-            labelCell: buildStatsChannelCell(group, collapsed),
+            labelCell: buildStatsChannelCell(group, collapsed, models.length > 0),
             ...buildStatsMetricFields(group, formatEntryRpm(group, isToday), true)
           });
 
-          const models = [...group.models].sort(compareStatsEntries);
           models.forEach((entry, index) => {
             const row = appendRow({
               rowClass: index === models.length - 1 ? 'stats-data-row stats-model-row is-last' : 'stats-data-row stats-model-row',
@@ -491,7 +492,7 @@
           });
         }
       } else {
-        for (const entry of [...filteredStats].sort(compareStatsEntries)) {
+        for (const entry of window.StatsGrouping.getVisibleStatsModels(entries, hideZeroSuccess).sort(compareStatsEntries)) {
           appendRow({
             rowClass: 'stats-data-row',
             channelId: '',
@@ -511,7 +512,7 @@
         labelCellMobileLabel: t('stats.total'),
         labelCell: escapeHtml(t('stats.total')),
         ...buildStatsMetricFields(
-          window.StatsGrouping.aggregateStatsEntries(filteredStats),
+          window.StatsGrouping.aggregateStatsEntries(entries),
           formatGlobalRpm(rpmStats, isToday),
           grouped
         )
@@ -539,8 +540,12 @@
       }
     }
 
-    function getStatsChannelRows() {
-      return [...document.querySelectorAll('#stats_tbody .stats-channel-row')];
+    /**
+     * @brief 获取有可见模型的渠道，供表头批量折叠使用。
+     * @return 能折叠或展开的渠道行
+     */
+    function getExpandableStatsChannelRows() {
+      return [...document.querySelectorAll('#stats_tbody .stats-channel-row:has(button.stats-tree-toggle)')];
     }
 
     function isStatsChannelExpanded(channelRow) {
@@ -554,7 +559,7 @@
 
     // 表头总开关：任一渠道展开时全部收起，否则全部展开
     function toggleAllStatsChannels() {
-      const rows = getStatsChannelRows();
+      const rows = getExpandableStatsChannelRows();
       const collapse = rows.some(isStatsChannelExpanded);
       rows.forEach(row => setStatsChannelCollapsed(row, collapse));
       syncStatsToggleAll();
@@ -563,7 +568,7 @@
     function syncStatsToggleAll() {
       const button = document.querySelector('.stats-tree-toggle-all');
       if (!button) return;
-      const rows = getStatsChannelRows();
+      const rows = getExpandableStatsChannelRows();
       const anyExpanded = rows.some(isStatsChannelExpanded);
       const label = t(anyExpanded ? 'stats.collapseAllChannels' : 'stats.expandAllChannels');
       button.disabled = rows.length === 0;
@@ -851,22 +856,22 @@
 
       for (let i = 0; i < fixedBucketCount; i++) {
         const point = normalizedTimeline[i];
-        if (!point || point.rate < 0) {
+        if (!point) {
           blocks[i] = `<span class="health-block unknown" title="${t('stats.healthNoData')}"></span>`;
           continue;
         }
 
-        const rate = point.rate;
-        const rateLimited = point.rate_limited || 0;
-        const realErrors = (point.error || 0) - rateLimited;
-
-        // 配色：所有失败都是限流(429) → 警告色；有真实错误 → 按成功率分级(绿/橙/红)
-        const className = (realErrors === 0 && rateLimited > 0)
-          ? 'rate-limited'
-          : rate >= 0.95 ? 'healthy' : rate >= 0.80 ? 'warning' : 'critical';
-
         // 快速时间格式化（避免 toLocaleString 的性能开销），与趋势图统一 MM-DD HH:mm
-        const timeStr = window.formatMonthDayTime(point.ts);
+        const next = normalizedTimeline[i + 1];
+        const end = next ? Math.min(Date.parse(next.ts), statsData.health_timeline_end) : statsData.health_timeline_end;
+        const timeStr = `${window.formatMonthDayTime(point.ts)} – ${window.formatMonthDayTime(end)}`;
+        if (point.rate < 0) {
+          blocks[i] = `<span class="health-block unknown" title="${escapeHtml(`${timeStr}\n${t('stats.healthNoData')}`)}"></span>`;
+          continue;
+        }
+
+        const rateLimited = point.rate_limited || 0;
+        const className = window.ServiceHealth.classifyPoint(point.rate, point.error, rateLimited, durationSeconds);
 
         // 构建 tooltip - 使用条件拼接减少数组操作
         let title = `${timeStr}
@@ -1102,7 +1107,7 @@ ${t('stats.tooltipCost')}: ${formatCost(point.cost)}`;
 
           // 点击渠道行（链接以外区域或折叠按钮）折叠/展开其模型
           const channelRow = e.target.closest('.stats-channel-row');
-          if (channelRow && !e.target.closest('a')) {
+          if (channelRow?.querySelector('button.stats-tree-toggle') && !e.target.closest('a')) {
             toggleStatsChannel(channelRow);
           }
         });

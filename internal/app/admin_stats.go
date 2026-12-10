@@ -140,6 +140,8 @@ func (s *Server) HandleMetrics(c *gin.Context) {
 			pts[i].Channels = nil
 		}
 	}
+	durationMs := uint64(until.UnixMilli()) - uint64(since.UnixMilli())
+	c.Header("X-CCLoad-Duration-Ms", strconv.FormatUint(durationMs, 10))
 	RespondJSON(c, http.StatusOK, pts)
 }
 
@@ -150,7 +152,8 @@ func (s *Server) HandleStats(c *gin.Context) {
 	lf := BuildLogFilter(c)
 	lf.LogSource = model.LogSourceProxy
 
-	startTime, endTime := params.GetTimeRange()
+	now := time.Now()
+	startTime, endTime := params.GetTimeRangeAt(now)
 
 	// 实时范围计算最近一分钟统计。
 	isToday := rangeEndsLive(params.Range)
@@ -159,6 +162,8 @@ func (s *Server) HandleStats(c *gin.Context) {
 	// 健康时间线需要额外的分桶查询，只有统计页的健康条使用。
 	ctx := c.Request.Context()
 	withTimeline := c.Query("health_timeline") == "1"
+	// 实时窗口的毫秒边界随请求移动，缓存无法跨窗口复用。
+	liveTimeline := withTimeline && endTime.Equal(now)
 	var (
 		stats          []model.StatsEntry
 		rpmStats       *model.RPMStats
@@ -172,7 +177,11 @@ func (s *Server) HandleStats(c *gin.Context) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		stats, statsErr = s.statsCache.GetStats(ctx, startTime, endTime, &lf, isToday)
+		if liveTimeline {
+			stats, statsErr = s.store.GetStats(ctx, startTime, endTime, &lf, isToday)
+			return
+		}
+		stats, statsErr = s.statsCache.GetStats(ctx, startTime, endTime, &lf, isToday, withTimeline)
 	}()
 	go func() {
 		defer wg.Done()
@@ -181,6 +190,10 @@ func (s *Server) HandleStats(c *gin.Context) {
 	if withTimeline {
 		timelineParams = healthTimelineParams(startTime, endTime, &lf, params.Range == "today" || params.Range == "")
 		wg.Go(func() {
+			if liveTimeline {
+				timeline, timelineErr = s.store.GetHealthTimeline(ctx, timelineParams)
+				return
+			}
 			timeline, timelineErr = s.statsCache.GetHealthTimeline(ctx, timelineParams)
 		})
 	}
@@ -220,12 +233,16 @@ func (s *Server) HandleStats(c *gin.Context) {
 		}
 	}
 
-	RespondJSON(c, http.StatusOK, gin.H{
+	response := gin.H{
 		"stats":            stats,
 		"duration_seconds": durationSeconds,
 		"rpm_stats":        rpmStats,
 		"is_today":         isToday,
-	})
+	}
+	if withTimeline && timelineErr == nil {
+		response["health_timeline_end"] = timelineParams.UntilMs
+	}
+	RespondJSON(c, http.StatusOK, response)
 }
 
 func projectTokenStats(stats []model.StatsEntry) []model.StatsEntry {
@@ -493,44 +510,45 @@ func (s *Server) HandleHealth(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, gin.H{"status": "ok"})
 }
 
-// healthTimelineBuckets 健康时间线固定的时间桶数量
+/**
+ * @brief 健康时间线固定的时间桶数量
+ */
 const healthTimelineBuckets = 48
 
-// healthTimelineParams 计算健康时间线的查询窗口与桶大小
-// isToday=true: 显示最近4小时，每5分钟一个状态（48个）；窗口始终以 endTime 结尾，
-// 不截到当日零点，否则当日不足4小时时末尾的桶落在未来，恒为无数据
-// isToday=false: 按总时间跨度/48计算时间桶
+/**
+ * @brief 计算健康时间线的查询窗口和毫秒桶宽
+ * @param startTime 统计起点
+ * @param endTime 统计终点，包含该毫秒的请求
+ * @param filter 统计使用的日志筛选条件，可为 nil
+ * @param isToday 是否保留今日视图的最近四小时，每五分钟一桶
+ * @return 查询参数，桶以查询窗口起点为基准
+ * @details 按毫秒向上取整桶宽，确保非整除区间的尾部请求仍落入 48 个桶内。
+ */
 func healthTimelineParams(startTime, endTime time.Time, filter *model.LogFilter, isToday bool) model.HealthTimelineParams {
-	// 计算健康指示器的时间范围和桶大小
-	var healthStart time.Time
-	var bucketSeconds int64
-
+	sinceMs, untilMs := startTime.UnixMilli(), endTime.UnixMilli()
 	if isToday {
-		// 当日：最近4小时，每5分钟一个桶
-		bucketSeconds = 5 * 60 // 5分钟
-		healthStart = endTime.Add(-4 * time.Hour)
-	} else {
-		// 其他时间范围：按总时长/48计算
-		duration := endTime.Sub(startTime)
-		bucketSeconds = max(int64(duration.Seconds()/healthTimelineBuckets), 1)
-		healthStart = startTime
+		sinceMs = untilMs - (4 * time.Hour).Milliseconds()
 	}
 
-	// 转换为毫秒，直接与 logs.time 比较，避免索引失效
+	spanMs := untilMs - sinceMs
 	return model.HealthTimelineParams{
-		SinceMs:  healthStart.UnixMilli(),
-		UntilMs:  endTime.UnixMilli(),
-		BucketMs: bucketSeconds * 1000,
+		SinceMs:  sinceMs,
+		UntilMs:  untilMs,
+		BucketMs: max((spanMs-1)/healthTimelineBuckets+1, 1),
 		Filter:   filter,
 	}
 }
 
-// fillHealthTimeline 把分桶查询结果按 (channel_id, model) 填充到统计条目
+/**
+ * @brief 为每个渠道和模型的统计条目填充健康时间线
+ * @param stats 原地填充的统计条目
+ * @param params 生成这些分桶数据时的查询窗口和桶宽
+ * @param rows 按实际毫秒起点聚合的非空桶
+ */
 func fillHealthTimeline(stats []model.StatsEntry, params model.HealthTimelineParams, rows []model.HealthTimelineRow) {
 	if len(stats) == 0 {
 		return
 	}
-	bucketSeconds := params.BucketMs / 1000
 
 	// 构建映射：(channel_id, model) -> StatsEntry索引
 	type channelModelKey struct {
@@ -551,14 +569,12 @@ func fillHealthTimeline(stats []model.StatsEntry, params model.HealthTimelinePar
 	// 解析查询结果 - 按时间桶索引位置填充
 	timeline := make(map[channelModelKey][]model.HealthPoint)
 
-	sinceUnix := time.UnixMilli(params.SinceMs).Unix()
-
 	// 为每个渠道初始化48个空时间点
 	for key := range statsMap {
 		points := make([]model.HealthPoint, healthTimelineBuckets)
 		for i := range healthTimelineBuckets {
 			points[i] = model.HealthPoint{
-				Ts:          time.Unix(sinceUnix+int64(i)*bucketSeconds, 0),
+				Ts:          time.UnixMilli(min(params.SinceMs+int64(i)*params.BucketMs, params.UntilMs)),
 				SuccessRate: -1, // -1 表示无数据
 			}
 		}
@@ -573,8 +589,7 @@ func fillHealthTimeline(stats []model.StatsEntry, params model.HealthTimelinePar
 			continue
 		}
 
-		// 计算该时间桶对应的索引位置（BucketTs 是毫秒，需转换为秒再计算）
-		bucketIndex := int((row.BucketTs/1000 - sinceUnix) / bucketSeconds)
+		bucketIndex := int((row.BucketTs - params.SinceMs) / params.BucketMs)
 		if bucketIndex < 0 || bucketIndex >= healthTimelineBuckets {
 			continue
 		}
@@ -585,9 +600,6 @@ func fillHealthTimeline(stats []model.StatsEntry, params model.HealthTimelinePar
 			successRate = float64(row.Success) / float64(total)
 		}
 
-		// 更新数据字段，保留初始化时的 Ts（Go 计算的桶起始时间）
-		// 不能用 SQL 的 FLOOR 桶边界覆盖 Ts，否则同一桶索引在不同模型间
-		// 产生不同时间戳，导致前端按 ts 合并时出现幽灵条目
 		p := &timeline[key][bucketIndex]
 		p.SuccessRate = successRate
 		p.SuccessCount = row.Success

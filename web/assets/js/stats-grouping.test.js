@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 
 const {
   aggregateStatsEntries,
+  getVisibleStatsModels,
   groupStatsByChannel,
   mergeHealthTimelines
 } = require('./stats-grouping.js');
@@ -26,6 +27,28 @@ test('渠道分组按 channel_id 聚合，保持首次出现顺序并保留组�
   assert.deepEqual(groups.map(group => group.channel_id), [2, 1]);
   assert.deepEqual(groups[0].models.map(entry => entry.model), ['m-b1', 'm-b2']);
   assert.equal(groups[0].channel_name, 'beta');
+});
+
+test('隐藏零成功模型只改变明细，保留所有渠道、健康时间线与请求计数', () => {
+  const entries = [
+    { channel_id: 1, model: 'working', success: 8, total: 8, health_timeline: [point(100, 8, 0)] },
+    { channel_id: 1, model: 'failing', success: 0, error: 2, total: 2, health_timeline: [point(100, 0, 2)] },
+    { channel_id: 2, model: 'only-failing', success: 0, error: 5, total: 5, health_timeline: [point(100, 0, 5)] }
+  ];
+
+  const visibleGroups = groupStatsByChannel(entries, true);
+  assert.deepEqual(visibleGroups.map(group => group.models.map(entry => entry.model)), [['working'], []]);
+  assert.deepEqual(
+    visibleGroups.map(({ models, ...summary }) => summary),
+    groupStatsByChannel(entries).map(({ models, ...summary }) => summary)
+  );
+  const [mixed, failed] = visibleGroups;
+  assert.equal(mixed.total, 10);
+  assert.equal(mixed.health_timeline[0].rate, 0.8);
+  assert.equal(failed.error, 5);
+  assert.equal(failed.health_timeline[0].error, 5);
+  assert.deepEqual(getVisibleStatsModels(entries, true).map(entry => entry.model), ['working']);
+  assert.equal(aggregateStatsEntries(entries).total, 15);
 });
 
 test('渠道汇总：计数、Token、费用相加，倍率后费用缺失时按标准费用计入', () => {

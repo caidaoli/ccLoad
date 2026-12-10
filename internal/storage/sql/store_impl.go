@@ -49,12 +49,18 @@ func (s *SQLStore) isChannelDeleted(id int64) bool {
 	return ok
 }
 
-// GetHealthTimeline 查询健康时间线数据
-// SQL 构建封装在存储层内部，业务层只传结构化参数
+/**
+ * @brief 从查询窗口起点向后按毫秒桶宽聚合健康时间线
+ * @param ctx 查询上下文
+ * @param params 查询窗口、正数桶宽及日志筛选条件
+ * @return 有请求的桶，按毫秒起点排序
+ * @return 渠道筛选或 SQL 查询失败时返回错误
+ * @details 内部边界归入下一桶，恰好位于结束边界的请求归入最后一桶。
+ */
 func (s *SQLStore) GetHealthTimeline(ctx context.Context, params model.HealthTimelineParams) ([]model.HealthTimelineRow, error) {
 	baseQuery := `
 		SELECT
-			FLOOR(time / ?) * ? AS bucket_ts,
+			CASE WHEN time = ? THEN ? ELSE time - (time - ?) % ? END AS bucket_ts,
 			channel_id,
 			COALESCE(model, '') AS model,
 			SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END) AS success,
@@ -87,7 +93,8 @@ func (s *SQLStore) GetHealthTimeline(ctx context.Context, params model.HealthTim
 	qb.ApplyFilter(params.Filter)
 
 	query, args := qb.BuildWithSuffix("GROUP BY bucket_ts, channel_id, model ORDER BY bucket_ts ASC")
-	args = append([]any{params.BucketMs, params.BucketMs}, args...)
+	lastBucketTs := params.SinceMs + max(params.UntilMs-params.SinceMs-1, 0)/params.BucketMs*params.BucketMs
+	args = append([]any{params.UntilMs, lastBucketTs, params.SinceMs, params.BucketMs}, args...)
 
 	rows, err := s.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -98,13 +105,11 @@ func (s *SQLStore) GetHealthTimeline(ctx context.Context, params model.HealthTim
 	var result []model.HealthTimelineRow
 	for rows.Next() {
 		var r model.HealthTimelineRow
-		var bucketTs float64
-		if err := rows.Scan(&bucketTs, &r.ChannelID, &r.Model, &r.Success, &r.ErrorCount, &r.RateLimitedCount,
+		if err := rows.Scan(&r.BucketTs, &r.ChannelID, &r.Model, &r.Success, &r.ErrorCount, &r.RateLimitedCount,
 			&r.AvgFirstByteTime, &r.AvgDuration, &r.InputTokens, &r.OutputTokens,
 			&r.CacheReadTokens, &r.CacheCreationTokens, &r.TotalCost, &r.EffectiveCost); err != nil {
 			return nil, fmt.Errorf("scan health timeline: %w", err)
 		}
-		r.BucketTs = int64(bucketTs)
 		result = append(result, r)
 	}
 	if err := rows.Err(); err != nil {

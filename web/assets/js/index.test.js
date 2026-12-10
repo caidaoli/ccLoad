@@ -36,7 +36,7 @@ test('service health normalizes only the metric buckets returned for the selecte
   assert.equal(model.points.length, 3);
   assert.deepEqual(model.points.map(point => point.state), [
     'healthy',
-    'warning',
+    'rate-limited',
     'critical'
   ]);
   assert.deepEqual(model.points.map(point => point.rate), [0.95, 0.8, 0.2]);
@@ -46,6 +46,30 @@ test('service health normalizes only the metric buckets returned for the selecte
   assert.equal(model.rateLimited, 3);
   assert.equal(model.rate, 0.8);
   assert.equal(model.state, 'warning');
+});
+
+test('service health highlights pure rate limits according to the actual query duration', () => {
+  const start = Date.UTC(2026, 6, 31);
+  const metrics = [
+    { success: 600, error: 1, rate_limited: 1 },
+    { success: 95, error: 5, rate_limited: 5 },
+    { success: 94, error: 6, rate_limited: 6 },
+    { success: 94, error: 6, rate_limited: 5 },
+    { success: 0, error: 1, rate_limited: 1 },
+    { success: 0, error: 1, rate_limited: 0 },
+    { success: 0, error: 0, rate_limited: 0 }
+  ].map((counts, index) => ({ ...counts, ts: start + index * 15 * 60 * 1000 }));
+  const day = 24 * 60 * 60;
+
+  const daily = ServiceHealth.buildModel(metrics, 15, null, day);
+  const longer = ServiceHealth.buildModel(metrics, 15, null, day + 0.001);
+  assert.deepEqual(daily.points.map(point => point.state), [
+    'rate-limited', 'rate-limited', 'rate-limited', 'warning', 'rate-limited', 'critical', 'unknown'
+  ]);
+  assert.deepEqual(longer.points.map(point => point.state), [
+    'healthy', 'healthy', 'rate-limited', 'warning', 'rate-limited', 'critical', 'unknown'
+  ]);
+  assert.equal(longer.points[0].rateLimited, 1);
 });
 
 test('service health pads an in-progress range with unknown buckets up to its last bucket', () => {

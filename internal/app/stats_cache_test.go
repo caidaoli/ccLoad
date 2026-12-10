@@ -37,7 +37,7 @@ func TestStatsCache_SeparatesTodayRPM(t *testing.T) {
 		load func(*StatsCache, bool) (float64, error)
 	}{
 		{"stats", func(cache *StatsCache, today bool) (float64, error) {
-			stats, err := cache.GetStats(ctx, start, end, nil, today)
+			stats, err := cache.GetStats(ctx, start, end, nil, today, false)
 			if err != nil {
 				return 0, err
 			}

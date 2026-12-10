@@ -130,9 +130,25 @@ func cachedLoad[T any](sc *StatsCache, key string, endTime time.Time, load func(
 	return result, nil
 }
 
-// GetStats 获取统计数据（带缓存）
-func (sc *StatsCache) GetStats(ctx context.Context, startTime, endTime time.Time, filter *model.LogFilter, isToday bool) ([]model.StatsEntry, error) {
-	return cachedLoad(sc, buildCacheKey(fmt.Sprintf("stats:%t", isToday), startTime, endTime, filter), endTime, func() ([]model.StatsEntry, error) {
+/**
+ * @brief 查询并缓存渠道和模型统计数据
+ * @param ctx 查询上下文
+ * @param startTime 查询起点
+ * @param endTime 查询终点
+ * @param filter 日志筛选条件，可为 nil
+ * @param isToday 是否统计最近一分钟的请求速率
+ * @param withTimeline 是否需要匹配健康时间线的精确毫秒边界
+ * @return 统计结果，调用方不得修改共享缓存
+ * @return 查询失败时返回存储错误
+ */
+func (sc *StatsCache) GetStats(ctx context.Context, startTime, endTime time.Time, filter *model.LogFilter, isToday, withTimeline bool) ([]model.StatsEntry, error) {
+	var key string
+	if withTimeline {
+		key = fmt.Sprintf("stats_exact:%t:%d:%d:%s", isToday, startTime.UnixMilli(), endTime.UnixMilli(), hashFilter(filter))
+	} else {
+		key = buildCacheKey(fmt.Sprintf("stats:%t", isToday), startTime, endTime, filter)
+	}
+	return cachedLoad(sc, key, endTime, func() ([]model.StatsEntry, error) {
 		return sc.store.GetStats(ctx, startTime, endTime, filter, isToday)
 	})
 }
@@ -158,10 +174,17 @@ func (sc *StatsCache) GetRPMStats(ctx context.Context, startTime, endTime time.T
 	})
 }
 
-// GetHealthTimeline 获取健康时间线分桶数据（带缓存）。
+/**
+ * @brief 查询并缓存健康时间线分桶数据
+ * @param ctx 查询上下文
+ * @param params 毫秒级查询窗口、桶宽及日志筛选条件
+ * @return 分桶结果，调用方不得修改共享缓存
+ * @return 查询失败时返回存储错误
+ * @details 缓存键使用精确时间边界，避免复用不同起点或终点的桶。
+ */
 func (sc *StatsCache) GetHealthTimeline(ctx context.Context, params model.HealthTimelineParams) ([]model.HealthTimelineRow, error) {
-	since, until := time.UnixMilli(params.SinceMs), time.UnixMilli(params.UntilMs)
-	key := buildCacheKey(fmt.Sprintf("health_timeline:%d", params.BucketMs), since, until, params.Filter)
+	until := time.UnixMilli(params.UntilMs)
+	key := fmt.Sprintf("health_timeline:%d:%d:%d:%s", params.SinceMs, params.UntilMs, params.BucketMs, hashFilter(params.Filter))
 	return cachedLoad(sc, key, until, func() ([]model.HealthTimelineRow, error) {
 		return sc.store.GetHealthTimeline(ctx, params)
 	})

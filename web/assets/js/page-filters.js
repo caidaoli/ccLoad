@@ -31,7 +31,7 @@
     const hideZeroSuccess = `<div class="${joinClasses('filter-group', 'filter-group--checkbox', checkboxGroupClass)}">
               <label class="filter-checkbox-label">
                 <input type="checkbox" id="f_hide_zero_success" checked>
-                <span data-i18n="stats.hideZeroSuccess">隐藏0成功</span>
+                <span data-i18n="stats.hideZeroSuccess">隐藏零成功模型</span>
               </label>
             </div>`;
     const filterButtonControl = '<button id="btn_filter" type="button" class="btn btn-primary filter-btn" data-i18n="common.filter">筛选</button>';

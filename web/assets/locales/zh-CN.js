@@ -1132,7 +1132,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'stats.allTokens': '全部令牌',
   'stats.allChannels': '全部渠道',
   'stats.allClientProtocols': '全部协议',
-  'stats.hideZeroSuccess': '隐藏0成功',
+  'stats.hideZeroSuccess': '隐藏零成功模型',
   'stats.inputIdPlaceholder': '输入ID...',
   'stats.containsTextPlaceholder': '包含文本...',
   'stats.detailTitle': '详细统计数据',

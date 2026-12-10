@@ -1132,7 +1132,7 @@ window.I18N_LOCALES['en'] = {
   'stats.allTokens': 'All Tokens',
   'stats.allChannels': 'All Channels',
   'stats.allClientProtocols': 'All Protocols',
-  'stats.hideZeroSuccess': 'Hide 0 Success',
+  'stats.hideZeroSuccess': 'Hide models with no successes',
   'stats.inputIdPlaceholder': 'Enter ID...',
   'stats.containsTextPlaceholder': 'Contains text...',
   'stats.detailTitle': 'Detailed Statistics',

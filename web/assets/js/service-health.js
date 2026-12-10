@@ -38,10 +38,18 @@
   }
 
   function classifyRate(rate) {
-    if (!Number.isFinite(rate)) return 'unknown';
+    if (!Number.isFinite(rate) || rate < 0) return 'unknown';
     if (rate >= 0.95) return 'healthy';
     if (rate >= 0.80) return 'warning';
     return 'critical';
+  }
+
+  function classifyPoint(rate, errors, rateLimited, durationSeconds) {
+    // 长时段里，纯限流占比超过 5% 才突出显示。
+    if (rateLimited > 0 && errors === rateLimited && (durationSeconds <= 24 * 60 * 60 || rate < 0.95)) {
+      return 'rate-limited';
+    }
+    return classifyRate(rate);
   }
 
   // 进行中的范围后端只返回到当前时间的桶；返回所选范围的结束时刻（含），
@@ -67,7 +75,7 @@
     }
   }
 
-  function buildModel(metrics, bucketMinutes = BUCKET_MINUTES, untilMs = null) {
+  function buildModel(metrics, bucketMinutes = BUCKET_MINUTES, untilMs = null, durationSeconds = 24 * 60 * 60) {
     const safeBucketMinutes = Number.isFinite(Number(bucketMinutes)) && Number(bucketMinutes) > 0
       ? Math.trunc(Number(bucketMinutes))
       : BUCKET_MINUTES;
@@ -116,7 +124,7 @@
         error: counts.error,
         rateLimited: counts.rateLimited,
         rate,
-        state: classifyRate(rate),
+        state: classifyPoint(rate, counts.error, counts.rateLimited, durationSeconds),
         pending: ts > lastReturnedBucketMs
       };
     }
@@ -139,6 +147,7 @@
     BUCKET_MINUTES,
     buildRequest,
     buildModel,
+    classifyPoint,
     rangeEndMs
   };
 });

@@ -760,7 +760,10 @@
       const [summaryResult, healthResult] = await Promise.allSettled([
         fetchDataWithAuth(`/dashboard/summary?${dateRangeQuery}`),
         healthRequest
-          ? fetchDataWithAuth(`/dashboard/metrics?${healthRequest.query}`)
+          ? fetchAPIWithAuthRaw(`/dashboard/metrics?${healthRequest.query}`).then(({ res, payload }) => {
+            if (!payload.success) throw new Error(payload.error || t('error.requestFailed'));
+            return { points: payload.data, durationSeconds: Number(res.headers.get('X-CCLoad-Duration-Ms')) / 1000 };
+          })
           : Promise.reject(new Error('ServiceHealth unavailable'))
       ]);
 
@@ -779,11 +782,13 @@
       updateStatsDisplay();
 
       if (healthResult.status === 'fulfilled') {
-        renderSparklines(buildSparkSeries(healthResult.value, healthRequest.bucketMinutes));
+        const { points, durationSeconds } = healthResult.value;
+        renderSparklines(buildSparkSeries(points, healthRequest.bucketMinutes));
         serviceHealthModel = window.ServiceHealth.buildModel(
-          healthResult.value,
+          points,
           healthRequest.bucketMinutes,
-          window.ServiceHealth.rangeEndMs(currentTimeRange, currentCustomTimeRange)
+          window.ServiceHealth.rangeEndMs(currentTimeRange, currentCustomTimeRange),
+          durationSeconds
         );
         renderServiceHealth(serviceHealthModel);
       } else {

@@ -45,6 +45,9 @@ func TestMetricsRejectsUnboundedBuckets(t *testing.T) {
 			if tc.status == http.StatusBadRequest && response.Error == "" {
 				t.Fatal("missing validation error")
 			}
+			if tc.status == http.StatusOK && w.Header().Get("X-CCLoad-Duration-Ms") != "599940000" {
+				t.Fatalf("metrics duration=%q, want 599940000 ms", w.Header().Get("X-CCLoad-Duration-Ms"))
+			}
 		})
 	}
 }
@@ -112,6 +115,96 @@ func TestStatsHealthTimeline_UsesSecondsForAvgTimes(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证自定义范围首尾请求和桶边界在统计 API 中保持一致
+ * @param t 测试上下文
+ */
+func TestStatsHealthTimeline_CountsRangeAndBucketEdges(t *testing.T) {
+	server, store, cleanup := setupAdminTestServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cfg, err := store.CreateConfig(ctx, &model.Config{
+		Name:         "timeline-edges",
+		URLs:         model.ChannelURLs{{URL: "https://example.com"}},
+		ModelEntries: []model.ModelEntry{{Model: "test-model"}},
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("CreateConfig: %v", err)
+	}
+	start := time.Date(2026, 1, 2, 0, 0, 0, 137_000_000, time.UTC)
+	end := start.Add(48*time.Minute + time.Millisecond)
+	bucket := time.Minute + time.Millisecond
+	for _, entry := range []struct {
+		time   time.Time
+		status int
+	}{
+		{start.Add(-time.Millisecond), 500},
+		{start, 200},
+		{start.Add(bucket - time.Millisecond), 429},
+		{start.Add(bucket), 200},
+		{end.Add(-time.Millisecond), 200},
+		{end, 500},
+		{end.Add(time.Millisecond), 500},
+	} {
+		if err := store.AddLog(ctx, &model.LogEntry{
+			Time:       model.JSONTime{Time: entry.time},
+			Model:      "test-model",
+			ChannelID:  cfg.ID,
+			LogSource:  model.LogSourceProxy,
+			StatusCode: entry.status,
+		}); err != nil {
+			t.Fatalf("AddLog: %v", err)
+		}
+	}
+
+	type counts struct{ success, errorCount, rateLimited int }
+	for _, tc := range []struct {
+		name         string
+		since, until time.Time
+		bucket       time.Duration
+		counts       map[int]counts
+	}{
+		{"exact edges", start, end, bucket, map[int]counts{0: {1, 1, 1}, 1: {1, 0, 0}, 47: {1, 1, 0}}},
+		{"same start second", start.Add(500 * time.Millisecond), end.Add(500 * time.Millisecond), bucket, map[int]counts{0: {1, 1, 1}, 47: {1, 2, 0}}},
+		{"short range", start, start.Add(30 * time.Millisecond), time.Millisecond, map[int]counts{0: {1, 0, 0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			since, until := tc.since, tc.until
+			query := fmt.Sprintf("/admin/stats?range=custom&start_time=%d&end_time=%d&health_timeline=1", since.UnixMilli(), until.UnixMilli())
+			c, w := newTestContext(t, newRequest(http.MethodGet, query, nil))
+			server.HandleStats(c)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d: %s", w.Code, w.Body.String())
+			}
+			response := mustParseAPIResponse[struct {
+				Stats       []model.StatsEntry `json:"stats"`
+				TimelineEnd int64              `json:"health_timeline_end"`
+			}](t, w.Body.Bytes()).Data
+			if response.TimelineEnd != until.UnixMilli() || len(response.Stats) != 1 || len(response.Stats[0].HealthTimeline) != 48 {
+				t.Fatalf("unexpected stats response: %+v", response)
+			}
+
+			stats := response.Stats[0]
+			var success, failures int
+			for i, point := range stats.HealthTimeline {
+				if wantStart := since.Add(min(time.Duration(i)*tc.bucket, until.Sub(since))); !point.Ts.Equal(wantStart) {
+					t.Fatalf("bucket %d start=%v, want %v", i, point.Ts, wantStart)
+				}
+				if got := (counts{point.SuccessCount, point.ErrorCount, point.RateLimitedCount}); got != tc.counts[i] {
+					t.Fatalf("bucket %d counts=%+v, want %+v", i, got, tc.counts[i])
+				}
+				success += point.SuccessCount
+				failures += point.ErrorCount
+			}
+			if stats.Success != success || stats.Error != failures || stats.Total != success+failures {
+				t.Fatalf("stats=%d success, %d errors, %d total, want %d success, %d errors, %d total", stats.Success, stats.Error, stats.Total, success, failures, success+failures)
+			}
+		})
+	}
+}
+
 // 当日开始不足4小时时，窗口仍须以当前时刻结尾：最近的请求落在最后一个桶，而不是让末尾桶落在未来。
 func TestHealthTimelineToday_EndsAtNowWhenDayIsShorterThanWindow(t *testing.T) {
 	_, store, cleanup := setupAdminTestServer(t)
@@ -127,10 +220,10 @@ func TestHealthTimelineToday_EndsAtNowWhenDayIsShorterThanWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateConfig: %v", err)
 	}
-	now := time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 1, 2, 1, 0, 0, 137_000_000, time.UTC)
 	dayStart := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	if err := store.AddLog(ctx, &model.LogEntry{
-		Time:       model.JSONTime{Time: now.Add(-time.Minute)},
+		Time:       model.JSONTime{Time: now},
 		Model:      "claude-test",
 		ChannelID:  cfg.ID,
 		LogSource:  model.LogSourceProxy,
@@ -160,7 +253,7 @@ func TestHealthTimelineToday_EndsAtNowWhenDayIsShorterThanWindow(t *testing.T) {
 		t.Fatalf("first bucket ts=%v, want %v", points[0].Ts, want)
 	}
 	if last := points[len(points)-1]; last.SuccessCount != 1 {
-		t.Fatalf("最近一分钟的请求应落在最后一个桶，实际 last=%+v", last)
+		t.Fatalf("恰好位于查询终点的请求应落在最后一个桶，实际 last=%+v", last)
 	}
 }
 
