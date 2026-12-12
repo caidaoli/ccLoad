@@ -42,6 +42,14 @@ func TestIssue7279GeminiToolResultsUseClaudeUserMessages(t *testing.T) {
 			wantIDs: []string{"call-a"},
 		},
 		{
+			name: "call and response in one user turn",
+			contents: `[
+				{"role":"user","parts":[{"text":"read file"}]},
+				{"role":"user","parts":[{"functionCall":{"name":"read","id":"call-a","args":{}}},{"functionResponse":{"name":"read","id":"call-a","response":{"result":"one"}}}]}
+			]`,
+			wantIDs: []string{"call-a"},
+		},
+		{
 			name: "ordinary user tool result",
 			contents: `[
 				{"role":"user","parts":[{"text":"read file"}]},

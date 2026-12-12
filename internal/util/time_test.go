@@ -5,68 +5,27 @@ import (
 	"time"
 )
 
-func TestCalculateBackoffDuration_ChannelErrors(t *testing.T) {
-	statusCode := 599
-	if duration := CalculateBackoffDuration(0, time.Time{}, time.Now(), &statusCode); duration != 2*time.Minute {
-		t.Errorf("流不完整(599)首次错误应冷却2分钟，实际%v", duration)
-	}
-}
-
-func TestCalculateBackoffDuration_AuthErrors(t *testing.T) {
+/**
+ * @brief 验证不同错误首次触发的默认冷却时长。
+ * @param t 测试上下文
+ */
+func TestCalculateBackoffDuration_Initial(t *testing.T) {
 	now := time.Now()
-
-	tests := []struct {
+	for _, tt := range []struct {
 		statusCode int
-		expected   time.Duration
+		want       time.Duration
 	}{
-		{401, 5 * time.Minute}, // Unauthorized
-		{402, 5 * time.Minute}, // Payment Required
-		{403, 5 * time.Minute}, // Forbidden
-	}
-
-	for _, tt := range tests {
-		t.Run("StatusCode_"+string(rune(tt.statusCode)), func(t *testing.T) {
-			duration := CalculateBackoffDuration(0, time.Time{}, now, &tt.statusCode)
-
-			if duration != tt.expected {
-				t.Errorf("认证错误%d首次应冷却%v，实际%v",
-					tt.statusCode, tt.expected, duration)
-			}
-		})
-	}
-}
-
-func TestCalculateBackoffDuration_OtherErrors(t *testing.T) {
-	now := time.Now()
-
-	tests := []struct {
-		statusCode int
-		expected   time.Duration
-	}{
-		{429, time.Minute}, // Too Many Requests - 1分钟冷却
-	}
-
-	for _, tt := range tests {
-		t.Run("StatusCode_"+string(rune(tt.statusCode)), func(t *testing.T) {
-			duration := CalculateBackoffDuration(0, time.Time{}, now, &tt.statusCode)
-
-			if duration != tt.expected {
-				t.Errorf("状态码%d首次错误应冷却%v，实际%v",
-					tt.statusCode, tt.expected, duration)
-			}
-		})
-	}
-}
-
-func TestCalculateBackoffDuration_TimeoutError(t *testing.T) {
-	now := time.Now()
-	statusCode598 := 598
-
-	duration := CalculateBackoffDuration(0, time.Time{}, now, &statusCode598)
-
-	if duration != TimeoutErrorCooldown {
-		t.Errorf("超时错误(598)应固定冷却%v，实际%v",
-			TimeoutErrorCooldown, duration)
+		{401, 5 * time.Minute},
+		{402, 5 * time.Minute},
+		{403, 5 * time.Minute},
+		{429, time.Minute},
+		{598, time.Minute},
+		{599, 2 * time.Minute},
+	} {
+		got := CalculateBackoffDuration(0, time.Time{}, now, &tt.statusCode)
+		if got != tt.want {
+			t.Errorf("状态码%d首次冷却应为%v，实际%v", tt.statusCode, tt.want, got)
+		}
 	}
 }
 

@@ -23,93 +23,50 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// TestAllowAttempt_MultipleAttempts 测试多次尝试（未超限）
-func TestAllowAttempt_MultipleAttempts(t *testing.T) {
-	limiter := NewLoginRateLimiter()
-	defer limiter.Stop()
-
-	ip := "192.168.1.2"
-
-	// 尝试5次（最大次数）
-	for i := 1; i <= 5; i++ {
-		allowed := limiter.AllowAttempt(ip)
-		if !allowed {
-			t.Errorf("第%d次尝试应该被允许（未超限）", i)
-		}
-
-		count := limiter.GetAttemptCount(ip)
-		if count != i {
-			t.Errorf("第%d次尝试后计数应为%d，实际%d", i, i, count)
-		}
-	}
-
-	t.Logf("[INFO] 多次尝试正确：5次尝试都被允许")
-}
-
-// TestAllowAttempt_Lockout 测试超限锁定
+/**
+ * @brief 同一 IP 前五次允许登录，第六次锁定，锁定期内重试不延长倒计时。
+ * @param t 测试上下文
+ */
 func TestAllowAttempt_Lockout(t *testing.T) {
 	limiter := NewLoginRateLimiter()
 	defer limiter.Stop()
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	limiter.now = clock.Now
+	const ip = "192.168.1.3"
 
-	ip := "192.168.1.3"
-
-	// 前5次应该允许
 	for i := 1; i <= 5; i++ {
-		allowed := limiter.AllowAttempt(ip)
-		if !allowed {
-			t.Errorf("第%d次尝试应该被允许", i)
+		if !limiter.AllowAttempt(ip) {
+			t.Fatalf("第%d次尝试应该被允许", i)
+		}
+		if count := limiter.GetAttemptCount(ip); count != i {
+			t.Fatalf("第%d次尝试后计数为%d", i, count)
 		}
 	}
-
-	// 第6次应该被锁定
-	allowed := limiter.AllowAttempt(ip)
-	if allowed {
-		t.Error("第6次尝试应该被拒绝（超限锁定）")
+	if limiter.AllowAttempt(ip) {
+		t.Fatal("第6次尝试应该被拒绝")
+	}
+	if seconds := limiter.GetLockoutTime(ip); seconds != 900 {
+		t.Fatalf("应锁定900秒，实际%d秒", seconds)
 	}
 
-	// 验证锁定时间
-	lockoutTime := limiter.GetLockoutTime(ip)
-	if lockoutTime <= 0 {
-		t.Error("超限后应该有锁定时间")
+	clock.Advance(time.Minute)
+	if limiter.AllowAttempt(ip) {
+		t.Fatal("锁定期间应该拒绝登录")
+	}
+	if seconds := limiter.GetLockoutTime(ip); seconds != 840 {
+		t.Fatalf("锁定应剩余840秒，实际%d秒", seconds)
 	}
 
-	// 锁定时间应该接近15分钟（900秒）
-	expectedLockout := int(15 * time.Minute / time.Second)
-	tolerance := 5 // 容差5秒
-	if lockoutTime < expectedLockout-tolerance || lockoutTime > expectedLockout+tolerance {
-		t.Errorf("锁定时间应接近%d秒，实际%d秒", expectedLockout, lockoutTime)
+	clock.Advance(14 * time.Minute)
+	if seconds := limiter.GetLockoutTime(ip); seconds != 0 {
+		t.Fatalf("锁定应已到期，实际剩余%d秒", seconds)
 	}
-
-	t.Logf("[INFO] 超限锁定正确：第6次尝试被拒绝，锁定时间=%d秒", lockoutTime)
-}
-
-// TestAllowAttempt_LockedPeriod 测试锁定期间的拒绝
-func TestAllowAttempt_LockedPeriod(t *testing.T) {
-	limiter := NewLoginRateLimiter()
-	defer limiter.Stop()
-
-	ip := "192.168.1.4"
-
-	// 触发锁定（6次尝试）
-	for i := 1; i <= 6; i++ {
-		limiter.AllowAttempt(ip)
+	if limiter.AllowAttempt(ip) {
+		t.Fatal("计数尚未重置，应再次锁定")
 	}
-
-	// 锁定期间连续尝试应该都被拒绝
-	for i := 1; i <= 3; i++ {
-		allowed := limiter.AllowAttempt(ip)
-		if allowed {
-			t.Errorf("锁定期间第%d次尝试应该被拒绝", i)
-		}
+	if seconds := limiter.GetLockoutTime(ip); seconds != 900 {
+		t.Fatalf("应重新锁定900秒，实际%d秒", seconds)
 	}
-
-	// 验证锁定状态
-	lockoutTime := limiter.GetLockoutTime(ip)
-	if lockoutTime <= 0 {
-		t.Error("锁定期间应该有剩余锁定时间")
-	}
-
-	t.Logf("[INFO] 锁定期间拒绝正确：连续3次尝试都被拒绝，剩余锁定时间=%d秒", lockoutTime)
 }
 
 // TestRecordSuccess 测试成功登录后重置
@@ -209,9 +166,9 @@ func TestConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// 验证数据一致性（不应该崩溃）
-	count := limiter.GetAttemptCount("192.168.1.20")
-	t.Logf("[INFO] 并发访问测试通过：无数据竞争，最终计数=%d", count)
+	if count := limiter.GetAttemptCount("192.168.1.20"); count != 6 {
+		t.Fatalf("第6次尝试锁定后，计数应保持为6，实际%d", count)
+	}
 }
 
 // TestCleanup 测试清理过期记录
@@ -251,33 +208,20 @@ func TestCleanup(t *testing.T) {
 	t.Logf("[INFO] 清理过期记录正确")
 }
 
-// TestCleanupLoop_GracefulShutdown 测试优雅关闭
+/**
+ * @brief 重复停止限流器后，后台清理协程正常退出。
+ * @param t 测试上下文
+ */
 func TestCleanupLoop_GracefulShutdown(t *testing.T) {
 	limiter := NewLoginRateLimiter()
-
-	// 调用Stop应该能正常关闭
+	limiter.Stop()
 	limiter.Stop()
 
 	select {
 	case <-limiter.doneCh:
-		// ok
 	case <-time.After(500 * time.Millisecond):
-		t.Fatal("Stop 后 cleanupLoop 未在预期时间内退出（疑似 goroutine 泄漏或关闭未生效）")
+		t.Fatal("Stop 后 cleanupLoop 未在预期时间内退出")
 	}
-}
-
-func TestStop_Idempotent(t *testing.T) {
-	limiter := NewLoginRateLimiter()
-	defer limiter.Stop()
-
-	limiter.Stop()
-
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("Stop 不应因重复调用而 panic: %v", r)
-		}
-	}()
-	limiter.Stop()
 }
 
 // TestResetInterval 测试重置间隔功能
@@ -317,70 +261,6 @@ func TestResetInterval(t *testing.T) {
 	}
 
 	t.Logf("[INFO] 重置间隔功能正确：超时后计数从3重置为1")
-}
-
-// TestLockoutExpiry 测试锁定过期后允许重试
-func TestLockoutExpiry(t *testing.T) {
-	limiter := NewLoginRateLimiter()
-	defer limiter.Stop()
-
-	clock := &fakeClock{now: time.Unix(0, 0)}
-	limiter.now = clock.Now
-
-	// 修改锁定时长为短时间
-	limiter.lockoutDuration = 100 * time.Millisecond
-	// 修改重置间隔为更长时间，避免计数重置干扰
-	limiter.resetInterval = 10 * time.Hour
-
-	ip := "192.168.1.60"
-
-	// 触发锁定
-	for i := 1; i <= 6; i++ {
-		limiter.AllowAttempt(ip)
-	}
-
-	// 验证已锁定
-	allowed := limiter.AllowAttempt(ip)
-	if allowed {
-		t.Error("应该处于锁定状态")
-	}
-
-	// 读取当前 lockUntil（避免 GetLockoutTime 的秒级取整导致 <1s 永远为0）
-	limiter.mu.RLock()
-	record := limiter.attempts[ip]
-	limiter.mu.RUnlock()
-	if record == nil {
-		t.Fatal("应存在该 IP 的尝试记录")
-	}
-	initialLockUntil := record.lockUntil
-	if !initialLockUntil.After(clock.Now()) {
-		t.Fatalf("应被锁定：lockUntil=%v now=%v", initialLockUntil, clock.Now())
-	}
-
-	clock.Advance(150 * time.Millisecond)
-
-	limiter.mu.RLock()
-	afterLockUntil := limiter.attempts[ip].lockUntil
-	limiter.mu.RUnlock()
-	if !clock.Now().After(afterLockUntil) {
-		t.Fatalf("锁定应已过期：lockUntil=%v now=%v", afterLockUntil, clock.Now())
-	}
-
-	// 锁定过期后，下一次尝试会因为计数仍超限而“立刻重新锁定”（这是预期行为）
-	allowed = limiter.AllowAttempt(ip)
-	if allowed {
-		t.Fatal("锁定过期但计数仍超限时，不应允许尝试（应触发重新锁定）")
-	}
-
-	limiter.mu.RLock()
-	relockedUntil := limiter.attempts[ip].lockUntil
-	limiter.mu.RUnlock()
-	if !relockedUntil.After(clock.Now()) {
-		t.Fatalf("重新锁定应生效：lockUntil=%v now=%v", relockedUntil, clock.Now())
-	}
-	if !relockedUntil.After(initialLockUntil) {
-		t.Fatalf("重新锁定应更新 lockUntil：initial=%v relocked=%v", initialLockUntil, relockedUntil)
-	}
 }
 
 // TestMultipleIPs 测试多个IP独立限制

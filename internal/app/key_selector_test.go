@@ -15,312 +15,25 @@ type testContextKey string
 
 const testingContextKey testContextKey = "testing"
 
-// TestSelectAvailableKey_SingleKey 测试单Key场景
+/**
+ * @brief 单个 Key 可以正常选中，排除或冷却后不可用。
+ * @param t 测试上下文
+ */
 func TestSelectAvailableKey_SingleKey(t *testing.T) {
-	store, cleanup := testutil.SetupTestStore(t)
-	defer cleanup()
-
-	selector := NewKeySelector() // 移除store参数
-	ctx := context.WithValue(context.Background(), testingContextKey, true)
-
-	// 创建渠道
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:         "single-key-channel",
-		URLs:         model.ChannelURLs{{URL: "https://api.com"}},
-		Priority:     100,
-		ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("创建渠道失败: %v", err)
-	}
-
-	// 创建单个API Key
-	err = store.CreateAPIKeysBatch(ctx, []*model.APIKey{{
-		ChannelID:   cfg.ID,
-		KeyIndex:    0,
-		APIKey:      "sk-single-key",
-		KeyStrategy: model.KeyStrategySequential,
-	}})
-	if err != nil {
-		t.Fatalf("创建API Key失败: %v", err)
-	}
-
-	// 预先查询apiKeys
-	apiKeys, err := store.GetAPIKeys(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("查询API Keys失败: %v", err)
-	}
-
-	t.Run("首次选择", func(t *testing.T) {
-		keyIndex, apiKey, err := selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
-
-		if err != nil {
-			t.Fatalf("SelectAvailableKey失败: %v", err)
-		}
-
-		if keyIndex != 0 {
-			t.Errorf("期望keyIndex=0，实际%d", keyIndex)
-		}
-
-		if apiKey != "sk-single-key" { //nolint:gosec // 测试用的假 API Key
-			t.Errorf("期望apiKey=sk-single-key，实际%s", apiKey)
-		}
-	})
-
-	t.Run("排除唯一Key后无可用Key", func(t *testing.T) {
-		excludeKeys := map[int]bool{0: true}
-		_, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, excludeKeys)
-
-		if err == nil {
-			t.Error("期望返回错误（唯一Key已被排除），但成功返回")
-		}
-	})
-}
-
-// TestSelectAvailableKey_SingleKeyCooldown 测试单Key冷却场景（修复Bug验证）
-func TestSelectAvailableKey_SingleKeyCooldown(t *testing.T) {
-	store, cleanup := testutil.SetupTestStore(t)
-	defer cleanup()
-
 	selector := NewKeySelector()
-	ctx := context.WithValue(context.Background(), testingContextKey, true)
-	now := time.Now()
-
-	// 创建渠道
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:         "single-key-cooldown-channel",
-		URLs:         model.ChannelURLs{{URL: "https://api.com"}},
-		Priority:     100,
-		ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("创建渠道失败: %v", err)
+	keys := []*model.APIKey{{KeyIndex: 0, APIKey: "only"}}
+	index, key, err := selector.SelectAvailableKey(1, keys, nil)
+	if err != nil || index != 0 || key != "only" {
+		t.Fatalf("single key: index=%d key=%q err=%v", index, key, err)
 	}
 
-	// 创建单个API Key
-	err = store.CreateAPIKeysBatch(ctx, []*model.APIKey{{
-		ChannelID:   cfg.ID,
-		KeyIndex:    0,
-		APIKey:      "sk-single-cooldown-key",
-		KeyStrategy: model.KeyStrategySequential,
-	}})
-	if err != nil {
-		t.Fatalf("创建API Key失败: %v", err)
+	if _, _, err := selector.SelectAvailableKey(1, keys, map[int]bool{0: true}); err == nil {
+		t.Fatal("excluded single key selected")
 	}
-
-	// 冷却这个唯一的Key
-	_, err = store.BumpKeyCooldown(ctx, cfg.ID, 0, now, 401)
-	if err != nil {
-		t.Fatalf("冷却Key失败: %v", err)
+	keys[0].CooldownUntil = time.Now().Add(time.Hour).Unix()
+	if _, _, err := selector.SelectAvailableKey(1, keys, nil); err == nil || !strings.Contains(err.Error(), "cooldown") {
+		t.Fatalf("expected single key cooldown error, got %v", err)
 	}
-
-	// 预先查询apiKeys（在冷却之后，包含冷却状态）
-	apiKeys, err := store.GetAPIKeys(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("查询API Keys失败: %v", err)
-	}
-
-	t.Run("单Key冷却后应返回错误", func(t *testing.T) {
-		_, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
-
-		if err == nil {
-			t.Error("期望返回错误（单Key在冷却中），但成功返回")
-		}
-
-		// 验证错误消息包含冷却信息
-		if !strings.Contains(err.Error(), "cooldown") {
-			t.Errorf("错误消息应包含'cooldown'，实际: %v", err)
-		}
-	})
-}
-
-// TestSelectAvailableKey_DescendingPriorities 验证递减优先级保留旧顺序
-func TestSelectAvailableKey_DescendingPriorities(t *testing.T) {
-	store, cleanup := testutil.SetupTestStore(t)
-	defer cleanup()
-
-	selector := NewKeySelector() // 移除store参数
-	ctx := context.WithValue(context.Background(), testingContextKey, true)
-
-	// 创建渠道
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:         "sequential-channel",
-		URLs:         model.ChannelURLs{{URL: "https://api.com"}},
-		Priority:     100,
-		ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("创建渠道失败: %v", err)
-	}
-
-	// 创建3个API Keys（顺序策略）
-	seqKeys := make([]*model.APIKey, 3)
-	for i := range 3 {
-		seqKeys[i] = &model.APIKey{
-			ChannelID:   cfg.ID,
-			KeyIndex:    i,
-			APIKey:      "sk-seq-key-" + string(rune('0'+i)),
-			Priority:    2 - i,
-			KeyStrategy: model.KeyStrategySequential,
-		}
-	}
-	if err = store.CreateAPIKeysBatch(ctx, seqKeys); err != nil {
-		t.Fatalf("批量创建API Keys失败: %v", err)
-	}
-
-	// 预先查询apiKeys
-	apiKeys, err := store.GetAPIKeys(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("查询API Keys失败: %v", err)
-	}
-
-	t.Run("首次选择返回第一个Key", func(t *testing.T) {
-		keyIndex, apiKey, err := selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
-
-		if err != nil {
-			t.Fatalf("SelectAvailableKey失败: %v", err)
-		}
-
-		if keyIndex != 0 {
-			t.Errorf("最高优先级应返回keyIndex=0，实际%d", keyIndex)
-		}
-
-		if apiKey != "sk-seq-key-0" { //nolint:gosec // 测试用的假 API Key
-			t.Errorf("期望apiKey=sk-seq-key-0，实际%s", apiKey)
-		}
-	})
-
-	t.Run("排除第一个Key后返回第二个", func(t *testing.T) {
-		excludeKeys := map[int]bool{0: true}
-		keyIndex, apiKey, err := selector.SelectAvailableKey(cfg.ID, apiKeys, excludeKeys)
-
-		if err != nil {
-			t.Fatalf("SelectAvailableKey失败: %v", err)
-		}
-
-		if keyIndex != 1 {
-			t.Errorf("排除Key0后应返回keyIndex=1，实际%d", keyIndex)
-		}
-
-		if apiKey != "sk-seq-key-1" { //nolint:gosec // 测试用的假 API Key
-			t.Errorf("期望apiKey=sk-seq-key-1，实际%s", apiKey)
-		}
-	})
-
-	t.Run("排除前两个Key后返回第三个", func(t *testing.T) {
-		excludeKeys := map[int]bool{0: true, 1: true}
-		keyIndex, apiKey, err := selector.SelectAvailableKey(cfg.ID, apiKeys, excludeKeys)
-
-		if err != nil {
-			t.Fatalf("SelectAvailableKey失败: %v", err)
-		}
-
-		if keyIndex != 2 {
-			t.Errorf("排除Key0和Key1后应返回keyIndex=2，实际%d", keyIndex)
-		}
-
-		if apiKey != "sk-seq-key-2" { //nolint:gosec // 测试用的假 API Key
-			t.Errorf("期望apiKey=sk-seq-key-2，实际%s", apiKey)
-		}
-	})
-
-	t.Run("所有Key被排除后返回错误", func(t *testing.T) {
-		excludeKeys := map[int]bool{0: true, 1: true, 2: true}
-		_, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, excludeKeys)
-
-		if err == nil {
-			t.Error("期望返回错误（所有Key已被排除），但成功返回")
-		}
-	})
-}
-
-// TestSelectAvailableKey_RoundRobin 测试轮询策略
-func TestSelectAvailableKey_RoundRobin(t *testing.T) {
-	store, cleanup := testutil.SetupTestStore(t)
-	defer cleanup()
-
-	selector := NewKeySelector() // 移除store参数
-	ctx := context.WithValue(context.Background(), testingContextKey, true)
-
-	// 创建渠道
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:         "roundrobin-channel",
-		URLs:         model.ChannelURLs{{URL: "https://api.com"}},
-		Priority:     100,
-		ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("创建渠道失败: %v", err)
-	}
-
-	// 创建3个API Keys（轮询策略）
-	rrKeys := make([]*model.APIKey, 3)
-	for i := range 3 {
-		rrKeys[i] = &model.APIKey{
-			ChannelID:   cfg.ID,
-			KeyIndex:    i,
-			APIKey:      "sk-rr-key-" + string(rune('0'+i)),
-			KeyStrategy: model.KeyStrategyRoundRobin,
-		}
-	}
-	if err = store.CreateAPIKeysBatch(ctx, rrKeys); err != nil {
-		t.Fatalf("批量创建API Keys失败: %v", err)
-	}
-
-	// 预先查询apiKeys
-	apiKeys, err := store.GetAPIKeys(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("查询API Keys失败: %v", err)
-	}
-
-	t.Run("连续调用应轮询返回不同Key", func(t *testing.T) {
-		// [INFO] Linus风格：轮询指针内存化后，起始位置不确定（每次测试可能不同）
-		// 验证策略：确保5次调用真正轮询（没有连续重复，且访问了所有Key）
-
-		var selectedKeys []int
-		keysSeen := make(map[int]bool)
-
-		for i := range 5 {
-			keyIndex, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
-			if err != nil {
-				t.Fatalf("第%d次SelectAvailableKey失败: %v", i+1, err)
-			}
-			selectedKeys = append(selectedKeys, keyIndex)
-			keysSeen[keyIndex] = true
-		}
-
-		// 验证1：5次调用应访问所有3个Key
-		if len(keysSeen) != 3 {
-			t.Errorf("轮询失败: 只访问了%d个Key，期望3个。序列: %v", len(keysSeen), selectedKeys)
-		}
-
-		// 验证2：没有连续两次选择同一个Key（真正轮询）
-		for i := 1; i < len(selectedKeys); i++ {
-			if selectedKeys[i] == selectedKeys[i-1] {
-				t.Errorf("轮询失败: 连续选择了相同Key=%d", selectedKeys[i])
-			}
-		}
-	})
-
-	t.Run("排除当前Key后跳到下一个", func(t *testing.T) {
-		// [INFO] 内存化后无需重置索引
-
-		// 第一次排除Key0
-		excludeKeys := map[int]bool{0: true}
-		keyIndex, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, excludeKeys)
-
-		if err != nil {
-			t.Fatalf("SelectAvailableKey失败: %v", err)
-		}
-
-		if keyIndex != 1 {
-			t.Errorf("排除Key0后应返回keyIndex=1，实际%d", keyIndex)
-		}
-	})
 }
 
 func TestSelectAvailableKey_RoundRobinIsolatedByCandidatePool(t *testing.T) {
@@ -397,26 +110,22 @@ func TestSelectAvailableKey_RoundRobin_NonContiguousKeyIndex(t *testing.T) {
 	}
 
 	t.Run("非连续KeyIndex仍能轮询所有Key", func(t *testing.T) {
-		keysSeen := make(map[int]bool)
-
-		// 轮询6次，每个Key应至少被选中2次
-		for i := range 6 {
-			keyIndex, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
+		counts := make(map[int]int)
+		previous := -1
+		for range 2 * len(nonContiguousIndexes) {
+			index, _, err := selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
 			if err != nil {
-				t.Fatalf("第%d次SelectAvailableKey失败: %v", i+1, err)
+				t.Fatal(err)
 			}
-			keysSeen[keyIndex] = true
+			if index == previous {
+				t.Fatalf("连续选中相同的 KeyIndex=%d", index)
+			}
+			counts[index]++
+			previous = index
 		}
-
-		// 验证所有3个非连续KeyIndex都被访问到
-		if len(keysSeen) != len(nonContiguousIndexes) {
-			t.Errorf("轮询失败: 只访问了%d个Key，期望%d个。seen=%v",
-				len(keysSeen), len(nonContiguousIndexes), keysSeen)
-		}
-
-		for _, expectedIdx := range nonContiguousIndexes {
-			if !keysSeen[expectedIdx] {
-				t.Errorf("轮询未覆盖KeyIndex=%d，seen=%v", expectedIdx, keysSeen)
+		for _, index := range nonContiguousIndexes {
+			if counts[index] != 2 {
+				t.Fatalf("两轮应各选中每个 Key 一次，实际次数 %v", counts)
 			}
 		}
 	})
@@ -477,7 +186,7 @@ func TestSelectAvailableKey_SingleKey_NonZeroKeyIndex(t *testing.T) {
 		excludeKeys := map[int]bool{5: true}
 		_, _, err := selector.SelectAvailableKey(1, apiKeys, excludeKeys)
 		if err == nil {
-			t.Errorf("排除唯一Key后应返回错误")
+			t.Fatal("排除唯一Key后应返回错误")
 		}
 		// 验证错误信息包含正确的KeyIndex
 		if !strings.Contains(err.Error(), "index=5") {
@@ -678,36 +387,13 @@ func TestSelectAvailableKey_CooldownAndExclude(t *testing.T) {
 	}
 }
 
-// TestSelectAvailableKey_NoKeys 测试无Key配置场景
+/**
+ * @brief 渠道未配置 Key 时选择失败。
+ * @param t 测试上下文
+ */
 func TestSelectAvailableKey_NoKeys(t *testing.T) {
-	store, cleanup := testutil.SetupTestStore(t)
-	defer cleanup()
-
-	selector := NewKeySelector() // 移除store参数
-	ctx := context.WithValue(context.Background(), testingContextKey, true)
-
-	// 创建渠道（不配置API Keys）
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:         "no-keys-channel",
-		URLs:         model.ChannelURLs{{URL: "https://api.com"}},
-		Priority:     100,
-		ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("创建渠道失败: %v", err)
-	}
-
-	// 预先查询apiKeys（应该为空）
-	apiKeys, err := store.GetAPIKeys(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("查询API Keys失败: %v", err)
-	}
-
-	_, _, err = selector.SelectAvailableKey(cfg.ID, apiKeys, nil)
-
-	if err == nil {
-		t.Error("期望返回错误（渠道未配置API Keys），但成功返回")
+	if _, _, err := NewKeySelector().SelectAvailableKey(1, nil, nil); err == nil {
+		t.Fatal("expected an error without configured keys")
 	}
 }
 
@@ -778,7 +464,7 @@ func TestSelectAvailableKey_PriorityTiers(t *testing.T) {
 			}
 			excluded := map[int]bool{}
 			for _, priority := range []int{20, 20, 0, -10} {
-				index, _, err := selector.SelectAvailableKey(1, keys, excluded)
+				index, value, err := selector.SelectAvailableKey(1, keys, excluded)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -788,8 +474,8 @@ func TestSelectAvailableKey_PriorityTiers(t *testing.T) {
 						selected = key
 					}
 				}
-				if selected == nil || selected.Priority != priority || excluded[index] {
-					t.Fatalf("selected %v, want priority %d", selected, priority)
+				if selected == nil || selected.Priority != priority || excluded[index] || value != selected.APIKey {
+					t.Fatalf("selected index=%d key=%q, want an available key at priority %d", index, value, priority)
 				}
 				excluded[index] = true
 			}
