@@ -270,8 +270,15 @@ func (s *Server) buildProxyRequest(
 	xaiResponsesRequest := isXAIOAuthResponsesRequest(cfg, upstreamProtocol, requestPath)
 	upstreamQuery := upstreamQueryForAttempt(reqCtx, rawQuery)
 	upstreamURL := buildUpstreamURL(baseURL, requestPath, upstreamQuery)
+	var decisionProvider string
 	if upstreamProtocol == protocol.SystemOne {
-		upstreamURL = reasoningDecisionURL(baseURL, "jev")
+		decisionProvider = reasoningProvider(reqCtx.transformPlan.RequestModel())
+		upstreamURL = reasoningDecisionURL(baseURL, decisionProvider)
+		var err error
+		body, reqCtx.decision, err = translateSystemOneRequest(body, decisionProvider)
+		if err != nil {
+			return nil, &protocol.RequestTranslationError{From: protocol.SystemOne, To: upstreamProtocol, Err: err}
+		}
 	}
 	if !isOpenCodeAPIKeyEndpoint(cfg, baseURL) && (isAnthropicClaudeCodeMessagesRequest(cfg, upstreamProtocol, requestPath) ||
 		isAnthropicCountTokensRequest(upstreamProtocol, requestPath)) {
@@ -455,7 +462,9 @@ func (s *Server) buildProxyRequest(
 
 	// 4. 注入普通渠道的静态认证头。Codex 的认证与官方客户端身份必须在
 	// 自定义 Header 规则之后重建，否则规则可以篡改渠道身份。
-	if !cfg.UsesOAuth() && upstreamProtocol != protocol.Codex {
+	if upstreamProtocol == protocol.SystemOne {
+		setDecisionAuth(req.Header, decisionProvider, apiKey)
+	} else if !cfg.UsesOAuth() && upstreamProtocol != protocol.Codex {
 		injectAPIKeyHeaders(req, apiKey, runtimeUpstreamProtocol(reqCtx))
 	}
 
@@ -1576,6 +1585,9 @@ func (s *Server) handleSuccessResponse(
 	// the first chunk arrives.
 	isCodexResponses := reqCtx != nil && (protocol.Protocol(upstreamProtocol) == protocol.Codex ||
 		reqCtx.transformPlan.UpstreamProtocol == protocol.Codex)
+	if reqCtx.decision != nil {
+		return s.handleTranslatedNonStreamSuccessResponse(reqCtx, resp, hdrClone, w, upstreamProtocol, readStats)
+	}
 	if reqCtx.accioOAuth {
 		if !reqCtx.isStreaming {
 			return s.handleAccioNonStream(reqCtx, resp, hdrClone, w, readStats)
@@ -1977,36 +1989,33 @@ func (s *Server) handleTranslatedNonStreamSuccessResponse(
 		}
 	}
 
-	parser := newJSONUsageParser(upstreamProtocol)
-	if err := parser.Feed(responseBody); err != nil {
-		return &fwResult{
-			Status:         resp.StatusCode,
-			UpstreamStatus: resp.StatusCode,
-			Header:         hdrClone,
-			Body:           rawBody,
-			FirstByteTime:  responseFirstByteSec(reqCtx, readStats),
-		}, reqCtx.Duration().Seconds(), err
+	var result *fwResult
+	if reqCtx.decision != nil {
+		result, _ = reasoningDecisionUsage(rawBody, reqCtx.decision.provider)
+		if result.ResponseModel == "" {
+			result.ResponseModel = reqCtx.transformPlan.RequestModel()
+		}
+	} else {
+		parser := newJSONUsageParser(upstreamProtocol)
+		if err := parser.Feed(responseBody); err != nil {
+			return &fwResult{
+				Status:         resp.StatusCode,
+				UpstreamStatus: resp.StatusCode,
+				Header:         hdrClone,
+				Body:           rawBody,
+				FirstByteTime:  responseFirstByteSec(reqCtx, readStats),
+			}, reqCtx.Duration().Seconds(), err
+		}
+		result = &fwResult{}
+		populateFWResultFromUsageParser(result, parser)
 	}
-	result := &fwResult{
-		Status:         resp.StatusCode,
-		UpstreamStatus: resp.StatusCode,
-		Header:         hdrClone,
-		FirstByteTime:  responseFirstByteSec(reqCtx, readStats),
-		BytesReceived:  readStats.totalBytes,
-	}
-	result.InputTokens, result.OutputTokens, result.CacheReadInputTokens, result.CacheCreationInputTokens = parser.GetUsage()
-	result.ResponseModel = parser.GetResponseModel()
-	result.ReasoningTokens = parser.GetReasoningTokens()
-	result.Cache5mInputTokens = parser.Cache5mInputTokens
-	result.Cache1hInputTokens = parser.Cache1hInputTokens
-	result.Cache30mInputTokens = parser.Cache30mInputTokens
-	result.Cache12hInputTokens = parser.Cache12hInputTokens
-	result.ServiceTier = parser.ServiceTier
-	result.ToolCostUSD = parser.GetToolCostUSD()
-	result.ThinkingEffort = parser.GetThinkingEffort()
-	result.CodexHasCredits = parser.GetCodexHasCredits()
+	result.Status, result.UpstreamStatus = resp.StatusCode, resp.StatusCode
+	result.Header = hdrClone
+	result.FirstByteTime = responseFirstByteSec(reqCtx, readStats)
+	result.BytesReceived = readStats.totalBytes
 
-	if upstreamProtocol == util.ProtocolCodex && isErrorPayload(string(responseBody), true) {
+	if (reqCtx.decision != nil && checkSoftError(rawBody, resp.Header.Get("Content-Type"))) ||
+		(upstreamProtocol == util.ProtocolCodex && isErrorPayload(string(responseBody), true)) {
 		result.Status = classifySSEErrorStatus(responseBody)
 		result.Body = responseBody
 		return result, reqCtx.Duration().Seconds(), nil
@@ -2034,7 +2043,9 @@ func (s *Server) handleTranslatedNonStreamSuccessResponse(
 	}
 
 	var translatedBody []byte
-	if reqCtx.antigravityOAuth {
+	if reqCtx.decision != nil {
+		translatedBody, err = reqCtx.decision.response(rawBody, result.ResponseModel)
+	} else if reqCtx.antigravityOAuth {
 		translatedBody, err = translateAntigravityResponseNonStream(
 			reqCtx.ctx,
 			reqCtx.transformPlan.ClientProtocol,
@@ -3942,6 +3953,10 @@ func (s *Server) forwardAttempt(
 	reqCtx.upstreamProtocol = upstreamProtocol
 	reqCtx.debugData, reqCtx.privacyMasked = nil, privacy.Counts{}
 	actualModel, bodyToSend := s.prepareRequestBody(cfg, reqCtx, upstreamProtocol)
+	if upstreamProtocol == protocol.SystemOne {
+		billingModel := util.ResolveBillingModel(actualModel, reqCtx.originalModel)
+		reqCtx.attemptModelPrice = util.DecisionModelPrice(billingModel, reqCtx.attemptModelPrice)
+	}
 	if cfg.UsesAntigravityOAuth() && (wantsAntigravityWebSearch(reqCtx.body) || wantsAntigravityWebSearch(bodyToSend)) {
 		actualModel = antigravityWebSearchModel(actualModel)
 	}
@@ -5342,7 +5357,7 @@ func (s *Server) attemptKeyAcrossURLs(
 			declared = true
 		}
 		if cfg.IsSystemOne() {
-			// System One 渠道不声明聊天协议，只原样透传 /v1/systemone。
+			// 决策渠道按实际模型选择原生接口，不参与聊天协议探测。
 			protocolCandidates = []protocol.Protocol{protocol.SystemOne}
 			declared = true
 		}

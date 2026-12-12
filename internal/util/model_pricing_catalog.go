@@ -508,8 +508,6 @@ var basePricing = map[string]ModelPricing{
 	// ========== Qwen 模型 ==========
 	// https://www.alibabacloud.com/help/en/model-studio/decision-model-stable
 	"decision-model": {InputPrice: 0.042, OutputPrice: 0},
-	// https://help.aliyun.com/zh/model-studio/decision-model-preview/：当前限时免费。
-	"decision-model-preview": {InputPrice: 0.00, OutputPrice: 0.00},
 
 	// 来源: 阿里云 Model Studio 官方价格页 International 部分
 	// https://www.alibabacloud.com/help/en/model-studio/model-pricing
@@ -806,19 +804,22 @@ var basePricing = map[string]ModelPricing{
 	"gpt-oss-safeguard-20b": {InputPrice: 0.075, OutputPrice: 0.30, CacheReadPrice: 0.037, HasCacheReadPrice: true},
 
 	// ========== System One 模型（只按输入 token 计费，输出免费） ==========
-	// 前缀匹配覆盖别名与版本号（jev-latest、jev-1.13.0、drex-latest、drex-v1.5 等）
-	// 来源: https://typesafe.ai/blog/introducing-system-one-models-and-jev（$42/十亿输入 token）
+	// https://docs.typesafe.ai/models（Jev 1.13 与 1.14 同价）
 	"jev": {InputPrice: 0.042, OutputPrice: 0},
-	// 来源: Nace Drex 文档 /docs/drex/reference/pricing（50 nUSD/输入 token；退役版本按 drex-v1.5 计价）
-	"drex": {InputPrice: 0.05, OutputPrice: 0},
-	// 来源: https://app.vllm-sr.ai/docs（2026-11-18 核对）：官方 API 免费，仅按配额限流；
-	// 前缀覆盖 d3-ultra 及官方别名 d3、d3-turbo（2026-10-28 起均由 d3-ultra 应答）。
-	"vllm-sr/d3": {InputPrice: 0.00, OutputPrice: 0.00},
+	// https://console.nace.ai/docs/drex/reference/pricing（退役 ID 按接替版本收费）
+	"drex":             {InputPrice: 0.04, OutputPrice: 0},
+	"drex-max-finance": {InputPrice: 0.03, OutputPrice: 0},
+	// https://app.vllm-sr.ai/terms（官方托管的研究评估 API 免费，受配额限制）
+	"vllm-sr/d3":    {InputPrice: 0, OutputPrice: 0},
+	"vllm-sr/vela3": {InputPrice: 0, OutputPrice: 0},
 }
 
 // modelAliases 模型别名映射（多对一）
 // key: 别名, value: basePricing中的基础模型名
 var modelAliases = map[string]string{
+	// https://console.nace.ai/docs/drex/reference/models
+	"nacedm-latest": "drex",
+
 	// Claude别名
 	"claude-sonnet-4-5-20250929": "claude-sonnet-4-5",
 	"claude-haiku-4-5-20251001":  "claude-haiku-4-5",
@@ -1089,6 +1090,10 @@ func cloneModelPricing(pricing ModelPricing) ModelPricing {
 func buildPrefixBuckets(pricing map[string]ModelPricing, aliases map[string]string) map[byte][]modelPrefixMatch {
 	matches := make([]modelPrefixMatch, 0, len(pricing)+len(aliases))
 	for id := range pricing {
+		// 阿里云正式版价格仅适用于完整模型名，预览版计费规则不同。
+		if id == "decision-model" && !pricing[id].isCustom {
+			continue
+		}
 		matches = append(matches, modelPrefixMatch{prefix: id, target: id})
 	}
 	for alias, target := range aliases {

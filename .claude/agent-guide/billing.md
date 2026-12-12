@@ -14,9 +14,17 @@
 
 - **Anthropic iterations 缓存分档**（`proxy_sse_parser.go`）：顶层缺少 `cache_creation` 时，可从 `usage.iterations` 的 message 轮次恢复 5m/1h 缓存写入明细，但各轮明细必须完整有效、只含支持的 TTL，且合计等于顶层 `cache_creation_input_tokens`。不能把各轮 token 再叠加到顶层累计量；不完整、未知 TTL、负数、溢出或总量不一致时沿用原回退。顶层明细及占位 0 的既有快照规则保持不变。
 
-- **内部思考判断**：决策调用按 `log_source=proxy` 记录，请求协议 `client_protocol=system_one`，usage、成本及渠道/模型单独成行；它是网关运营开销，`auth_token_id=0`，不累计客户端业务令牌或费用限额。已知成本计入判断渠道日成本与适用的 OAuth 账本；请求数、健康度、URL 选择与汇总统计和普通代理流量同口径，按请求协议区分。缺 usage 或定价时使用 `reasoning_decision.cost_unknown=true` 明确标记未知费用，不把零金额当成免费。内置 System One 价格按前缀匹配 `jev`（$0.042/MTok）与 `drex`（$0.05/MTok），只计输入 token，输出免费（`model_pricing_catalog.go`）。业务日志的 `reasoning_decision` 保留客户端原等级 `client_effort`、建议、置信度、触发、实际应用/覆盖状态、耗时和回退原因，不记录判断渠道/模型、判断费用、关联 ID 与截断标记（排查靠 Debug 日志回放）；实际发送等级与原等级字符串不同（如 `max→xhigh` 也算）时，前端模型右上角思考角标显示 `原→发送`，客户端未指定或相同只显示发送等级；进行中请求同样显示，发送时由 `ForwardObserver.OnThinkingEffort` 回写 `thinking_effort` 与 `client_effort`（仅不同时非空），前端刷新已有行的模型单元格；业务行信息列不写等级变化，判断行信息列只显示判定等级与置信度或失败原因；`thinking_effort` 仍表示实际发送等级。
+- **内部思考判断**：决策调用按 `log_source=proxy` 记录，请求协议 `client_protocol=system_one`，usage、成本及渠道/模型单独成行；它是网关运营开销，`auth_token_id=0`，不累计客户端业务令牌或费用限额。已知成本计入判断渠道日成本与适用的 OAuth 账本；请求数、健康度、URL 选择与汇总统计和普通代理流量同口径，按请求协议区分。缺 usage 或定价时使用 `reasoning_decision.cost_unknown=true` 明确标记未知费用，不把零金额当成免费。业务日志的 `reasoning_decision` 保留客户端原等级 `client_effort`、建议、置信度、触发、实际应用/覆盖状态、耗时和回退原因，不记录判断渠道/模型、判断费用、关联 ID 与截断标记（排查靠 Debug 日志回放）；实际发送等级与原等级字符串不同（如 `max→xhigh` 也算）时，前端模型右上角思考角标显示 `原→发送`，客户端未指定或相同只显示发送等级；进行中请求同样显示，发送时由 `ForwardObserver.OnThinkingEffort` 回写 `thinking_effort` 与 `client_effort`（仅不同时非空），前端刷新已有行的模型单元格；业务行信息列不写等级变化，判断行信息列只显示判定等级与置信度或失败原因；`thinking_effort` 仍表示实际发送等级。
 
-- **原生决策内置价格**（2026-11-15 核对）：[Gemini Decision](https://aistudio.google.com/docs/pricing#gemini-decision) 每百万输入 token $0.10、输出免费；[阿里云 decision-model](https://www.alibabacloud.com/help/en/model-studio/decision-model-stable) 每百万输入 token $0.042、输出免费（2026-11-30 核对），[decision-model-preview](https://help.aliyun.com/zh/model-studio/decision-model-preview/) 当前限时免费，合法输入用量存在且省略输出计数时仍是已知费用；[OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) 的 `gpt-6-luna` 沿用普通输入、缓存及长上下文价，但决策输出免费，不改变 Responses 输出价。渠道价格 > 全局自定义 > 决策内置价；自动判断、管理测试和日志成本明细共用此规则。OpenAI 原生输入总量已含缓存读写，归一后只扣一次，手工测试日志同样保留缓存及 30m/12h 分项。
+- **原生决策内置价格**（2026-12-12 核对，`model_pricing_catalog.go`）。以下按每百万输入 token 计价，决策输出免费。
+  - [TypeSafe Jev](https://docs.typesafe.ai/models) 1.13 和 1.14 均为 $0.042。
+  - [Nace Drex](https://console.nace.ai/docs/drex/reference/pricing) 默认为 $0.04，含 `drex-latest`、[旧别名及退役 ID](https://console.nace.ai/docs/drex/reference/models)。`drex-max-finance` 以更长前缀匹配 $0.03。
+  - [vLLM-SR System One](https://app.vllm-sr.ai/v1/systemone/models) 的 D3 和 Vela3 系列按[官方托管服务](https://app.vllm-sr.ai/terms)记为免费，仅限研究评估，有配额限制。
+  - [Gemini Decision 1](https://aistudio.google.com/docs/pricing#gemini-decision) 付费层为 $0.10。
+  - [阿里云 decision-model](https://www.alibabacloud.com/help/en/model-studio/decision-model-stable) 为 $0.042。仅精确匹配正式版模型名。合法输入用量存在且省略输出计数时仍是已知费用。
+  - [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) 的 `gpt-6-luna` 沿用普通输入、缓存及长上下文价，不改变 Responses 输出价。
+
+- 渠道价格 > 全局自定义 > 决策内置价；外部 `POST /v1/systemone`、自动判断、管理测试和日志成本明细共用此规则。外部请求计入调用方令牌的用量和费用。OpenAI 原生输入总量已含缓存读写，归一后只扣一次，手工测试日志同样保留缓存及 30m/12h 分项。
 
 - **DeepSeek Chat 缓存读取**（`proxy_sse_parser.go`）：JSON 与 SSE 的标准 `prompt_tokens_details.cached_tokens` 数字字段（含显式 0）优先；缺失或非数字时采用 `prompt_cache_hit_tokens`，按既有 token 规则将负值或溢出归零。缓存量已包含在 `prompt_tokens` 中，只扣减一次，不叠加 `prompt_cache_miss_tokens`。跨协议边界先归一化到标准字段，使 Claude/Responses/Gemini 下游保留相同缓存量。参照 sub2api `3e18e78ab`。
 

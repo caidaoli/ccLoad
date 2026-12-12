@@ -149,6 +149,32 @@ Every protocol entry point accepts a thinking suffix appended to the model name,
 
 The suffix is not a model identity: routing, auth, cooldown, logging, and the upstream model name always use the base name, so channel model lists do not need suffixed entries. The HTTP proxy, Responses WebSocket, and admin channel testing all honor the suffix; channel custom request rules run later and can override the fields it writes. A parenthesized model name whose suffix is not a known level or non-negative integer (an upstream really named `foo(bar)`) passes through unchanged.
 
+## Unified decision API
+
+Create a decision channel under **Channels → Add → System One channel**, then call `POST /v1/systemone` with a ccLoad API token. Dynamic reasoning can stay disabled. Use the same `decision-auto` alias on several channels for cross-provider failover, or specify another configured decision model.
+
+```bash
+curl http://localhost:8080/v1/systemone \
+  -H "Authorization: Bearer your-api-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "decision-auto",
+    "state": "I was charged twice.",
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "Which team should handle this request?",
+        "criteria": {"billing": "Payment issues", "support": "Other issues"}
+      }
+    }
+  }'
+```
+
+Read the selected team from `answers.route.choice`. The response is non-streaming JSON keyed by the original question names. It includes `usage.input_tokens` and `usage.output_tokens` when reported. Usage counts against the caller’s token.
+
+- For portability, use `noul` for binary questions, `choice` for single selection and `score` for ordered levels indexed from zero. Use text for instructions and criteria.
+- Jev, vllm-sr and custom System One channels retain their native format. Alibaba Cloud, Gemini and OpenAI receive structured `state` values as JSON text. Gemini and OpenAI support the three question types above. For unsupported requests such as `box` questions or extra media fields, ccLoad tries another eligible channel and returns HTTP 400 if none can represent the request.
+
 ## Dynamic Reasoning Effort
 
 System setting `reasoning_auto` lets a fast decision model pick the reasoning effort turn by turn for the models you list. It is off by default.

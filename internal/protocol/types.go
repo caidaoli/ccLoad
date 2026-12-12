@@ -10,8 +10,9 @@ import (
 // Protocol identifies a client-facing or upstream request/response protocol.
 type Protocol string
 
-// SystemOne is the native System One decision protocol. It is excluded from
-// chat conversions: its client endpoint only passes through to System One channels.
+/**
+ * @brief 独立于聊天协议的决策入口，原生提供商适配由转发层处理。
+ */
 const SystemOne Protocol = "system_one"
 
 const (

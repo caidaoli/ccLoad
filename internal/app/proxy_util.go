@@ -797,8 +797,6 @@ func injectAPIKeyHeaders(req *http.Request, apiKey string, upstreamProtocol stri
 	case util.ProtocolGemini:
 		// Gemini API: 仅使用 x-goog-api-key
 		req.Header.Set("x-goog-api-key", apiKey)
-	case util.ProtocolSystemOne:
-		req.Header.Set("Authorization", "Bearer "+apiKey)
 	case util.ProtocolAnthropic:
 		req.Header.Set("x-api-key", apiKey)
 		if anthropicAPIKeyAuthorizationAllowed(req.URL) {

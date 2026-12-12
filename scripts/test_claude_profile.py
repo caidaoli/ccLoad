@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,41 @@ def native_fixture(cli="2.1.314", sdk="0.128.0", node="26.12.1"):
         f'bun/1.3.0 npm/? node/v{node} darwin arm64\0'
         f'headersUrl\0https://nodejs.org/download/release/v{node}/node-v{node}-headers.tar.gz\0'
     ).encode()
+
+
+def aot_fixture(sdk=b"0.128.0", extra_literals=()):
+    """Minimal arm64 Bun image with independent string, literal, name and shape tables."""
+    header = bytearray(0x240)
+    header[:8] = b"BUNAOT01"
+    strings = bytearray(b"unreferenced 1.2.3")
+
+    def descriptor(value, bits):
+        ref = (len(strings) << bits) | len(value)
+        strings.extend(value)
+        return struct.pack("<I", ref)
+
+    values = [
+        b"2.1.346 (Claude Code)", b"claude-cli/2.1.346 (external, ", b"node_version:26.12.1",
+        b"0.111.0", b"other_request_refused", sdk, b"browser:", b"other:", b"x32",
+        b"OpenBSD", b"MacOS", b"Other:", b"FreeBSD", *([b"config"] * 17),
+        b"anthropic-sdk-typescript/", *extra_literals,
+    ]
+    refs = [descriptor(value, 7) for value in reversed(values)]
+    literals = b"".join(reversed(refs))
+    keys = (b"Arch", b"Lang", b"OS", b"Package-Version", b"Runtime", b"Runtime-Version")
+    names = b"".join(descriptor(b"X-Stainless-" + key, 8) + bytes(4) for key in reversed(keys))
+    shape = struct.pack("<II8x", 6, 1) + b"".join(
+        struct.pack("<I8x", 0x20000000 | index) for index in reversed(range(6))
+    )
+    struct.pack_into("<I", header, 0x23C, len(values))
+    for field, table in ((0xD8, strings), (0xE8, literals), (0xF8, names), (0x120, shape)):
+        struct.pack_into("<II", header, field, len(header), len(table))
+        header.extend(table)
+    struct.pack_into("<Q", header, 0x28, len(header))
+    return (b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + bytes(56)
+            + b"nodejsVersion\x0026.12.1\x00wordSize\x00"
+            + b"headersUrl\x00https://nodejs.org/download/release/v26.12.1/node-v26.12.1-headers.tar.gz\x00"
+            + header)
 
 
 class ClaudeProfileCLITest(unittest.TestCase):
@@ -86,6 +122,51 @@ class ClaudeProfileCLITest(unittest.TestCase):
             with self.subTest(version=version):
                 self.binary.write_bytes(native_fixture(cli=version))
                 self.assert_kept(self.run_cli("--apply"))
+
+    def test_aot_check_and_apply_use_indexed_sdk_version(self):
+        self.binary.write_bytes(aot_fixture(sdk=b"0.129.1"))
+        result = self.run_cli("--check")
+        self.assert_kept(result)
+        self.assertIn("Extracted: CLI 2.1.346, SDK 0.129.1, Node v26.12.1", result.stdout)
+        result = self.run_cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.source.read_bytes(), BASELINE.replace(
+            b"2.1.313", b"2.1.346").replace(b"0.127.0", b"0.129.1").replace(b"v26.11.0", b"v26.12.1"))
+
+    def test_aot_incomplete_or_ambiguous_images_keep_entire_baseline(self):
+        complete = aot_fixture()
+        start = complete.index(b"BUNAOT01")
+        bad_section = bytearray(complete)
+        struct.pack_into("<I", bad_section, start + 0xE8, 0xFFFFFFFF)
+        bad_literal = bytearray(complete)
+        literal_offset, = struct.unpack_from("<I", complete, start + 0xE8)
+        struct.pack_into("<I", bad_literal, start + literal_offset, 0xFFFFFFFF)
+        variants = {
+            "short header": complete[:start + 32],
+            "truncated": complete[:-1],
+            "bad section": bad_section,
+            "bad literal": bad_literal,
+            "mixed": complete + native_fixture(),
+            "mixed SDK": complete + native_fixture(sdk="0.999.0").split(b"var sdkVersion", 1)[1],
+            "mixed node": complete + b"bun/1.3.0 npm/? node/v23.1.1 darwin arm64\x00",
+            "multiple images": complete + complete,
+            "CLI mismatch": complete.replace(b"claude-cli/2.1.346", b"claude-cli/2.1.344"),
+            "conflicting banner": aot_fixture(extra_literals=[b"2.1.347 (Claude Code)"]),
+            "node mismatch": complete.replace(b"node_version:26.12.1", b"node_version:26.12.2"),
+            "missing SDK": aot_fixture(sdk=b"unknown"),
+            "second SDK": aot_fixture(extra_literals=[b"other_request_refused", b"0.130.0"]),
+            "wrong platform sequence": complete.replace(b"OpenBSD", b"changed"),
+            "missing SDK identity": complete.replace(b"anthropic-sdk-typescript/", b"x" * 25),
+            "missing header": complete.replace(b"X-Stainless-Package-Version", b"X-Stainless-Unknown-Version"),
+            "unreferenced header names": complete[:-72] + bytes(72),
+        }
+        for name, data in variants.items():
+            with self.subTest(name=name):
+                self.binary.write_bytes(data)
+                result = self.run_cli("--apply")
+                self.assert_kept(result)
+                self.assertIn("WARNING", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_semantic_version_order(self):
         self.binary.write_bytes(native_fixture(cli="2.1.1000"))

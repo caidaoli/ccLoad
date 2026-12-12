@@ -1104,7 +1104,7 @@ func TestReasoningPromptResolvedModelTemplates(t *testing.T) {
 		}},
 		{Name: "override", Enabled: true, AuthType: model.AuthTypeSystemOne, ModelEntries: []model.ModelEntry{{Model: "override", RedirectModel: "jev-latest"}},
 			CustomRequestRules: &model.CustomRequestRules{Body: []model.CustomBodyRule{{Action: "override", Path: "model", Value: json.RawMessage(`"gemini-decision-1"`)}}}},
-		{Name: "other", Enabled: true, AuthType: model.AuthTypeSystemOne, ModelEntries: []model.ModelEntry{{Model: "mixed", RedirectModel: "decision-model-preview"}, {Model: "gpt-6-luna"}}},
+		{Name: "other", Enabled: true, AuthType: model.AuthTypeSystemOne, ModelEntries: []model.ModelEntry{{Model: "mixed", RedirectModel: "decision-model"}, {Model: "gpt-6-luna"}}},
 		{Name: "vllm", Enabled: true, AuthType: model.AuthTypeSystemOne, ModelEntries: []model.ModelEntry{
 			{Model: "mixed", RedirectModel: "vllm-sr/d3"}, {Model: "vllm-alias", RedirectModel: "vllm-hop"}, {Model: "vllm-hop", RedirectModel: "vllm-sr/d3"},
 		}},

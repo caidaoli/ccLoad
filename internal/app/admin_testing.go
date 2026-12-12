@@ -335,8 +335,12 @@ func newChannelTester(protocolName string) testutil.ChannelTester {
 	}
 }
 
-// validateTestClientProtocol 校验测试请求的客户端协议：决策渠道固定发原生 POST /v1/systemone，
-// 不模拟客户端协议；其余渠道必须声明。
+/**
+ * @brief 决策渠道按实际模型测试原生接口，其他渠道必须指定模拟的客户端协议。
+ * @param cfg 被测渠道。
+ * @param testReq 包含客户端协议的测试请求。
+ * @return 协议不符合渠道要求时返回错误，成功返回 nil。
+ */
 func validateTestClientProtocol(cfg *model.Config, testReq *testutil.TestChannelRequest) error {
 	if cfg.IsSystemOne() {
 		if testReq.ClientProtocol != "" {

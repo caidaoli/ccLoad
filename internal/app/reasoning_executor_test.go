@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -481,7 +482,7 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 	} {
 		for _, entry := range []string{"automatic", "public API", "Gemini API"} {
 			automatic := entry == "automatic"
-			if tc.firstStatus == http.StatusOK && !automatic {
+			if tc.firstStatus == http.StatusOK && entry == "Gemini API" {
 				continue
 			}
 			t.Run(tc.name+"/"+entry, func(t *testing.T) {
@@ -489,9 +490,6 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 				var attempts []string
 				upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					key := r.Header.Get("x-goog-api-key")
-					if entry == "public API" {
-						key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-					}
 					mu.Lock()
 					attempts = append(attempts, key)
 					mu.Unlock()
@@ -538,7 +536,10 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 						t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 					}
 				} else {
-					response := doProxyRequest(t, env.engine, "/v1/systemone", map[string]any{"model": "decision-auto", "state": "test task"}, nil)
+					response := doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+						"model":"decision-auto","state":"test task",
+						"questions":{"effort":{"type":"score","instructions":"Rate difficulty","criteria":["low","medium","high","xhigh"]}}
+					}`), nil)
 					if response.Code != http.StatusOK || gjson.GetBytes(response.Body.Bytes(), "answers.effort.probabilities.1").Float() != 1 {
 						t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 					}
@@ -584,7 +585,7 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 					entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
 						return entry.ClientProtocol == "system_one" && entry.StatusCode == http.StatusTooManyRequests
 					})
-					if entry == nil || entry.ReasoningDecision == nil || entry.ReasoningDecision.Reason != "rate_limited" {
+					if entry == nil || automatic && (entry.ReasoningDecision == nil || entry.ReasoningDecision.Reason != "rate_limited") {
 						t.Fatalf("embedded limit was not logged as 429: %+v", entry)
 					}
 					debug, err := env.store.GetDebugLogByLogID(t.Context(), entry.ID)
@@ -1140,28 +1141,28 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 		unknown                                                                     bool
 		levels                                                                      []string
 	}{
-		{name: "aliyun root", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", response: `{"answers":{` + score + `},"usage":{"input_tokens":12}}`, input: 12},
-		{name: "aliyun middle boundary", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun root", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", response: `{"answers":{` + score + `},"usage":{"input_tokens":12}}`, input: 12},
+		{name: "aliyun middle boundary", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.125,"1":0.375,"2":0.375,"3":0.125,"4":0}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun rounded middle boundary", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun rounded middle boundary", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.02,"1":0.55,"2":0.34,"3":0.09,"4":0}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun accumulated rounding at middle boundary", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun accumulated rounding at middle boundary", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.04,"1":0.55,"2":0.32,"3":0.05,"4":0.04}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun just below middle boundary", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "medium", input: 12,
+		{name: "aliyun just below middle boundary", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "medium", input: 12,
 			response: `{"answers":{` + belowMiddle + `},"usage":{"input_tokens":12}}`},
-		{name: "aliyun normalizes score mass", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun normalizes score mass", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.10,"1":0.46,"2":0.28,"3":0.13,"4":0.02}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun keeps tied low argmax", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "low", input: 12,
+		{name: "aliyun keeps tied low argmax", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "low", input: 12,
 			response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.34375,"1":0.34375,"2":0,"3":0,"4":0.3125}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun keeps max argmax", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "max", input: 12,
+		{name: "aliyun keeps max argmax", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "max", input: 12,
 			response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0,"1":0.4,"2":0,"3":0.1,"4":0.5}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun four levels", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun four levels", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			levels: []string{"low", "medium", "high", "xhigh"}, response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.4,"2":0.3,"3":0.2}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun levels without low", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun levels without low", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			levels: []string{"medium", "high", "xhigh", "max"}, response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.44,"1":0.34,"2":0.19,"3":0.03}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun levels without medium", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
+		{name: "aliyun levels without medium", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "high", input: 12,
 			levels: []string{"low", "high", "xhigh", "max"}, response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.4,"1":0.41,"2":0.18,"3":0.01}}},"usage":{"input_tokens":12}}`},
-		{name: "aliyun levels without high", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "medium", input: 12,
+		{name: "aliyun levels without high", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "medium", input: 12,
 			levels: []string{"low", "medium", "xhigh", "max"}, response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.55,"2":0.05,"3":0.3}}},"usage":{"input_tokens":12}}`},
 		{name: "gemini version", actualModel: "gemini-decision-1", basePath: "/v1beta", path: "/v1beta/decisions", questionType: "score", effort: "max", response: `{"answers":{"effort":{"type":"score","confidence":0.01,"probabilities":{"0":0.1,"1":0.1,"2":0.1,"3":0.1,"4":0.6}}},"usage":{"total_input_tokens":13,"total_output_tokens":0}}`, input: 13},
 		{name: "gemini xhigh mass promotes high", actualModel: "gemini-decision-1", basePath: "/v1beta", path: "/v1beta/decisions", questionType: "score", effort: "xhigh", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.08,"1":0.15,"2":0.39,"3":0.28,"4":0.1}}},"usage":{"total_input_tokens":13,"total_output_tokens":0}}`, input: 13},
@@ -1172,7 +1173,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 		{name: "openai endpoint", actualModel: "gpt-6-luna", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"model":"gpt-6-luna-served","answers":[{"name":"effort","type":"score","score":0,"confidence":0.01,"probabilities":[{"value":3,"label":"xhigh","probability":0.35},{"value":0,"label":"low","probability":0.1},{"value":4,"label":"max","probability":0},{"value":1,"label":"medium","probability":0.2},{"value":2,"label":"high","probability":0.35}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
 		{name: "openai expected level", actualModel: "gpt-6-luna", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.4},{"value":1,"label":"medium","probability":0},{"value":2,"label":"high","probability":0},{"value":3,"label":"xhigh","probability":0.6},{"value":4,"label":"max","probability":0}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
 		{name: "openai expected level half", actualModel: "gpt-6-luna", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.15},{"value":1,"label":"medium","probability":0.35},{"value":2,"label":"high","probability":0.35},{"value":3,"label":"xhigh","probability":0.15},{"value":4,"label":"max","probability":0}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
-		{name: "aliyun keeps argmax", actualModel: "decision-model-preview", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "xhigh", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.4,"1":0,"2":0,"3":0.6,"4":0}}},"usage":{"input_tokens":12}}`, input: 12},
+		{name: "aliyun keeps argmax", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "xhigh", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.4,"1":0,"2":0,"3":0.6,"4":0}}},"usage":{"input_tokens":12}}`, input: 12},
 		{name: "jev with native template", actualModel: "jev-latest", template: "gemini", basePath: "/v1/systemone", path: "/v1/systemone", questionType: "score", effort: "high", response: `{"answers":{` + belowMiddle + `},"usage":{"input_tokens":15,"output_tokens":1}}`, input: 15, output: 1},
 		{name: "d3 with automatic template", actualModel: "vllm-sr/d3-ultra", template: "auto", path: "/v1/systemone", questionType: "choice", effort: "xhigh", response: d3Response, input: 16, output: 1,
 			instructionsPrefix: "Estimate the reasoning needed for the NEXT step toward the conversation's whole goal.",
@@ -1180,7 +1181,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 		{name: "d3 with jev template", actualModel: "vllm-sr/d3-ultra", template: "jev", path: "/v1/systemone", questionType: "choice", effort: "xhigh", response: d3Response, input: 16, output: 1,
 			instructionsPrefix: "Estimate the reasoning needed for the NEXT step toward the conversation's whole goal.",
 			depthHigh:          "Known approach; the work is careful execution and checking. Use high when the visible evidence bounds the remaining question and standard checks can resolve the relevant constraints, even in a sensitive or complex area."},
-		{name: "aliyun with jev template", actualModel: "decision-model-preview", template: "jev", basePath: "/compatible-mode/v1", path: "/compatible-mode/v1/systemone", questionType: "choice", effort: "xhigh", response: `{"answers":{` + choice + `},"usage":{"input_tokens":16,"output_tokens":1}}`, input: 16, output: 1},
+		{name: "aliyun with jev template", actualModel: "decision-model", template: "jev", basePath: "/compatible-mode/v1", path: "/compatible-mode/v1/systemone", questionType: "choice", effort: "xhigh", response: `{"answers":{` + choice + `},"usage":{"input_tokens":16,"output_tokens":1}}`, input: 16, output: 1},
 		{name: "gemini with jev template", actualModel: "gemini-decision-1", template: "jev", basePath: "/v1beta/decisions", path: "/v1beta/decisions", questionType: "choice", effort: "xhigh", response: `{"answers":{` + choice + `},"usage":{"total_input_tokens":17,"total_output_tokens":1}}`, input: 17, output: 1},
 		{name: "openai with jev template", actualModel: "gpt-6-luna", template: "jev", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "xhigh", response: `{"answers":[{"name":"effort","type":"choice","choice":"high","confidence":0.6},{"name":"depth","type":"choice","choice":"max","confidence":0.1}],"usage":{"input_tokens":18,"output_tokens":1}}`, input: 18, output: 1},
 	} {
@@ -1283,7 +1284,7 @@ func TestReasoningDecisionRequestCompression(t *testing.T) {
 		{name: "jev zstd", actualModel: "jev-latest", transcript: large, encoding: "zstd", response: scoreResponse},
 		{name: "openai zstd", actualModel: "gpt-6-luna", transcript: large, encoding: "zstd", response: openAIResponse},
 		{name: "gemini gzip", actualModel: "gemini-decision-1", transcript: large, encoding: "gzip", response: scoreResponse},
-		{name: "aliyun plain", actualModel: "decision-model-preview", transcript: large, response: scoreResponse},
+		{name: "aliyun plain", actualModel: "decision-model", transcript: large, response: scoreResponse},
 		{name: "small plain", actualModel: "jev-latest", transcript: "task data", response: scoreResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1383,13 +1384,13 @@ func TestReasoningDecisionNativeInvalidAnswers(t *testing.T) {
 		name, actualModel, answer string
 	}{
 		{name: "refusal", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"refusal"}]`},
-		{name: "missing probability", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.2,"2":0.7}}}`},
-		{name: "non numeric", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","probabilities":{"0":"0.1","1":0.2,"2":0.7,"3":0}}}`},
-		{name: "negative", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","probabilities":{"0":-0.1,"1":0.2,"2":0.7,"3":0.2}}}`},
-		{name: "above one", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","probabilities":{"0":1.1,"1":0,"2":0,"3":0}}}`},
-		{name: "all zero", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","score":0,"probabilities":{"0":0,"1":0,"2":0,"3":0}}}`},
-		{name: "invalid distribution", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","probabilities":{"0":1,"1":1,"2":1,"3":1}}}`},
-		{name: "unknown level", actualModel: "decision-model-preview", answer: `{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.2,"2":0.7,"other":0}}}`},
+		{name: "missing probability", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.2,"2":0.7}}}`},
+		{name: "non numeric", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":"0.1","1":0.2,"2":0.7,"3":0}}}`},
+		{name: "negative", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":-0.1,"1":0.2,"2":0.7,"3":0.2}}}`},
+		{name: "above one", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":1.1,"1":0,"2":0,"3":0}}}`},
+		{name: "all zero", actualModel: "decision-model", answer: `{"effort":{"type":"score","score":0,"probabilities":{"0":0,"1":0,"2":0,"3":0}}}`},
+		{name: "invalid distribution", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":1,"1":1,"2":1,"3":1}}}`},
+		{name: "unknown level", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.2,"2":0.7,"other":0}}}`},
 		{name: "mismatched label", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"xhigh","probability":0.1},{"value":1,"label":"medium","probability":0.1},{"value":2,"label":"high","probability":0.7},{"value":3,"label":"low","probability":0.1}]}]`},
 		{name: "duplicate index", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.1},{"value":1,"label":"medium","probability":0.1},{"value":2,"label":"high","probability":0.7},{"value":2,"label":"high","probability":0.1}]}]`},
 	} {
@@ -1512,7 +1513,6 @@ func TestReasoningDecisionBuiltInBilling(t *testing.T) {
 	}{
 		{model: "gemini-decision-1", response: `{"answers":{` + score + `},"usage":{"total_input_tokens":1000,"total_output_tokens":0}}`, input: 1000, cost: 0.0001},
 		{model: "decision-model", response: `{"answers":{` + score + `},"usage":{"input_tokens":1000}}`, input: 1000, cost: 0.000042},
-		{model: "decision-model-preview", response: `{"answers":{` + score + `},"usage":{"input_tokens":1000}}`, input: 1000, cost: 0},
 		{model: "gpt-6-luna", response: `{"answers":[{"type":"score","name":"effort","probabilities":[{"value":0,"label":"low","probability":0.1},{"value":1,"label":"medium","probability":0.7},{"value":2,"label":"high","probability":0.1},{"value":3,"label":"xhigh","probability":0.1}]}],"usage":{"input_tokens":1000,"output_tokens":7,"input_tokens_details":{"cached_tokens":300,"cache_write_tokens":500,"cache_write_tokens_details":{"ttl_30m_tokens":200,"ttl_12h_tokens":300}}}}`, input: 200, read: 300, shortWrite: 200, longWrite: 300, cost: 0.000123},
 	} {
 		t.Run(tc.model, func(t *testing.T) {

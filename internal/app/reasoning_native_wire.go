@@ -51,17 +51,7 @@ func reasoningDecisionBody(provider, actualModel, transcript string, levels []st
 			instructions, criteria, questionLevels = prompt.Depth.Instructions, prompt.Depth.Criteria, reasoningDepthLevels(levels)
 		}
 		if provider == "openai" {
-			question := map[string]any{"name": name, "type": questionType, "instructions": instructions}
-			optionsField, labelField := "levels", "label"
-			if questionType == "choice" {
-				optionsField, labelField = "choices", "value"
-			}
-			options := make([]map[string]string, 0, len(questionLevels))
-			for _, level := range questionLevels {
-				options = append(options, map[string]string{labelField: level, "description": criteria[level]})
-			}
-			question[optionsField] = options
-			openAIQuestions = append(openAIQuestions, question)
+			openAIQuestions = append(openAIQuestions, openAIDecisionQuestion(name, questionType, instructions, questionLevels, criteria))
 			continue
 		}
 		var encodedCriteria json.RawMessage
@@ -85,6 +75,50 @@ func reasoningDecisionBody(provider, actualModel, transcript string, levels []st
 		body["questions"] = openAIQuestions
 	}
 	return json.Marshal(body)
+}
+
+/**
+ * @brief 按给定次序编码 OpenAI Decisions 的选项，保持评分下标与调用方一致。
+ * @param name 题名。
+ * @param kind 题型，choice、score 或 predicate。
+ * @param instructions 判断指令。
+ * @param levels 有序选项或评分标签，二元题传 nil。
+ * @param criteria 按标签索引的说明，可为空。
+ * @return OpenAI 命名题目。
+ */
+func openAIDecisionQuestion(name, kind, instructions string, levels []string, criteria map[string]string) map[string]any {
+	question := map[string]any{"name": name, "type": kind, "instructions": instructions}
+	if kind == "predicate" {
+		return question
+	}
+	optionsField, labelField := "levels", "label"
+	if kind == "choice" {
+		optionsField, labelField = "choices", "value"
+	}
+	options := make([]map[string]string, 0, len(levels))
+	for _, level := range levels {
+		option := map[string]string{labelField: level}
+		if description := criteria[level]; description != "" {
+			option["description"] = description
+		}
+		options = append(options, option)
+	}
+	question[optionsField] = options
+	return question
+}
+
+/**
+ * @brief 在渠道自定义规则生效前写入原生决策接口凭据。
+ * @param header 待写入的上游请求头，已剥离客户端凭据。
+ * @param provider 重定向后模型的提供商。
+ * @param key 当前尝试选定的 API Key。
+ */
+func setDecisionAuth(header http.Header, provider, key string) {
+	if provider == "gemini" {
+		header.Set("x-goog-api-key", key)
+	} else {
+		header.Set("Authorization", "Bearer "+key)
+	}
 }
 
 /**
@@ -477,11 +511,7 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if provider == "gemini" {
-		req.Header.Set("x-goog-api-key", key)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
+	setDecisionAuth(req.Header, provider, key)
 	applyHeaderRules(req.Header, cfg.HeaderRules())
 	body = applyBodyRules("application/json", body, cfg.BodyRules())
 	body, err = maskPrivacyBodyFromContext(ctx, body, "application/json")

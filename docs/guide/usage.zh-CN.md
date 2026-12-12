@@ -151,6 +151,32 @@ curl -X POST http://localhost:8080/v1/alpha/search \
 
 后缀不是模型身份：选路、鉴权、冷却、日志和发往上游的模型名一律使用基名，渠道模型列表无需登记带后缀的条目。HTTP 代理、Responses WebSocket 和管理后台的渠道测试都支持该后缀；渠道自定义请求规则晚于后缀生效，可覆盖它写入的字段。括号内容不是已知等级或非负整数的模型名（如上游真的叫 `foo(bar)`）原样透传。
 
+## 统一决策 API
+
+外部应用可以直接调用 `POST /v1/systemone`。在**渠道管理 → 添加 → 决策渠道**创建渠道后，用 ccLoad API 令牌发送请求，无需开启动态思考等级。将多个渠道的逻辑模型都设为 `decision-auto` 可跨提供商故障切换，也可以填写已配置的其他逻辑模型名。
+
+```bash
+curl http://localhost:8080/v1/systemone \
+  -H "Authorization: Bearer your-api-token" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "decision-auto",
+    "state": "I was charged twice.",
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "Which team should handle this request?",
+        "criteria": {"billing": "Payment issues", "support": "Other issues"}
+      }
+    }
+  }'
+```
+
+从 `answers.route.choice` 读取所选团队。接口只返回非流式 JSON，保留原题名，按上游报告返回 `usage.input_tokens` 和 `usage.output_tokens`。请求计入调用方令牌用量。
+
+- 通用题型为二元判断 `noul`、单选 `choice` 和评分 `score`。评分标准按数组顺序从 0 编号。建议用字符串填写指令和标准。
+- Jev、vllm-sr 和自定义 System One 沿用原协议。阿里云、Gemini 与 OpenAI 将对象或数组形式的 `state` 作为 JSON 文本发送。Gemini 与 OpenAI 仅转换上述题型，无法转换 `box` 或额外的媒体字段时尝试其他可用渠道。全部候选都无法转换时返回 HTTP 400。
+
 ## 动态思考等级
 
 系统设置 `reasoning_auto` 让一个快速决策模型按轮为指定模型挑选思考强度，默认关闭。

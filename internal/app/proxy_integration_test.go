@@ -24626,6 +24626,208 @@ func TestProxySystemOneEndpointRoutesOnlySystemOneChannels(t *testing.T) {
 }
 
 /**
+ * @brief 验证对外 System One 端点按实际模型适配原生决策接口，并能跨提供商回退。
+ * @param t 测试上下文。
+ */
+func TestProxySystemOneEndpointAdaptsDecisionProviders(t *testing.T) {
+	t.Parallel()
+	t.Run("Gemini", func(t *testing.T) {
+		t.Parallel()
+		upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1beta/decisions" || r.Header.Get("X-Goog-Api-Key") != "gemini-key" || r.Header.Get("Authorization") != "" {
+				t.Errorf("Gemini wire: %s %s headers=%v", r.Method, r.URL, r.Header)
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			request := gjson.ParseBytes(body)
+			questions := request.Get("questions").Map()
+			var routeName string
+			for name, question := range questions {
+				if question.Get("instructions").String() == "Select a route" {
+					routeName = name
+				}
+			}
+			route, readiness := questions[routeName], questions["route_1"]
+			criteria := route.Get("criteria")
+			if request.Get("model").String() != "gemini-decision-1" || request.Get("state").Exists() ||
+				request.Get("input").Type != gjson.String || gjson.Get(request.Get("input").String(), "conversation").String() != "task data" ||
+				len(questions) != 2 || routeName == "route_1" || !regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString(routeName) ||
+				route.Get("type").String() != "choice" || criteria.Get("later").Type != gjson.String || criteria.Get("later").String() != "" || criteria.Get("now").String() != "Act now" ||
+				readiness.Get("type").String() != "noul" || !reflect.DeepEqual(readiness.Get("criteria").Value(), gjson.Parse(`{"true_description":"Ready","false_description":"Still waiting"}`).Value()) {
+				t.Errorf("Gemini request=%s", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"answers":{%q:{"type":"choice","choice":"now"},"route_1":{"type":"noul","noul":0.75}},"usage":{"total_input_tokens":13,"total_output_tokens":2}}`, routeName)
+		}))
+		env := setupProxyTestEnv(t, []testChannel{{
+			name: "gemini", authType: model.AuthTypeSystemOne, apiKey: "gemini-key",
+			modelEntries: []model.ModelEntry{{Model: "decision-auto", RedirectModel: "gemini-decision-1"}},
+		}}, map[int]string{0: upstream.URL})
+		response := doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+			"model":"decision-auto","state":{"conversation":"task data"},"questions":{
+				"route:1":{"type":"choice","instructions":"Select a route","criteria":{"later":null,"now":"Act now"}},
+				"route_1":{"type":"noul","instructions":"Check readiness","criteria":{"true":"Ready","false":"Still waiting"}}
+			}
+		}`), nil)
+		result := gjson.Parse(response.Body.String())
+		if response.Code != http.StatusOK || result.Get("model").String() != "gemini-decision-1" || len(result.Get("answers").Map()) != 2 ||
+			result.Get("answers.route:1.choice").String() != "now" || result.Get("answers.route_1.noul").Float() != 0.75 ||
+			result.Get("usage.input_tokens").Int() != 13 || result.Get("usage.output_tokens").Int() != 2 {
+			t.Fatalf("Gemini response status=%d body=%s", response.Code, response.Body.String())
+		}
+		entry := waitForProxyLog(t, env, "decision-auto")
+		if entry.ClientProtocol != util.ProtocolSystemOne || entry.UpstreamProtocol != util.ProtocolSystemOne ||
+			entry.ActualModel != "gemini-decision-1" || entry.ResponseModel != "gemini-decision-1" || entry.InputTokens != 13 || entry.OutputTokens != 2 {
+			t.Fatalf("Gemini decision log=%+v", entry)
+		}
+	})
+
+	t.Run("OpenAI", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/decisions" || r.Header.Get("Authorization") != "Bearer openai-key" || r.Header.Get("X-Goog-Api-Key") != "" {
+				t.Errorf("OpenAI wire: %s %s headers=%v", r.Method, r.URL, r.Header)
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			request := gjson.ParseBytes(body)
+			questions := request.Get("questions")
+			choice := questions.Get(`#(name=="route")`)
+			score := questions.Get(`#(name=="rank")`)
+			predicate := questions.Get(`#(name=="ready")`)
+			if request.Get("model").String() != "gpt-6-luna" || request.Get("state").Exists() || request.Get("input").String() != "task data" ||
+				!questions.IsArray() || len(questions.Array()) != 3 ||
+				choice.Get("type").String() != "choice" || choice.Get(`choices.#(value=="now").description`).String() != "Act now" ||
+				score.Get("type").String() != "score" || !reflect.DeepEqual(score.Get("levels.#.label").Value(), []any{"Second alphabetically", "First alphabetically"}) ||
+				!reflect.DeepEqual(predicate.Value(), gjson.Parse(`{"name":"ready","type":"predicate","instructions":"Check readiness"}`).Value()) {
+				t.Errorf("OpenAI request=%s", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"model":"gpt-6-luna-served","answers":[
+				{"name":"ready","type":"predicate","probability":0.75},
+				{"name":"route","type":"choice","choice":"now","probabilities":[{"value":"later","probability":0.2},{"value":"now","probability":0.8}]},
+				{"name":"rank","type":"score","score":1,"probabilities":[{"value":1,"label":"First alphabetically","probability":0.7},{"value":0,"label":"Second alphabetically","probability":0.3}]}
+			],"usage":{"input_tokens":14,"output_tokens":2,"input_tokens_details":{"cached_tokens":8}}}`)
+		}))
+		env := setupProxyTestEnv(t, []testChannel{{
+			name: "openai", authType: model.AuthTypeSystemOne, apiKey: "openai-key",
+			modelEntries: []model.ModelEntry{{Model: "decision-auto", RedirectModel: "gpt-6-luna"}},
+		}}, map[int]string{0: upstream.URL})
+		response := doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+			"model":"decision-auto","state":"task data","questions":{
+				"route":{"type":"choice","instructions":"Select a route","criteria":{"later":"Wait","now":"Act now"}},
+				"rank":{"type":"score","instructions":"Rank the task","criteria":["Second alphabetically","First alphabetically"]},
+				"ready":{"type":"noul","instructions":"Check readiness"}
+			}
+		}`), nil)
+		result := gjson.Parse(response.Body.String())
+		if response.Code != http.StatusOK || result.Get("model").String() != "gpt-6-luna-served" ||
+			!reflect.DeepEqual(result.Get("answers.route.probabilities").Value(), gjson.Parse(`{"later":0.2,"now":0.8}`).Value()) || result.Get("answers.route.choice").String() != "now" ||
+			!reflect.DeepEqual(result.Get("answers.rank.probabilities").Value(), gjson.Parse(`{"0":0.3,"1":0.7}`).Value()) ||
+			result.Get("answers.ready.type").String() != "noul" || result.Get("answers.ready.noul").Float() != 0.75 {
+			t.Fatalf("OpenAI response status=%d body=%s", response.Code, response.Body.String())
+		}
+		entry := waitForProxyLog(t, env, "decision-auto")
+		if entry.ClientProtocol != util.ProtocolSystemOne || entry.UpstreamProtocol != util.ProtocolSystemOne || entry.ActualModel != "gpt-6-luna" ||
+			entry.ResponseModel != "gpt-6-luna-served" || entry.InputTokens != 6 || entry.OutputTokens != 2 || entry.CacheReadInputTokens != 8 ||
+			math.Abs(entry.Cost-0.00000068) > 1e-12 {
+			t.Fatalf("OpenAI decision log=%+v", entry)
+		}
+
+		response = doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+			"model":"decision-auto","state":"task data","questions":{"region":{"type":"box","instructions":"Find an object"}}
+		}`), nil)
+		if response.Code != http.StatusBadRequest || calls.Load() != 1 {
+			t.Fatalf("unsupported OpenAI question status=%d upstream calls=%d body=%s", response.Code, calls.Load(), response.Body.String())
+		}
+	})
+
+	t.Run("unsupported question falls through but blocked input does not", func(t *testing.T) {
+		t.Parallel()
+		var geminiCalls, jevCalls atomic.Int32
+		gemini := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			geminiCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"answers":{},"prompt_feedback":{"block_reason":"safety"}}`)
+		}))
+		jev := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			jevCalls.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			if gjson.GetBytes(body, "questions.region.type").Str != "box" {
+				t.Errorf("unexpected fallback request: %s", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"answers":{"region":{"type":"box","box":[0,0,1,1]}}}`)
+		}))
+		env := setupProxyTestEnv(t, []testChannel{
+			{name: "gemini", authType: model.AuthTypeSystemOne, priority: 100, modelEntries: []model.ModelEntry{{Model: "decision-auto", RedirectModel: "gemini-decision-1"}}},
+			{name: "jev", authType: model.AuthTypeSystemOne, priority: 50, modelEntries: []model.ModelEntry{{Model: "decision-auto", RedirectModel: "jev-latest"}}},
+		}, map[int]string{0: gemini.URL, 1: jev.URL})
+		w := doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+			"model":"decision-auto","state":"test","questions":{"region":{"type":"box","instructions":"Find an object"}}
+		}`), nil)
+		if w.Code != http.StatusOK || geminiCalls.Load() != 0 || jevCalls.Load() != 1 {
+			t.Fatalf("unsupported question status=%d Gemini=%d Jev=%d", w.Code, geminiCalls.Load(), jevCalls.Load())
+		}
+		w = doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+			"model":"decision-auto","state":"test","questions":{"ready":{"type":"noul","instructions":"Ready?"}}
+		}`), nil)
+		if w.Code != http.StatusBadRequest || geminiCalls.Load() != 1 || jevCalls.Load() != 1 {
+			t.Fatalf("blocked input status=%d Gemini=%d Jev=%d body=%s", w.Code, geminiCalls.Load(), jevCalls.Load(), w.Body.String())
+		}
+	})
+
+	t.Run("Aliyun fallback", func(t *testing.T) {
+		t.Parallel()
+		var openAICalls, aliyunCalls atomic.Int32
+		openAI := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			openAICalls.Add(1)
+			if r.URL.Path != "/v1/decisions" || r.Header.Get("Authorization") != "Bearer openai-key" {
+				t.Errorf("OpenAI wire: %s %s headers=%v", r.Method, r.URL, r.Header)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"answers":[{"name":"rank","type":"score"}],"usage":{"input_tokens":10,"output_tokens":2}}`)
+		}))
+		aliyun := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			aliyunCalls.Add(1)
+			if r.URL.Path != "/compatible-mode/v1/systemone" || r.Header.Get("Authorization") != "Bearer aliyun-key" {
+				t.Errorf("Aliyun wire: %s %s headers=%v", r.Method, r.URL, r.Header)
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			request := gjson.ParseBytes(body)
+			state := request.Get("state")
+			if request.Get("model").String() != "decision-model" || request.Get("input").Exists() || state.Type != gjson.String ||
+				gjson.Get(state.String(), "conversation").String() != "task data" ||
+				!reflect.DeepEqual(request.Get("questions.rank").Value(), gjson.Parse(`{"type":"score","instructions":"Rank the task","criteria":["Easy","Hard"]}`).Value()) {
+				t.Errorf("Aliyun request after fallback=%s", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"model":"decision-model","answers":{"rank":{"type":"score","probabilities":{"0":0.2,"1":0.8}}},"usage":{"input_tokens":12}}`)
+		}))
+		env := setupProxyTestEnv(t, []testChannel{
+			{name: "openai", authType: model.AuthTypeSystemOne, apiKey: "openai-key", priority: 100, modelEntries: []model.ModelEntry{{Model: "decision-auto", RedirectModel: "gpt-6-luna"}}},
+			{name: "aliyun", authType: model.AuthTypeSystemOne, apiKey: "aliyun-key", priority: 50, modelEntries: []model.ModelEntry{{Model: "decision-auto", RedirectModel: "decision-model"}}},
+		}, map[int]string{0: openAI.URL, 1: aliyun.URL})
+		response := doProxyRequest(t, env.engine, "/v1/systemone", json.RawMessage(`{
+			"model":"decision-auto","state":{"conversation":"task data"},
+			"questions":{"rank":{"type":"score","instructions":"Rank the task","criteria":["Easy","Hard"]}}
+		}`), nil)
+		if response.Code != http.StatusOK || gjson.Get(response.Body.String(), "answers.rank.probabilities.1").Float() != 0.8 || openAICalls.Load() != 1 || aliyunCalls.Load() != 1 {
+			t.Fatalf("fallback status=%d calls OpenAI=%d Aliyun=%d body=%s", response.Code, openAICalls.Load(), aliyunCalls.Load(), response.Body.String())
+		}
+	})
+}
+
+/**
  * @brief 验证 Gemini 与 Antigravity 过滤通知的输出顺序、失败终态和计费
  * @param t 测试上下文
  */

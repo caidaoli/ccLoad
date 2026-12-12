@@ -41,7 +41,7 @@ Tag 形状固定：
    python3 scripts/codex_profile.py --check
    ```
 
-   已授权发布时改用 `python3 scripts/claude_profile.py --apply`。脚本只静态读取 PATH 中 `claude` 指向的本地原生安装，不执行客户端、不联网下载、不安装或升级 Claude。需要指定已核实的本地安装时可传 `--claude /absolute/path/to/claude`。当前识别已验证的 darwin-arm64 原生布局（2.1.312 / 2.1.314）；其他布局或脚本包装器按不支持处理，不执行它们来探测版本。
+   已授权发布时改用 `python3 scripts/claude_profile.py --apply`。脚本只静态读取 PATH 中 `claude` 指向的本地原生安装，不执行客户端、不联网下载、不安装或升级 Claude。需要指定已核实的本地安装时可传 `--claude /absolute/path/to/claude`。当前识别已验证的 darwin-arm64 原生布局，包括内嵌 JavaScript（2.1.312 / 2.1.314）和 Bun AOT（2.1.346）。AOT 版按常量表顺序定位 SDK 版本，校验 Stainless 请求头对象，并交叉核对 CLI 与 Node 版本。其他布局或脚本包装器按不支持处理，不执行它们来探测版本。
 
    仅当提取到同一安装中无歧义的 CLI / Stainless SDK / Node 兼容版本，且 CLI 与内置基线同主版本并更高时，才原子更新 `internal/app/anthropic_wire.go` 的三个软件版本常量。相同或更旧版本保持不动；找不到安装、格式不支持或提取有歧义时报告原因并沿用已有基线，禁止猜测缺失值。宿主机 OS/Arch 不进入账号指纹。源码常量异常或写入失败属于错误，修复后再继续。
 

@@ -30,6 +30,7 @@ type requestContext struct {
 	nonStreamTimeout              time.Duration
 	responsesSSEUpstreamNonStream bool
 	responsesCompaction           *responsesCompactionRequest
+	decision                      *systemOneTranslation ///< 本次原生 Decisions 请求与下游题名的对应关系。
 	openCodeFree                  bool
 	accioOAuth                    bool
 	qoderOAuth                    bool

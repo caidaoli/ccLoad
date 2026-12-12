@@ -60,10 +60,13 @@ var reasoningDepthCriteria = map[string]string{
 	"max":   "Subtle correctness (concurrency, security, protocol edge cases), repeated failed attempts, or deep multi-system investigation",
 }
 
+/**
+ * @brief System One 和 Gemini 共用的命名题目内容。
+ */
 type systemOneQuestion struct {
-	Type         string          `json:"type"`
-	Instructions string          `json:"instructions"`
-	Criteria     json.RawMessage `json:"criteria"`
+	Type         string          `json:"type"`               ///< 题型。
+	Instructions string          `json:"instructions"`       ///< 判断指令。
+	Criteria     json.RawMessage `json:"criteria,omitempty"` ///< 评分标准或选项，二元题可省略。
 }
 
 // Levels from high upward, or nil without xhigh: then an answer above high

@@ -414,10 +414,15 @@ func (s *Session) walkObject(members []jsonMember, restore bool, parent jsonCont
 			key == "arguments" || key == "output" && event == "function_call_output" || key == "content" && role == "tool" {
 			ctx.data = true
 		}
-		if !ctx.data && (protocolKeys[key] || identifierKey(key)) {
+		// System One 的题名可与协议字段同名。Decisions 的选项值还会成为概率表的键。
+		if restore && parent.root && key == "answers" && child.IsObject() {
+			ctx.data, ctx.textKeys = true, true
+		}
+		questionName := depth == 1 && parent.key == "questions" && child.IsObject()
+		if !ctx.data && !questionName && (protocolKeys[key] || identifierKey(key)) {
 			continue
 		}
-		if !ctx.data && (key == "image_url" || key == "input_audio" || key == "audio" && child.IsObject() || key == "source" && child.IsObject() && isBinarySource(child)) {
+		if !ctx.data && !questionName && (key == "image_url" || key == "input_audio" || key == "audio" && child.IsObject() || key == "source" && child.IsObject() && isBinarySource(child)) {
 			continue
 		}
 		if err := s.walk(child, restore, ctx, p, depth+1); err != nil {

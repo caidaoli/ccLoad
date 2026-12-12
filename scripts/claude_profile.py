@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read a local native Claude installation without executing it or using the network.
 
-Only the darwin-arm64 static layout verified in Claude Code 2.1.312/2.1.314 is recognized.
+Recognizes the bundled JavaScript and Bun AOT layouts verified on darwin-arm64.
 Changed or ambiguous layouts keep the existing complete software baseline.
 """
 
@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 
@@ -36,10 +37,12 @@ PATTERNS = {
         + IDENTIFIER + rb'),"X-Stainless-OS":[^{}\x00]{1,512}'
         rb'"X-Stainless-Runtime":"node","X-Stainless-Runtime-Version":([^}\x00]{1,128})}'
     ),
-    "node report": re.compile(rb"nodejsVersion\x00(" + VERSION + rb")\x00wordSize\x00"),
     "node agent": re.compile(
         rb"bun/" + VERSION + rb" npm/\? node/v(" + VERSION + rb") darwin arm64\x00"
     ),
+}
+NODE_PATTERNS = {
+    "node report": re.compile(rb"nodejsVersion\x00(" + VERSION + rb")\x00wordSize\x00"),
     "node headers URL": re.compile(
         rb"headersUrl\x00https://nodejs\.org/download/release/v("
         + VERSION + rb")/node-v(" + VERSION + rb")-headers\.tar\.gz\x00"
@@ -96,10 +99,93 @@ def native_image(path, product):
             yield data
 
 
+def aot_profile(data, start):
+    """Read the Bun AOT literal pool and object shapes verified in Claude Code 2.1.346."""
+    if (data[:8] != b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" or start + 0x240 > len(data)
+            or data.find(b"BUNAOT01", start + 8) != -1
+            or any(pattern.search(data) for pattern in PATTERNS.values())):
+        raise UnknownProfile("unsupported or ambiguous Claude AOT image")
+    size, = struct.unpack_from("<Q", data, start + 0x28)
+    if size < 0x240 or start + size > len(data):
+        raise UnknownProfile("invalid Bun AOT metadata size")
+
+    def section(field):
+        offset, length = struct.unpack_from("<II", data, start + field)
+        if offset < 0x240 or offset + length > size:
+            raise UnknownProfile("invalid Bun AOT section")
+        return start + offset, length
+
+    strings, string_size = section(0xD8)
+    literals, literal_size = section(0xE8)
+    names, name_size = section(0xF8)
+    shapes, shape_size = section(0x120)
+    count, = struct.unpack_from("<I", data, start + 0x23C)
+    if count * 4 > literal_size:
+        raise UnknownProfile("truncated Bun AOT literal table")
+
+    # Literal descriptors reserve 7 low bits for length. Property names use
+    # 8 bits and have an additional hash word. Both offsets use the same pool.
+    def read_string(position, bits):
+        entry, = struct.unpack_from("<I", data, position)
+        offset, length = entry >> bits, entry & ((1 << bits) - 1)
+        if offset + length > string_size:
+            raise UnknownProfile("invalid Bun AOT string offset")
+        return data[strings + offset:strings + offset + length]
+
+    def literal(index):
+        return read_string(literals + index * 4, 7)
+
+    # Match the SDK's ordered platform constants, not neighboring bytes in
+    # the deduplicated pool, which also contains versions of unrelated packages.
+    platforms = (b"browser:", b"other:", b"x32", b"OpenBSD", b"MacOS", b"Other:", b"FreeBSD")
+    anchors = {
+        "CLI": re.compile(rb"(" + VERSION + rb") \(Claude Code\)"),
+        "CLI UA": re.compile(rb"claude-cli/(" + VERSION + rb") \(external, "),
+        "node agent": re.compile(rb"node_version:(" + VERSION + rb")"),
+    }
+    seen = {}
+    for i in range(count):
+        value = literal(i)
+        for name, pattern in anchors.items():
+            match = pattern.fullmatch(value)
+            if match and seen.setdefault(name, match[1]) != match[1]:
+                raise UnknownProfile("conflicting AOT " + name + " versions")
+        if value != b"other_request_refused":
+            continue
+        # In this layout the SDK version precedes the platform labels and
+        # 17 config/identity literals, followed by the SDK's User-Agent prefix.
+        if i + 26 >= count or "SDK" in seen:
+            raise UnknownProfile("incomplete or ambiguous AOT SDK constants")
+        sdk = literal(i + 1)
+        if (not re.fullmatch(VERSION, sdk)
+                or tuple(literal(i + j) for j in range(2, 9)) != platforms
+                or literal(i + 26) != b"anthropic-sdk-typescript/"):
+            raise UnknownProfile("unrecognized AOT SDK constants")
+        seen["SDK"] = sdk
+    if "SDK" not in seen or not anchors.keys() <= seen.keys():
+        raise UnknownProfile("missing Claude AOT version anchors")
+    if seen["CLI"] != seen["CLI UA"]:
+        raise UnknownProfile("inconsistent AOT CLI and User-Agent versions")
+
+    # The six sorted properties of the Stainless header object reference
+    # name IDs, not offsets into the string pool.
+    headers = [b"X-Stainless-" + key for key in (
+        b"Arch", b"Lang", b"OS", b"Package-Version", b"Runtime", b"Runtime-Version"
+    )]
+    shape = re.compile(rb"\x06\0\0\0\x01\0\0\0.{8}((?:...\x20.{8}){6})", re.DOTALL)
+    for match in shape.finditer(data, shapes, shapes + shape_size):
+        ids = [key & 0xFFFFFF for key, in struct.iter_unpack("<I8x", match[1])]
+        if max(ids) < name_size // 8 and [read_string(names + i * 8, 8) for i in ids] == headers:
+            return seen
+    raise UnknownProfile("missing AOT Stainless header object")
+
+
 def extract_profile(path):
     with native_image(path, "Claude") as data:
-        seen = {}
-        for name, pattern in PATTERNS.items():
+        start = data.find(b"BUNAOT01")
+        seen = aot_profile(data, start) if start >= 0 else {}
+        patterns = NODE_PATTERNS if start >= 0 else {**PATTERNS, **NODE_PATTERNS}
+        for name, pattern in patterns.items():
             for match in pattern.finditer(data):
                 value = match[1]
                 if name in ("SDK", "node header"):
@@ -113,7 +199,7 @@ def extract_profile(path):
                 seen[name] = value
             if name not in seen:
                 raise UnknownProfile("missing recognized " + name + " anchor")
-        if seen["SDK"] != seen["node header"]:
+        if "node header" in seen and seen["SDK"] != seen["node header"]:
             raise UnknownProfile("SDK node header differs from package version bindings")
         if len({seen["node report"], seen["node agent"], seen["node headers URL"]}) != 1:
             raise UnknownProfile("inconsistent embedded node compatibility versions")

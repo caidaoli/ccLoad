@@ -36,6 +36,35 @@ func privacyRequest(t *testing.T, env *proxyTestEnv, path string, body any) *htt
 	return recorder
 }
 
+/**
+ * @brief 决策题名与协议字段重名时仍遮蔽指令，OpenAI 选项回映后按原值索引概率。
+ * @param t 测试上下文。
+ */
+func TestPrivacySystemOneDecisionOptions(t *testing.T) {
+	t.Parallel()
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		q := gjson.GetBytes(body, "questions.0")
+		value := q.Get("choices.0.value").Str
+		if value == "" || bytes.Contains(body, []byte("private-route")) || bytes.Contains(body, []byte("private-task")) {
+			t.Errorf("decision request was not masked: %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"answers":[{"name":"effort","type":"choice","choice":%q,"probabilities":[{"value":%q,"probability":0.9},{"value":"public","probability":0.1}]}]}`, value, value)
+	}))
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{
+		name: "decision", models: "gpt-6-luna", authType: model.AuthTypeSystemOne,
+	}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["private-route","private-task"]}`})
+	w := privacyRequest(t, env, "/v1/systemone", json.RawMessage(`{
+		"model":"gpt-6-luna","state":"test",
+		"questions":{"effort":{"type":"choice","instructions":{"task":"private-task"},"criteria":{"private-route":null,"public":"Other"}}}
+	}`))
+	answer := gjson.GetBytes(w.Body.Bytes(), "answers.effort")
+	if w.Code != http.StatusOK || answer.Get("choice").Str != "private-route" || answer.Get("probabilities.private-route").Float() != 0.9 {
+		t.Fatalf("decision status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestPrivacyProxyHTTPHotReloadAndProtocolConversion(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"
