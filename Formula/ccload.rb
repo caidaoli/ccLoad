@@ -1,28 +1,28 @@
 class Ccload < Formula
   desc "Multi-protocol AI API gateway"
   homepage "https://github.com/caidaoli/ccLoad"
-  version "5.2.0"
+  version "5.3.0"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/caidaoli/ccLoad/releases/download/v#{version}/ccload-darwin-arm64"
-      sha256 "cf831f84e15d605e879fe47a32714cca87fff23c0044b8b5ea2733a798184315"
+      sha256 "cfe78b041ac5f45d2882e1c58cb660d0f1e82657e62beb78d905765642ac1fe7"
     end
     on_intel do
       url "https://github.com/caidaoli/ccLoad/releases/download/v#{version}/ccload-darwin-amd64"
-      sha256 "76b211546bb1606675d14ad9549197255a4f7a95b1a7a14a10cdcaba8d5df47a"
+      sha256 "698444cb8e60da1477565dff572b64448364bab15e1f4037ad12b5f290cdd325"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/caidaoli/ccLoad/releases/download/v#{version}/ccload-linux-arm64"
-      sha256 "6ce5020c6304cced16538acfa89bb48cd350edabc1cb8e864464dd8b7c478784"
+      sha256 "36027df555dfcb3a4c1c53792fa7e1e3d10c0dbf8106a209292577907b851e72"
     end
     on_intel do
       url "https://github.com/caidaoli/ccLoad/releases/download/v#{version}/ccload-linux-amd64"
-      sha256 "b2448a5870c3a32dc35bf034fcb17e045e7989c54036bb6a9986b243d4432d33"
+      sha256 "61f3001d601635d0e4a3f41cc6a8be8c25b8f33321ab188e5bd6258e73dfbbd6"
     end
   end
 
