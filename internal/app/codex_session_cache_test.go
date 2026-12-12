@@ -387,6 +387,14 @@ func TestBuildProxyRequest_CodexIdentityHeadersAndTurnState(t *testing.T) {
 			want: map[string]string{"User-Agent": "codex-tui/9.9.9", "Originator": "codex-tui", "Version": "9.9.9"},
 		},
 		{
+			name: "codex exec preserves explicit version and pairs originator",
+			client: http.Header{
+				"User-Agent": []string{"codex_exec/0.177.1"},
+				"Version":    []string{"0.177.1"},
+			},
+			want: map[string]string{"User-Agent": "codex_exec/0.177.1", "Originator": "codex_exec", "Version": "0.177.1"},
+		},
+		{
 			name: "cli originator pairs with user agent and missing version stays absent",
 			client: http.Header{
 				"User-Agent": []string{"codex_cli_rs/0.150.0 (Ubuntu 22.4.0; x86_64) xterm-256color"},

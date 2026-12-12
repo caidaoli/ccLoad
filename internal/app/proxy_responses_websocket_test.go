@@ -8148,11 +8148,15 @@ func TestResponsesWebsocketRetryableErrorReplaysTranscriptToNativeFallback(t *te
 func TestNativeCodexWebsocketRejectedHandshakeFallsBackToSameChannelHTTP(t *testing.T) {
 	t.Parallel()
 
+	const clientUserAgent = "codex_exec/0.177.1 (Mac OS 27.2.1; arm64) unknown (codex_exec; 0.177.1)"
 	var websocketCalls atomic.Int32
 	var httpCalls atomic.Int32
 	longInputID := strings.Repeat("fallback-item-", 8)
 	longCollisionID := strings.Repeat("a", codexInputItemIDLimit-2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != clientUserAgent || r.Header.Get("Originator") != "codex_exec" || r.Header.Values("Version") != nil {
+			t.Errorf("%s changed codex exec identity: User-Agent=%q Originator=%q Version=%q", r.Method, r.UserAgent(), r.Header.Get("Originator"), r.Header.Values("Version"))
+		}
 		if websocket.IsWebSocketUpgrade(r) {
 			websocketCalls.Add(1)
 			if got := r.Header.Get("X-Codex-Window-Id"); got != "" {
@@ -8253,6 +8257,8 @@ func TestNativeCodexWebsocketRejectedHandshakeFallsBackToSameChannelHTTP(t *test
 		env.engine,
 		"test-api-key",
 		http.Header{
+			"User-Agent":                            []string{clientUserAgent},
+			"Originator":                            []string{"codex_exec"},
 			"OpenAI-Beta":                           []string{"other-feature"},
 			"X-Codex-Turn-State":                    []string{"turn-state"},
 			"X-Codex-Window-Id":                     []string{"019a3c5e-7f21-7c3a-9b4d-2f6e8a1c0d11:0"},

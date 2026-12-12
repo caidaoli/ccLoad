@@ -67,6 +67,7 @@
 
 ## Codex
 
+- **官方客户端识别**：`codex exec` 的 `codex_exec/` 与 `codex-tui/` 同属官方 UA。HTTP 和 WebSocket 保留客户端 UA 与 `Version`，缺少 `Version` 时不补写，`Originator` 与 UA 首段配对。原生协议优先、多代理转换和可选的 429 映射共用此识别规则。
 - HTTP 与 WebSocket 保留 Codex 重复的排除头，并按最终渠道规则处理 beta、thread 和排除头。WebSocket 的 `Window-Id` 仍由渠道规则显式提供。参照 CLIProxyAPI `b2e9927fc`。
 - **原生 Responses 推理等级**（`codex_wire.go`，参照 CLIProxyAPI `f03f4cd8b0825cc71a7eb5c85c876668160a36e3`）：仅 Codex OAuth 的 HTTP/WS 共用最终化按实际上游模型的已知等级校验顶层 `reasoning.effort` 及每条 `input[].type=configuration_update` 的等级，不合并或提升中途配置。支持的值保留；不支持的 `none` 取最低可用档，其他已知档位沿用最近等级裁剪。原生正文中的 `auto` 沿用上游兼容策略映射到 medium 再按能力裁剪，不能删除更新项的 effort 而丢掉这次变更；该策略不代表模型默认等级。模型名 `(auto)` 后缀仍在此前删除基线 effort、交回默认行为。保留 reasoning 的其他字段；缺失字段、未知模型/能力和未知等级字符串不补默认值；API Key 原生 Responses 不应用此规则。处理早于渠道 BodyRules，显式规则仍可覆盖。
 
