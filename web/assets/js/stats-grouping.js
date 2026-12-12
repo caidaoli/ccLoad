@@ -134,9 +134,9 @@
   }
 
   /**
-   * @brief 按渠道聚合请求筛选返回的全部条目，保留无成功请求的渠道。
+   * @brief 只展示有可见模型的渠道，渠道汇总仍计入该渠道的全部请求。
    * @param entries 请求筛选返回的模型统计
-   * @param hideZeroSuccess 是否隐藏无成功请求的模型明细
+   * @param hideZeroSuccess 是否隐藏无成功请求的模型和渠道
    * @return 首次出现顺序的渠道汇总，每组携带可见的模型明细
    * @details 峰值 RPM 取后端合并后的渠道值，平均与最近 RPM 按模型相加。
    */
@@ -148,9 +148,13 @@
       groups.get(key).push(entry);
     }
 
-    return [...groups.values()].map(models => {
+    const visibleGroups = [];
+    for (const models of groups.values()) {
+      const visibleModels = getVisibleStatsModels(models, hideZeroSuccess);
+      if (visibleModels.length === 0) continue;
+
       const first = models[0];
-      return {
+      visibleGroups.push({
         ...aggregateStatsEntries(models),
         channel_id: first.channel_id,
         channel_name: first.channel_name,
@@ -162,9 +166,10 @@
         avg_rpm: models.reduce((sum, entry) => sum + (entry.avg_rpm || 0), 0),
         recent_rpm: models.reduce((sum, entry) => sum + (entry.recent_rpm || 0), 0),
         health_timeline: mergeHealthTimelines(models.map(entry => entry.health_timeline)),
-        models: getVisibleStatsModels(models, hideZeroSuccess)
-      };
-    });
+        models: visibleModels
+      });
+    }
+    return visibleGroups;
   }
 
   return {

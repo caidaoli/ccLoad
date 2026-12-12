@@ -29,7 +29,7 @@ test('渠道分组按 channel_id 聚合，保持首次出现顺序并保留组�
   assert.equal(groups[0].channel_name, 'beta');
 });
 
-test('隐藏零成功模型只改变明细，保留所有渠道、健康时间线与请求计数', () => {
+test('隐藏零成功模型时隐藏全失败渠道，混合渠道的健康时间线和请求计数仍包含失败请求', () => {
   const entries = [
     { channel_id: 1, model: 'working', success: 8, total: 8, health_timeline: [point(100, 8, 0)] },
     { channel_id: 1, model: 'failing', success: 0, error: 2, total: 2, health_timeline: [point(100, 0, 2)] },
@@ -37,14 +37,16 @@ test('隐藏零成功模型只改变明细，保留所有渠道、健康时间�
   ];
 
   const visibleGroups = groupStatsByChannel(entries, true);
-  assert.deepEqual(visibleGroups.map(group => group.models.map(entry => entry.model)), [['working'], []]);
-  assert.deepEqual(
-    visibleGroups.map(({ models, ...summary }) => summary),
-    groupStatsByChannel(entries).map(({ models, ...summary }) => summary)
-  );
-  const [mixed, failed] = visibleGroups;
+  assert.deepEqual(visibleGroups.map(group => group.channel_id), [1]);
+  const [mixed] = visibleGroups;
+  assert.deepEqual(mixed.models.map(entry => entry.model), ['working']);
   assert.equal(mixed.total, 10);
   assert.equal(mixed.health_timeline[0].rate, 0.8);
+  const [unfiltered, failed] = groupStatsByChannel(entries, false);
+  assert.deepEqual(unfiltered.models.map(entry => entry.model), ['working', 'failing']);
+  assert.deepEqual(mixed, { ...unfiltered, models: [entries[0]] });
+  assert.equal(failed.channel_id, 2);
+  assert.deepEqual(failed.models.map(entry => entry.model), ['only-failing']);
   assert.equal(failed.error, 5);
   assert.equal(failed.health_timeline[0].error, 5);
   assert.deepEqual(getVisibleStatsModels(entries, true).map(entry => entry.model), ['working']);

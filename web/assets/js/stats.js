@@ -363,18 +363,15 @@
     }
 
     /**
-     * @brief 渲染渠道汇总行首列，仅在有可见模型时提供折叠按钮。
+     * @brief 渲染渠道汇总行首列。
      * @param group 渠道汇总
      * @param collapsed 模型子行是否已折叠
-     * @param hasModels 渠道是否有通过显示筛选的模型
-     * @return 渠道名称、健康条和可选折叠按钮的 HTML
+     * @return 渠道名称、健康条和折叠按钮的 HTML
      */
-    function buildStatsChannelCell(group, collapsed, hasModels) {
+    function buildStatsChannelCell(group, collapsed) {
       const name = group.channel_name || '';
       const authType = group.channel_auth_type || 'api_key';
-      const toggle = hasModels
-        ? `<button type="button" class="stats-tree-toggle" aria-expanded="${!collapsed}" aria-label="${escapeHtml(t('stats.toggleChannelModels', { name }))}">${STATS_CHEVRON_SVG}</button>`
-        : '<span class="stats-tree-toggle" aria-hidden="true"></span>';
+      const toggle = `<button type="button" class="stats-tree-toggle" aria-expanded="${!collapsed}" aria-label="${escapeHtml(t('stats.toggleChannelModels', { name }))}">${STATS_CHEVRON_SVG}</button>`;
       const multiplier = buildCornerMultiplierBadge(group.cost_multiplier_min, group.cost_multiplier_max);
       const successRate = group.total > 0 ? group.success / group.total : 0;
 
@@ -475,7 +472,7 @@
             channelId: channelKey,
             labelCellClass: 'stats-col-tree mobile-card-no-label',
             labelCellMobileLabel: t('stats.channelName'),
-            labelCell: buildStatsChannelCell(group, collapsed, models.length > 0),
+            labelCell: buildStatsChannelCell(group, collapsed),
             ...buildStatsMetricFields(group, formatEntryRpm(group, isToday), true)
           });
 
@@ -532,7 +529,7 @@
         collapsedStatsChannels.delete(channelKey);
       }
 
-      channelRow.querySelector('.stats-tree-toggle')?.setAttribute('aria-expanded', String(!collapsed));
+      channelRow.querySelector('.stats-tree-toggle').setAttribute('aria-expanded', String(!collapsed));
       let row = channelRow.nextElementSibling;
       while (row && row.classList.contains('stats-model-row')) {
         row.hidden = collapsed;
@@ -545,7 +542,7 @@
      * @return 能折叠或展开的渠道行
      */
     function getExpandableStatsChannelRows() {
-      return [...document.querySelectorAll('#stats_tbody .stats-channel-row:has(button.stats-tree-toggle)')];
+      return [...document.querySelectorAll('#stats_tbody .stats-channel-row')];
     }
 
     function isStatsChannelExpanded(channelRow) {
@@ -1107,7 +1104,7 @@ ${t('stats.tooltipCost')}: ${formatCost(point.cost)}`;
 
           // 点击渠道行（链接以外区域或折叠按钮）折叠/展开其模型
           const channelRow = e.target.closest('.stats-channel-row');
-          if (channelRow?.querySelector('button.stats-tree-toggle') && !e.target.closest('a')) {
+          if (channelRow && !e.target.closest('a')) {
             toggleStatsChannel(channelRow);
           }
         });
