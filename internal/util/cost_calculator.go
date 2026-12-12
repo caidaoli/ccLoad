@@ -657,6 +657,7 @@ func isOpenAIModel(model string) bool {
 // 来源：OpenAI 官方 Pricing 页 Priority 表；GPT-6 模型页另明确支持 Fast/Flex。
 // 注意：gpt-5.4-pro 虽在表中出现但价格列为空，不算支持。
 var serviceTierModels = map[string]bool{
+	"gpt-6.3-astra":     true,
 	"gpt-6.2-astra":     true,
 	"gpt-6.2-sol":       true,
 	"gpt-6-astra":       true,
@@ -734,10 +735,10 @@ const (
  * @param model 计费模型名，可带日期快照后缀
  * @param serviceTier 上游响应的 service_tier；default/standard/空为标准价
  * @param rateCard API 或 Codex OAuth 的倍率价目
- * @param billedAt 计费时刻，仅用于判定 GPT-6.2 API Ultrafast 优惠期
+ * @param billedAt 计费时刻，仅用于判定 API Ultrafast 优惠期
  * @return 倍率；白名单外模型或标准档返回 1
  * @details Codex 的 auto 按 Fast 计费；priority 与 fast 使用相同官方倍率；flex=0.5x。
- * API 价目的 Ultrafast 按项目计费规则统一为 6x，GPT-6.2 在官方优惠期内为 3x。
+ * API 价目的 Ultrafast 默认 6x，GPT-6.2 优惠期内为 3x；项目约定 GPT-6.3 Astra 沿用 GPT-6.2 Astra 的全部倍率。
  * GPT-6.2 Astra/Sol 的订阅内 Fast 和 Ultrafast 分别为 2x、6x（https://learn.chatgpt.com/docs/pricing#speed-multipliers）。
  * https://developers.openai.com/codex/speed （2026-10-12）、
  * https://developers.openai.com/api/docs/pricing （2026-11-18）
@@ -750,20 +751,21 @@ func OpenAIServiceTierMultiplier(model, serviceTier string, rateCard OpenAIRateC
 	if !modelSupportsTier(model) {
 		return 1.0
 	}
-	gpt62 := strings.HasPrefix(strings.ToLower(model), "gpt-6.2-")
+	lowerModel := strings.ToLower(model)
+	usesGPT62Rates := strings.HasPrefix(lowerModel, "gpt-6.2-") || strings.HasPrefix(lowerModel, "gpt-6.3-astra")
 	switch serviceTier {
 	case "ultrafast":
 		switch {
-		case rateCard == OpenAIRateCardCodexAllowance && !gpt62:
+		case rateCard == OpenAIRateCardCodexAllowance && !usesGPT62Rates:
 			return 8.0
-		case rateCard == OpenAIRateCardAPI && gpt62 && billedAt.Before(gpt62UltrafastPromoEnd):
+		case rateCard == OpenAIRateCardAPI && usesGPT62Rates && billedAt.Before(gpt62UltrafastPromoEnd):
 			return 3.0
 		}
 		return 6.0
 	case "auto", "priority", "fast":
 		switch rateCard {
 		case OpenAIRateCardCodexAllowance:
-			if gpt62 {
+			if usesGPT62Rates {
 				return 2.0
 			}
 			return 2.5
@@ -783,17 +785,22 @@ func OpenAIServiceTierMultiplier(model, serviceTier string, rateCard OpenAIRateC
  */
 var gpt62UltrafastPromoEnd = time.Date(2027, time.March, 1, 0, 0, 0, 0, time.UTC)
 
-// IsOpenAIAstraModel identifies Astra and its dated snapshots, excluding other variants.
-func IsOpenAIAstraModel(model string) bool {
+/**
+ * @brief 限定服务档位只匹配指定模型及其日期快照。
+ * @param model 实际上游模型名。
+ * @param base 小写基础模型名。
+ * @return 其他衍生型号或无效日期返回 false。
+ */
+func IsOpenAIModelOrSnapshot(model, base string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	const astra = "gpt-6-astra"
-	if model == astra {
+	if model == base {
 		return true
 	}
-	if !strings.HasPrefix(model, astra+"-") {
+	date, ok := strings.CutPrefix(model, base+"-")
+	if !ok {
 		return false
 	}
-	_, err := time.Parse("2006-01-02", strings.TrimPrefix(model, astra+"-"))
+	_, err := time.Parse("2006-01-02", date)
 	return err == nil
 }
 

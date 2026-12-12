@@ -3188,6 +3188,16 @@
   ],
   "codex-team": [
     {
+      "id": "gpt-6.3-astra",
+      "context_length": 272000,
+      "max_completion_tokens": 128000,
+      "thinking": {
+        "levels": ["low", "medium", "high", "xhigh", "max"]
+      },
+      "supportedInputModalities": ["text", "image", "audio"],
+      "native_capabilities": {"web_search": true}
+    },
+    {
       "id": "gpt-6.2-astra",
       "object": "model",
       "created": 1794942000,
@@ -3644,6 +3654,16 @@
   ],
   "codex-plus": [
     {
+      "id": "gpt-6.3-astra",
+      "context_length": 272000,
+      "max_completion_tokens": 128000,
+      "thinking": {
+        "levels": ["low", "medium", "high", "xhigh", "max"]
+      },
+      "supportedInputModalities": ["text", "image", "audio"],
+      "native_capabilities": {"web_search": true}
+    },
+    {
       "id": "gpt-6.2-astra",
       "object": "model",
       "created": 1794942000,
@@ -4099,6 +4119,16 @@
     }
   ],
   "codex-pro": [
+    {
+      "id": "gpt-6.3-astra",
+      "context_length": 272000,
+      "max_completion_tokens": 128000,
+      "thinking": {
+        "levels": ["low", "medium", "high", "xhigh", "max"]
+      },
+      "supportedInputModalities": ["text", "image", "audio"],
+      "native_capabilities": {"web_search": true}
+    },
     {
       "id": "gpt-6.2-astra",
       "object": "model",

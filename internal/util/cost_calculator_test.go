@@ -621,6 +621,7 @@ func TestCalculateCost_OpenAIModels(t *testing.T) {
 		// OpenAI GPT 系列（Standard 层级 - 官方定价）
 		// inputTokens已归一化: 原始10309-缓存6016=4293
 		// 2025-12更新: OpenAI缓存改为90%折扣（0.1倍，不是50%折扣）
+		{"gpt-6.3-astra", 1000, 1000, 1000, 0.0484},
 		{"gpt-6-astra", 1000, 1000, 0, 0.06},                // $10.00/1M input, $50.00/1M output
 		{"gpt-6-astra", 1000, 1000, 1000, 0.061},            // 缓存读取 $1.00/1M
 		{"gpt-6.2-astra", 1000, 1000, 1000, 0.0484},         // $8.00/1M input, $40.00/1M output, 缓存读取 $0.40/1M
@@ -754,6 +755,7 @@ func TestCalculateCost_OpenAIContextTieredPricing(t *testing.T) {
 		{name: "sol above boundary", model: "gpt-5.6", inputTokens: 272_001, outputTokens: 1_000, expected: 2.206008},
 		{name: "bare name boundary", model: "gpt-5.6", inputTokens: 272_000, outputTokens: 1_000, expected: 1.108},
 		{name: "gpt-6.2 astra above boundary", model: "gpt-6.2-astra", inputTokens: 272_001, outputTokens: 1_000, expected: 4.412016},
+		{name: "gpt-6.3 astra cache crosses boundary", model: "gpt-6.3-astra", inputTokens: 100_000, outputTokens: 1_000, cacheRead: 200_000, cacheWrite: 1_000, expected: 1.84},
 		{name: "astra base row", model: "gpt-6-astra", inputTokens: 1000, outputTokens: 1000, expected: 0.06},
 		{name: "gpt-6 sol boundary", model: "gpt-6-sol", inputTokens: 272_000, outputTokens: 1_000, expected: 0.554},
 		{name: "gpt-6 sol above boundary", model: "gpt-6-sol", inputTokens: 272_001, outputTokens: 1_000, expected: 1.103004},
@@ -869,6 +871,7 @@ func TestOpenAIServiceTierMultiplier(t *testing.T) {
 		multiplier float64
 	}{
 		{"gpt-6-astra", "fast", 2.0},
+		{"gpt-6.3-astra", "priority", 2.0},
 		{"gpt-6-astra", "ultrafast", 6.0},
 		{"gpt-6-astra-2026-09-24", "ultrafast", 6.0},
 		{"GPT-6-ASTRA", " ULTRAFAST ", 6.0},
@@ -924,6 +927,7 @@ func TestOpenAIServiceTierMultiplier(t *testing.T) {
 	}{
 		{"gpt-5-pro", "priority"},
 		{"gpt-6-astra-pro", "ultrafast"},
+		{"gpt-6.3-astra-pro", "ultrafast"},
 		{"gpt-6-astra-preview", "ultrafast"},
 		{"gpt-5-nano", "priority"},
 		{"gpt-5.4-pro", "priority"},
@@ -951,6 +955,7 @@ func TestOpenAIServiceTierMultiplier(t *testing.T) {
 	}{
 		{"gpt-6-astra", "fast", OpenAIRateCardCodexAllowance, 2.5},
 		{"gpt-6.2-astra", "fast", OpenAIRateCardCodexAllowance, 2.0},
+		{"GPT-6.3-ASTRA-2026-12-12", "fast", OpenAIRateCardCodexAllowance, 2.0},
 		{"gpt-6.2-sol", "auto", OpenAIRateCardCodexAllowance, 2.0},
 		{"GPT-6.2-ASTRA-2026-11-18", "priority", OpenAIRateCardCodexAllowance, 2.0},
 		{"gpt-5.6-sol", "auto", OpenAIRateCardCodexAllowance, 2.5},
@@ -979,6 +984,10 @@ func TestOpenAIServiceTierMultiplier(t *testing.T) {
 		{"gpt-6.2-sol", OpenAIRateCardAPI, promoEnd.Add(-time.Nanosecond), 3.0},
 		{"gpt-6.2-astra", OpenAIRateCardAPI, promoEnd.Add(-time.Nanosecond), 3.0},
 		{"gpt-6.2-astra", OpenAIRateCardAPI, promoEnd, 6.0},
+		{"gpt-6.3-astra", OpenAIRateCardAPI, promoEnd.Add(-time.Nanosecond), 3.0},
+		{"gpt-6.3-astra", OpenAIRateCardAPI, promoEnd, 6.0},
+		{"gpt-6.3-astra", OpenAIRateCardCodexAllowance, promoEnd.Add(-time.Nanosecond), 6.0},
+		{"gpt-6.3-astra", OpenAIRateCardCodexCredits, promoEnd.Add(-time.Nanosecond), 6.0},
 		{"gpt-6.1-sol", OpenAIRateCardAPI, promoEnd.Add(-time.Nanosecond), 6.0},
 		{"gpt-6.2-sol", OpenAIRateCardCodexCredits, promoEnd.Add(-time.Nanosecond), 6.0},
 		{"gpt-6.2-sol", OpenAIRateCardCodexAllowance, promoEnd.Add(-time.Nanosecond), 6.0},

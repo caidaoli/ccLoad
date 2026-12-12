@@ -2228,6 +2228,9 @@ test('common models add every selected type and ignore existing names case-insen
     assert.ok(result.addedCount > 0);
     assert.equal(rows.length, result.addedCount + 1);
     assert.equal(rows.filter(row => row.model.toLowerCase() === 'gpt-6-luna').length, 1);
+    assert.deepEqual(rows.find(row => row.model === 'gpt-6.3-astra'), {
+      model: 'gpt-6.3-astra', redirect_model: ''
+    });
     assert.equal(rows.some(row => row.model.toLowerCase() === 'gpt-5.5'), false);
     assert.ok(rows.some(row => row.model.startsWith('claude-')));
     assert.equal(rows[0].redirect_model, 'custom-upstream-model');

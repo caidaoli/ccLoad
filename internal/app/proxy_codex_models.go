@@ -30,6 +30,7 @@ type codexModelMetadata struct {
 	serviceTiers    json.RawMessage ///< 路由声明的服务等级，未知时为 JSON null。
 	contextWindow   int             ///< 所有候选路由共同支持的上下文窗口，未知时为 0。
 	reasoningLevels []string        ///< 实际路由共同可用的等级。
+	reasoningKnown  bool            ///< 至少一条路由有明确的思考能力信息，包括不支持思考。
 	cursorOnly      bool            ///< 所有候选均能由 Cursor Local Agent 传递内联图片。
 	defaultEffort   string          ///< 全部候选一致声明的默认思考档位。
 	cursorReasoning bool            ///< 至少有一个候选含 Cursor 账号目录的证据。
@@ -104,8 +105,9 @@ func (s *Server) filterCodexResponsesModels(channels []*model.Config, visibleMod
 					levels, known := cursorCatalogEffortLevels(cursor, cursorModel)
 					entry.cursorReasoning = entry.cursorReasoning || known
 					if !known {
-						levels, _ = reasoningModelLevels(actualModel, route.upstream)
+						levels, known = reasoningModelLevels(actualModel, route.upstream)
 					}
+					entry.reasoningKnown = entry.reasoningKnown || known
 					entry.reasoningLevels = intersectReasoningLevels(entry.reasoningLevels, levels)
 					metadata[modelID] = entry
 				}
@@ -187,14 +189,17 @@ func (source codexRouteTierSource) serviceTiers(actualModel string) json.RawMess
 		}
 		return unknown
 	}
-	if !source.officialAPI || !util.IsOpenAIAstraModel(actualModel) {
+	if !source.officialAPI {
 		return unknown
 	}
-	encoded, _ := json.Marshal([]codexauth.ServiceTier{
-		{ID: "priority", Name: "Fast", Description: "Priority processing for lower latency."},
-		{ID: "ultrafast", Name: "Ultrafast", Description: fmt.Sprintf("Lowest latency; %gx Standard token pricing.",
-			util.OpenAIServiceTierMultiplier(actualModel, "ultrafast", util.OpenAIRateCardAPI, time.Now()))},
-	})
+	tiers := []codexauth.ServiceTier{{ID: "priority", Name: "Fast", Description: "Priority processing for lower latency."}}
+	if util.IsOpenAIModelOrSnapshot(actualModel, "gpt-6-astra") {
+		tiers = append(tiers, codexauth.ServiceTier{ID: "ultrafast", Name: "Ultrafast", Description: fmt.Sprintf("Lowest latency; %gx Standard token pricing.",
+			util.OpenAIServiceTierMultiplier(actualModel, "ultrafast", util.OpenAIRateCardAPI, time.Now()))})
+	} else if !util.IsOpenAIModelOrSnapshot(actualModel, "gpt-6.3-astra") {
+		return unknown
+	}
+	encoded, _ := json.Marshal(tiers)
 	return encoded
 }
 
@@ -275,11 +280,17 @@ func codexModelDescriptor(modelID string, multiAgent bool, metadata codexModelMe
 	if info == nil {
 		info = cliproxyregistry.LookupModelInfo(modelID)
 	}
-	preset := codexModelPresets[modelID]
+	preset, hasPreset := codexModelPresets[modelID]
+	if info == nil && !hasPreset {
+		preset.reasoningLevels = defaultCodexReasoningLevels
+		if metadata.reasoningKnown {
+			preset.reasoningLevels = metadata.reasoningLevels
+		}
+	}
 	defaultReasoning, reasoningLevels := codexModelReasoningLevels(openAIInfo, preset, metadata)
 	contextWindow := metadata.contextWindow
 	if contextWindow == 0 {
-		contextWindow = 128000
+		contextWindow = 200000
 		if info != nil && info.ContextLength > 0 {
 			contextWindow = info.ContextLength
 		} else if preset.contextWindow > 0 {
@@ -363,12 +374,17 @@ type codexModelPreset struct {
 	supportsImage   bool
 }
 
+/**
+ * @brief Codex 目录中五档模型与未知模型共用的思考等级。
+ */
+var defaultCodexReasoningLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
 var codexModelPresets = map[string]codexModelPreset{
-	"gpt-6.2-astra": {contextWindow: 272000, reasoningLevels: []string{"low", "medium", "high", "xhigh", "max"}, supportsImage: true},
-	"gpt-6.2-sol":   {contextWindow: 500000, reasoningLevels: []string{"low", "medium", "high", "xhigh", "max"}, supportsImage: true},
-	"gpt-6.1-sol":   {contextWindow: 272000, reasoningLevels: []string{"low", "medium", "high", "xhigh", "max"}, supportsImage: true},
-	"gpt-6-sol":     {contextWindow: 272000, reasoningLevels: []string{"low", "medium", "high", "xhigh", "max"}, supportsImage: true},
-	"gpt-6-luna":    {contextWindow: 272000, reasoningLevels: []string{"low", "medium", "high", "xhigh", "max"}, supportsImage: true},
+	"gpt-6.2-astra": {contextWindow: 272000, reasoningLevels: defaultCodexReasoningLevels, supportsImage: true},
+	"gpt-6.2-sol":   {contextWindow: 500000, reasoningLevels: defaultCodexReasoningLevels, supportsImage: true},
+	"gpt-6.1-sol":   {contextWindow: 272000, reasoningLevels: defaultCodexReasoningLevels, supportsImage: true},
+	"gpt-6-sol":     {contextWindow: 272000, reasoningLevels: defaultCodexReasoningLevels, supportsImage: true},
+	"gpt-6-luna":    {contextWindow: 272000, reasoningLevels: defaultCodexReasoningLevels, supportsImage: true},
 	"gpt-4o":        {contextWindow: 128000, supportsImage: true},
 }
 

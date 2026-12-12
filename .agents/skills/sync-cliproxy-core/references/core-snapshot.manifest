@@ -16,7 +16,7 @@ file|test|internal/translator/openai/openai/responses/openai_openai-responses_ro
 file|source|internal/misc/mime-type.go|internal/protocol/cliproxy/misc/mime_type.go|6c7fcafd6003880c81a3c9f964684bc74acbf31d|6c7fcafd6003880c81a3c9f964684bc74acbf31d
 file|test|internal/util/claude_tool_result_test.go|internal/protocol/cliproxy/util/claude_tool_id_test.go|d3764acd49c56aa9fdd0decc343a0fcfbfd48d7a|bf2bd583fe556f51732771979725209c045716be
 file|test|internal/translator/gemini/claude/gemini_claude_tool_result_error_test.go|internal/protocol/cliproxy/gemini/claude/gemini_claude_request_test.go|4eff59a3337d2c6652a081f5b47cadea4e599aff|67901351c8939e903c8179977079ee40405b4eda
-file|source|internal/registry/models/models.json|internal/protocol/cliproxy/registry/models/models.json|7ad416e663d33971d978ac46289f83fdd8d08c92|d564a9ec2d096defc22b12c4657d7448ce45d1e7
+file|source|internal/registry/models/models.json|internal/protocol/cliproxy/registry/models/models.json|7ad416e663d33971d978ac46289f83fdd8d08c92|98d6b4ce3c24acf83e6fd5cf58c6ab013fa55026
 file|test|internal/translator/codex/claude/public_commentary_test.go|internal/protocol/cliproxy/codex/claude/codex_claude_commentary_replay_test.go|7337e18192b262141300fbc8ebc659a20c904c0a|48846706dccd05a4456fe66e9fb425fbab624ab4
 
 # ccLoad-owned pure wire helpers with no direct upstream source file.

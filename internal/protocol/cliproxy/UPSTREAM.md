@@ -389,6 +389,9 @@ documented adaptations:
   The excluded plugin registry and Antigravity reasoning replay cache still have
   no ccLoad runtime equivalent, so plugin-hook and replay-index changes are not
   copied as translator code.
+- The local Codex Team, Plus and Pro catalogs include `gpt-6.3-astra` ahead
+  of the pinned snapshot. Use the [Codex default context](https://learn.chatgpt.com/docs/models)
+  and [fixed API reasoning levels](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
 - ccLoad has no Kimi OAuth authenticator or executor. The upstream
   `models.json` may still include a top-level kimi catalog; ccLoad's
   `modelCatalog` does not deserialize that key, so Lookup never sees those

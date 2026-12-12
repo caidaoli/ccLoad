@@ -797,7 +797,7 @@ func TestCodexOAuthRequestUsesRuntimeCredentialAndCodexWireContract(t *testing.T
  */
 func TestCodexOAuthRequestNormalizesReasoningEffort(t *testing.T) {
 	srv := newInMemoryServer(t)
-	nativeModels := []string{"gpt-6-sol", "gpt-6.1-sol"}
+	nativeModels := []string{"gpt-6-sol", "gpt-6.1-sol", "gpt-6.3-astra"}
 	tests := []struct {
 		name   string   ///< 请求场景。
 		models []string ///< 实际上游模型。

@@ -25,7 +25,7 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 
 	allowed, err := store.CreateConfig(context.Background(), &model.Config{
 		Name: "codex-manifest-allowed", URLs: model.ChannelURLs{{URL: "https://example.com"}}, Enabled: true,
-		ModelEntries: []model.ModelEntry{{Model: "gpt-5.5"}, {Model: "gpt-6-sol"}, {Model: "gpt-6-chat-thinking"}, {Model: "gpt-4o"}, {Model: "claude-opus-5"}},
+		ModelEntries: []model.ModelEntry{{Model: "gpt-5.5"}, {Model: "gpt-6-sol"}, {Model: "gpt-6.3-astra"}, {Model: "gpt-6-chat-thinking"}, {Model: "gpt-4o"}, {Model: "claude-opus-5"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 	otherTokenHash := model.HashToken("other-codex-manifest-token")
 	restriction := mustChannelRestriction(t, model.ChannelRestrictionModeAllow, allowed.ID)
 	server.authService.authTokensMux.Lock()
-	server.authService.authTokenModels[tokenHash] = []string{"gpt-5.5", "gpt-6-sol", "gpt-6-chat-thinking", "claude-opus-5", "gpt-secret"}
+	server.authService.authTokenModels[tokenHash] = []string{"gpt-5.5", "gpt-6-sol", "gpt-6.3-astra", "gpt-6-chat-thinking", "claude-opus-5", "gpt-secret"}
 	server.authService.authTokenChannels[tokenHash] = restriction
 	server.authService.authTokenModels[otherTokenHash] = []string{"gpt-4o"}
 	server.authService.authTokensMux.Unlock()
@@ -84,7 +84,7 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 		Data json.RawMessage `json:"data"`
 	}
 	mustUnmarshalJSON(t, response.Body.Bytes(), &payload)
-	if len(payload.Models) != 4 || len(payload.Data) != 0 {
+	if len(payload.Models) != 5 || len(payload.Data) != 0 {
 		t.Fatalf("unexpected manifest: %+v", payload)
 	}
 	for index, expected := range []struct {
@@ -97,6 +97,7 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 		{slug: "gpt-5.5", contextWindow: 272000, defaultEffort: "medium", efforts: []string{"low", "medium", "high", "xhigh"}},
 		{slug: "gpt-6-chat-thinking", contextWindow: 272000, defaultEffort: "medium", efforts: []string{"low", "medium", "high", "xhigh", "max"}},
 		{slug: "gpt-6-sol", contextWindow: 272000, defaultEffort: "medium", efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+		{slug: "gpt-6.3-astra", contextWindow: 272000, defaultEffort: "medium", efforts: []string{"low", "medium", "high", "xhigh", "max"}},
 	} {
 		entry := payload.Models[index]
 		if entry.Slug != expected.slug || entry.Visibility != "list" || !entry.SupportedInAPI || entry.ContextWindow != expected.contextWindow || entry.MaxContextWindow != nil || entry.ModelMessages.InstructionsTemplate == "" || entry.MultiAgentVersion != "v2" || !slices.Contains(entry.InputModalities, "image") {
@@ -126,12 +127,13 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 	} else {
 		var visible struct {
 			Models []struct {
-				Slug            string   `json:"slug"`
-				InputModalities []string `json:"input_modalities"`
+				Slug                  string   `json:"slug"`
+				InputModalities       []string `json:"input_modalities"`
+				DefaultReasoningLevel string   `json:"default_reasoning_level"`
 			} `json:"models"`
 		}
 		mustUnmarshalJSON(t, other.Body.Bytes(), &visible)
-		if len(visible.Models) != 1 || visible.Models[0].Slug != "gpt-4o" || !slices.Contains(visible.Models[0].InputModalities, "image") {
+		if len(visible.Models) != 1 || visible.Models[0].Slug != "gpt-4o" || visible.Models[0].DefaultReasoningLevel != "none" || !slices.Contains(visible.Models[0].InputModalities, "image") {
 			t.Fatalf("other token models=%+v", visible.Models)
 		}
 	}
@@ -146,7 +148,7 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 		} `json:"data"`
 	}
 	mustUnmarshalJSON(t, ordinary.Body.Bytes(), &ordinaryList)
-	if ordinary.Code != http.StatusOK || ordinaryList.Object != "list" || len(ordinaryList.Data) != 4 {
+	if ordinary.Code != http.StatusOK || ordinaryList.Object != "list" || len(ordinaryList.Data) != 5 {
 		t.Fatalf("empty client_version changed ordinary list: status=%d, body=%s", ordinary.Code, ordinary.Body.String())
 	}
 }
@@ -171,6 +173,8 @@ func TestProxyGemini_CodexModelsAstraServiceTiers(t *testing.T) {
 		want         string
 	}{
 		{name: "official API", want: "priority,ultrafast"},
+		{name: "official 6.3 Astra", modelID: "gpt-6.3-astra", want: "priority"},
+		{name: "6.3 Astra OAuth follows account", modelID: "gpt-6.3-astra", oauth: true, manifest: declared, want: "ultrafast"},
 		{name: "official dated snapshot", modelID: "gpt-6-astra-2026-09-24", want: "priority,ultrafast"},
 		{name: "API alias", modelID: "coding-alias", target: "gpt-6-astra", want: "priority,ultrafast"},
 		{name: "different alias targets", modelID: "coding-alias", target: "gpt-6-astra", extraTarget: "gpt-6-sol", want: "null"},
@@ -999,7 +1003,13 @@ func TestProxyGemini_CursorCatalogContextWindows(t *testing.T) {
 	withRuleID := createChannel(withRule)
 	ordinaryID := createChannel(&model.Config{
 		Name: "ordinary", Enabled: true, URLs: model.ChannelURLs{{URL: "https://example.com", Protocols: []string{"openai"}}},
-		ModelEntries: []model.ModelEntry{{Model: variant, RedirectModel: "gpt-5.6-sol"}},
+		ModelEntries: []model.ModelEntry{
+			{Model: variant, RedirectModel: "gpt-5.6-sol"},
+			{Model: "new-model"},
+			{Model: "limited-alias", RedirectModel: "gpt-5.5"},
+			{Model: "mixed-alias", RedirectModel: "gpt-5.5"},
+			{Model: "mixed-alias", RedirectModel: "new-model"},
+		},
 	})
 
 	type metadata struct {
@@ -1008,7 +1018,7 @@ func TestProxyGemini_CursorCatalogContextWindows(t *testing.T) {
 		levels        []string
 	}
 	primaryMetadata := metadata{300000, 300000, "high", []string{"none", "minimal", "low", "high"}}
-	unknownMetadata := metadata{128000, 0, "none", []string{"none"}}
+	unknownMetadata := metadata{200000, 0, "medium", []string{"low", "medium", "high", "xhigh", "max"}}
 	var cursorETag string
 	for _, tc := range []struct {
 		name       string
@@ -1020,13 +1030,18 @@ func TestProxyGemini_CursorCatalogContextWindows(t *testing.T) {
 			variant: primaryMetadata, alias: primaryMetadata, unknown: unknownMetadata,
 		}},
 		{"ordinary only", model.ChannelRestrictionModeAllow, []int64{ordinaryID}, map[string]metadata{
-			variant: unknownMetadata,
+			variant: unknownMetadata, "new-model": unknownMetadata,
+			"limited-alias": {200000, 0, "medium", []string{"low", "medium", "high", "xhigh"}},
+			"mixed-alias":   {200000, 0, "none", []string{"none"}},
 		}},
 		{"mixed providers", model.ChannelRestrictionModeAllow, []int64{primaryID, ordinaryID}, map[string]metadata{
-			variant: {128000, 0, "low", []string{"low", "high"}}, alias: primaryMetadata, unknown: unknownMetadata,
+			variant: {200000, 0, "low", []string{"low", "high"}}, alias: primaryMetadata, unknown: unknownMetadata,
+			"new-model":     unknownMetadata,
+			"limited-alias": {200000, 0, "medium", []string{"low", "medium", "high", "xhigh"}},
+			"mixed-alias":   {200000, 0, "none", []string{"none"}},
 		}},
 		{"different cursor accounts", model.ChannelRestrictionModeAllow, []int64{primaryID, otherID}, map[string]metadata{
-			variant: {128000, 0, "high", []string{"high"}}, alias: primaryMetadata, unknown: unknownMetadata,
+			variant: {200000, 0, "high", []string{"high"}}, alias: primaryMetadata, unknown: unknownMetadata,
 		}},
 		{"request body override", model.ChannelRestrictionModeAllow, []int64{withRuleID}, map[string]metadata{
 			override: {1000000, 300000, "medium", []string{"medium", "max"}},

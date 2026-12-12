@@ -4160,6 +4160,7 @@ const COMMON_MODELS = {
     'claude-sonnet-4-6',
   ],
   codex: [
+    'gpt-6.3-astra',
     'gpt-6.2-sol',
     'gpt-6.2-astra',
     'gpt-6.1-sol',
