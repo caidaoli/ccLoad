@@ -1105,6 +1105,81 @@ func TestAntigravityAliasFinalizesClaudeRequest(t *testing.T) {
 }
 
 /**
+ * @brief Verifies Claude tool history across the Cloud Code and AICode wire paths.
+ * @param t Test context.
+ */
+func TestAntigravityClaudeToolIDsOnUpstreamWire(t *testing.T) {
+	t.Parallel()
+	const claudeModel = "sonnet-5-5-high"
+	const callPath = "request.contents.0.parts.0.functionCall.id"
+	const responsePath = "request.contents.1.parts.0.functionResponse.id"
+	body := []byte(`{"request":{"contents":[
+		{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{}}}]},
+		{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"result":"ok"}}}]}
+	]}}`)
+	override := []model.CustomBodyRule{
+		{Path: callPath, Action: model.RuleActionOverride, Value: json.RawMessage(`"custom_id"`)},
+	}
+	for _, tc := range []struct {
+		name, model, target string
+		rules               []model.CustomBodyRule
+	}{
+		{name: "Cloud Code Claude", model: claudeModel, target: antigravityauth.DefaultDailyAPIBaseURL},
+		{name: "Cloud Code Claude with ID override", model: claudeModel, target: antigravityauth.DefaultDailyAPIBaseURL, rules: override},
+		{name: "Cloud Code Gemini", model: "gemini-3-flash", target: antigravityauth.DefaultDailyAPIBaseURL},
+		{name: "AICode Claude", model: claudeModel, target: antigravityauth.AICodeAPIBaseURL},
+		{name: "AICode Claude with ID override", model: claudeModel, target: antigravityauth.AICodeAPIBaseURL, rules: override},
+		{name: "AICode Gemini", model: "gemini-3-flash", target: antigravityauth.AICodeAPIBaseURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := url.Parse(tc.target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := &model.Config{
+				AuthType: model.AuthTypeAntigravityOAuth, AntigravityProjectID: "project-test",
+				CustomRequestRules: &model.CustomRequestRules{Body: tc.rules},
+			}
+			var server Server
+			wire, _, err := server.prepareTranslatedUpstreamBody(cfg, protocol.Gemini, "/v1beta/models/model:generateContent", tc.model,
+				body, body, "", http.Header{"Content-Type": {"application/json"}}, false, target, false, protocol.Gemini)
+			if err != nil {
+				t.Fatal(err)
+			}
+			callID := gjson.GetBytes(wire, callPath)
+			responseID := gjson.GetBytes(wire, responsePath)
+			if tc.model != claudeModel {
+				if callID.Exists() || responseID.Exists() {
+					t.Fatalf("Gemini request has generated tool IDs: %s", wire)
+				}
+				return
+			}
+			if callID.Type != gjson.String || callID.Str == "" || responseID.Type != gjson.String || responseID.Str == "" {
+				t.Fatalf("Claude tool IDs must be non-empty strings: %s", wire)
+			}
+			hasOverride := len(tc.rules) > 0
+			aicode := tc.target == antigravityauth.AICodeAPIBaseURL
+			if hasOverride && callID.Str != "custom_id" {
+				t.Fatalf("channel rule tool ID = %q, want custom_id", callID.Str)
+			}
+			wantMatchingIDs := !aicode || !hasOverride
+			if (callID.Str == responseID.Str) != wantMatchingIDs {
+				t.Fatalf("Claude tool IDs: call=%q result=%q, want match=%v", callID.Str, responseID.Str, wantMatchingIDs)
+			}
+			if aicode {
+				continued := prepareAICodeCloudContinuation(cfg, wire, tc.model, cfg.AntigravityProjectID, "continuation")
+				if got := gjson.GetBytes(continued, callPath).Str; got != callID.Str {
+					t.Errorf("continued tool call ID = %q, want %q", got, callID.Str)
+				}
+				if got := gjson.GetBytes(continued, responsePath).Str; got != responseID.Str {
+					t.Errorf("continued tool result ID = %q, want %q", got, responseID.Str)
+				}
+			}
+		})
+	}
+}
+
+/**
  * @brief Verifies native safety settings are retained and malformed protobuf labels are refused.
  * @param t Test context.
  */

@@ -37,6 +37,19 @@ func RPCErrorObjects(body []byte) iter.Seq[gjson.Result] {
 }
 
 /**
+ * @brief 将已确认的 Google RPC 错误转换为 HTTP 业务状态。
+ * @param code 上游提供的 HTTP 或 gRPC 整数错误码。
+ * @param status gRPC 错误状态名称。
+ * @return HTTP 等价状态，无法识别时为 502。
+ */
+func RPCErrorHTTPStatus(code int, status string) int {
+	if code >= 400 && code <= 599 || code >= 1 && code <= 16 {
+		return googleRPCErrorStatus(code, "")
+	}
+	return googleRPCErrorStatus(0, strings.ToUpper(strings.TrimSpace(status)))
+}
+
+/**
  * @brief 识别应停用当前 Antigravity 账号的服务条款拒绝原因。
  * @param reason Google ErrorInfo 原因。
  * @return 原因明确指向服务条款违规时为 true。

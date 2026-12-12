@@ -28,7 +28,9 @@ type convertGeminiResponseToOpenAIChatParams struct {
 	translatorcommon.ApplyPatchErrorState
 	UnixTimestamp int64
 	// FunctionIndex tracks tool call indices per candidate index to support multiple candidates.
-	FunctionIndex            map[int]int
+	FunctionIndex map[int]int
+	// ImageIndex tracks emitted image indices per candidate index across streaming chunks.
+	ImageIndex               map[int]int
 	SawToolCall              map[int]bool
 	SawFinishReason          map[int]bool
 	SawDone                  bool
@@ -118,6 +120,7 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, modelName string, original
 		*param = &convertGeminiResponseToOpenAIChatParams{
 			UnixTimestamp:            0,
 			FunctionIndex:            make(map[int]int),
+			ImageIndex:               make(map[int]int),
 			SawToolCall:              make(map[int]bool),
 			SawFinishReason:          make(map[int]bool),
 			UpstreamFinishReason:     make(map[int]string),
@@ -130,6 +133,9 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, modelName string, original
 	p := (*param).(*convertGeminiResponseToOpenAIChatParams)
 	if p.FunctionIndex == nil {
 		p.FunctionIndex = make(map[int]int)
+	}
+	if p.ImageIndex == nil {
+		p.ImageIndex = make(map[int]int)
 	}
 	if p.SawToolCall == nil {
 		p.SawToolCall = make(map[int]bool)
@@ -493,7 +499,8 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, modelName string, original
 						if !imagesResult.Exists() || !imagesResult.IsArray() {
 							template, _ = ojson.SetRawBytes(template, "choices.0.delta.images", []byte(`[]`))
 						}
-						imageIndex := len(ojson.GetBytes(template, "choices.0.delta.images").Array())
+						imageIndex := p.ImageIndex[candidateIndex]
+						p.ImageIndex[candidateIndex]++
 						imagePayload := []byte(`{"type":"image_url","image_url":{"url":""}}`)
 						imagePayload, _ = ojson.SetBytes(imagePayload, "index", imageIndex)
 						imagePayload, _ = ojson.SetBytes(imagePayload, "image_url.url", imageURL)

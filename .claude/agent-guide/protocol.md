@@ -25,6 +25,9 @@
 - Gemini 转 Claude 的流式与非流式响应合并连续无签名正文，显式签名与非文本 Part 保留块边界；延迟文本签名绑定合并后的正文，不跨工具、思考或不支持的 Part。无签名正文仍更新可见输出状态，不得误报零输出。参照 CLIProxyAPI `4a9effcbf`；Antigravity 独立适配器保留既有聚合行为。
 - Gemini/Antigravity 转 Claude 时，`MALFORMED_FUNCTION_CALL` 只有没有可见正文/有效工具时才输出错误，已有部分输出保留；空工具占位和签名载体不算有效输出。Antigravity 转 Chat 不输出无内容的空 delta，也不凭仅签名和零输出计量在 `[DONE]` 合成 stop。app 在转换前处理零输出异常，转换器保留自己的纯协议错误语义。
 - Chat `response_format` / Responses `text.format` 的 `json_schema` 转 Claude 时，只有模型名含 `claude` 且不属于老模型清单（claude-3/2/instant、opus-4/4.1、sonnet-4，见 `common/claude_system.go`）才写入原生 `output_config.format`，system 只保留 schema 名称与描述的短指令；GLM/Kimi/DeepSeek 等走 Anthropic 兼容端点的非 Claude 模型、老模型、`json_object` 及非对象 schema 继续用 system 提示词兜底（参照 CLIProxyAPI `43806c86`，非 Claude 门禁为本地差异）。
+- Responses 与 Claude 互转时，裸工具名仅在没有同名直接声明且命名空间子工具唯一时补全。JSON 和 SSE 保留自定义工具身份及 `apply_patch` 原文。参照 CLIProxyAPI `a2f218938`。
+- Codex 转 Gemini 的 JSON 和 SSE 共用用量映射，缓存与思考 token 的显式零值有效，可见输出最少为零。参照 CLIProxyAPI `89d0772b0`。
+- Chat 转 Gemini / Antigravity 共用图片配置映射并保留输出图片索引。Responses 转 Gemini 仅在模型能力和 `tool_choice` 允许时启用图片工具，编辑掩码与底图在同一轮配对。Gemini 转 Responses 支持 SVG，JSON 和 SSE 按候选索引选择主正文与终态，额外候选贡献图片并独立保留签名。参照 CLIProxyAPI `4dfba2f57`。
 - Gemini/Antigravity 转 Chat 丢弃 `thought=true` 的 inlineData 草稿图，单独的思考图片帧不输出空 delta，Antigravity 也不凭它在 `[DONE]` 合成 stop；转 Responses 时非思考图片（png/jpeg/webp/gif，空 mime 视为 png）输出 `image_generation_call`，流式同一 Part 按 sha256 去重。图片 Part 的签名仅在打开的 reasoning 中吸收，否则作为 standalone 载体，不绑定相邻正文或工具（图片项不回放给 Gemini）。参照 CLIProxyAPI `6684f3b5`、`0f8c40e1`。
 - Claude 的 `max_tokens` 在 Gemini SSE 及其聚合 JSON 中保留为 `MAX_TOKENS`。Gemini/Antigravity 的 `MAX_TOKENS` 转 Chat 时使用标准 `finish_reason=length`，`native_finish_reason` 保留 `max_tokens`，工具调用仍优先 `tool_calls`。
 - Gemini 转 Chat 的工具签名放在 `tool_calls[].extra_content.google.thought_signature`，延迟签名仅绑定当前候选最近的工具，正文、附件和不支持的 Part 隔断绑定。Gemini 经 Claude 回放的签名载体按标记恢复原 Part；不跨消息或语义边界，不降低提供商签名兼容性检查。

@@ -44,7 +44,7 @@ pathspec 排除只剔除全部文件都在排除目录内的 commit；同时改�
 
 以下上游机制在 ccLoad 没有对应功能，按理由组计数，不逐条展开：
 
-- ccLoad 没有的渠道：copilot、devin、kimi、meta、grokbuild、musecode、GitHub 认证；
+- ccLoad 没有的渠道：copilot、devin、kimi、meta、grokbuild、musecode、GitHub 认证、Google AI Ultra OAuth（`internal/auth/googleultra`、`internal/runtime/executor/google_ultra*`、`sdk/auth/google_ultra.go`）；
 - 上游自身的运行时设施：Home 云账号、插件、配置热加载与持久化、管理 API、Redis 队列、KV 存储、TUI、隧道、服务发现、日志落盘；
 - Interactions 线协议（ccLoad 未支持）。
 

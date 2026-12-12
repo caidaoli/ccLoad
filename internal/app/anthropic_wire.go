@@ -619,7 +619,34 @@ func sanitizeAnthropicCacheControls(body []byte) []byte {
 	for _, path := range rejected {
 		body = deleteJSONPath(body, path)
 	}
-	return enforceAnthropicCacheControlLimit(body, anthropicMaxCacheControls)
+	body = enforceAnthropicCacheControlLimit(body, anthropicMaxCacheControls)
+	return normalizeAnthropicCacheScope(body)
+}
+
+/**
+ * @brief 仅当所有前置有效缓存断点都为 global 时保留全局作用域。
+ * @param body 已完成断点放置和数量限制的 Anthropic 请求。
+ * @return 按 tools、system、messages、自动缓存顺序移除越界 scope 的请求。
+ */
+func normalizeAnthropicCacheScope(body []byte) []byte {
+	seenLocal := false
+	var demoted []string
+	forEachAnthropicCacheBlock(body, func(path string, block gjson.Result) bool {
+		cache := block.Get("cache_control")
+		if cache.Get("type").Str != "ephemeral" {
+			return true
+		}
+		if cache.Get("scope").Str != "global" {
+			seenLocal = true
+		} else if seenLocal {
+			demoted = append(demoted, anthropicCacheControlPath(path)+".scope")
+		}
+		return true
+	})
+	for _, path := range demoted {
+		body = deleteJSONPath(body, path)
+	}
+	return body
 }
 
 func anthropicBlockRejectsCacheControl(path string, block gjson.Result) bool {

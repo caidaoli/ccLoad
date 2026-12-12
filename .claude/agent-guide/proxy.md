@@ -12,6 +12,8 @@
 
 ## Responses WebSocket 会话与资源
 
+- **Codex 原生连接的用量日志**（CLIProxyAPI `f54522960`）：思考等级优先采用上游响应，其次取本轮最后一个有效的 `configuration_update.reasoning.effort`。同一物理连接的 `previous_response_id` 匹配上一轮成功响应时，可继承显式更新。普通请求基线只用于本轮，重连按重放正文重新计算。
+
 - **首轮预热**：空执行会话的 `generate:false` 可发给原生 WebSocket。选到 HTTP 渠道或原生握手回退 HTTP 时，网关关闭旧上游连接，在本地返回同一 Response ID 的 `response.created` 和零用量 `response.completed`。后续生成回合引用这个 ID 时，网关向上游发送预热已有的输入和本轮新输入。
 - **HTTP 跨协议续接**：HTTP Responses（JSON 和 SSE）有执行会话身份且本进程持有 `previous_response_id` 对应历史时，跨协议转换使用完整输入、上一轮输出及工具调用历史；交给原生 HTTP 候选时，上游原生 ID 按原样续轮，本地生成或转换的 ID 使用已验证的完整历史。转换后的终态保存客户端实际收到的 Response ID 和 output。历史不可用时拒绝该跨协议候选并保留原生候选回退机会；无可用候选则返回 400，要求发送完整 input 并移除 `previous_response_id`。`response.incomplete` 与 completed/done 同属转换流终态，不等待上游断开连接。
 - Cursor HTTP Responses 生成 `resp_ccload_cursor_` 前缀的本地 ID。客户端在同一令牌、执行会话与线程内原样重试最近一次已完成的工具续轮时，直接返回已交付的 JSON 或 SSE，保留原 Response ID 并跳过推理与计费。重放要求仍有原渠道权限、User API Key 指纹一致且原实际模型仍然可路由，保留 3 分钟，每份响应最多 256 KiB，受共享执行会话内存预算约束。结果过大、过期、输入变更或作用域不符时返回 400。
@@ -95,6 +97,7 @@
 - **429** 统计页/健康时间线计入 ErrorCount 与成功率,`rate_limited` 是 ErrorCount 子集;健康度排序(`GetChannelSuccessRates`/effective priority)排除 429,真实渠道级限流交给冷却过滤。全局设置 `codex_map_429_to_503` 默认关闭;开启后只把所有候选耗尽时返回给官方 Codex 客户端的最终 429 改为 503,内部冷却/统计、其他 Responses 客户端和 ccLoad 自身限额仍保留真实状态
 - **无 type 错误帧**(`codex_wire.go:codexResponseEventType`):缺少 type 的错误帧(error/body.error/response.error 为对象或非空字符串,或顶层 code 与 message 均非空)按 error 处理,显式 type 优先;code+message 兜底仅对 Codex 上游启用,避免误判非 Codex 流里每 chunk 携带 code/message 的成功帧。SSE 解析(`isErrorPayload`)、转换流错误收集与 Responses WS 失败判定共用它;原生 Codex WS reader 收到即结束回合进入错误分类。
 
+- **Gemini / Vertex 流内状态**（CLIProxyAPI `44c9b4e06`）：代理与管理测试从多行 SSE、裸 JSON 和数组中的 `error` 或 `response.error` 提取业务错误。带非空候选的生成帧优先保留输出。HTTP 错误码直接使用，gRPC 短码或状态名映射到 HTTP，未知错误记 502。忽略外层成功响应的重试头，Vertex OAuth 的 429 优先采用错误帧里的 `RetryInfo` 计算模型冷却时间。首个输出前按错误状态处理故障切换，输出后按客户端协议发送错误。
 - **Gemini 已提交流错误**（CLIProxyAPI `249ea68d7`）：SSE 流已输出后，网关发送单行裸 Google RPC JSON，包含数字 `error.code`、`message` 和 `status`，保留上游 Google RPC `details`。Google Go SDK 从裸 JSON 行解码 `APIError`。隐私还原同样处理此帧。
 - **OpenAI/Codex 账单配额**（CLIProxyAPI `b2e331626`）：HTTP、SSE 和原生 WS 的结构化 `insufficient_quota` / `credit_balance_exhausted` 归为 429，冷却当前 Key 或 OAuth 凭证。仅收到元数据时还可切换，收到实际输出后交付流内错误。Responses WS 的账单 `error` 帧携带 429，客户端据此结束当前回合。
 

@@ -2323,6 +2323,18 @@ func (s *Server) testChannelAPIWithURLForProtocol(
 	return attachTestDebugData(requestPlan, resp, s.parseTestNonStreamResponse(ctx, requestPlan, testReq, resp, contentType, start, respBody, result))
 }
 
+/**
+ * @brief 通过原生 WebSocket 发送渠道测试并交付响应。
+ * @param ctx 渠道测试上下文。
+ * @param cfg 待测渠道。
+ * @param session 本次测试使用的连接会话。
+ * @param req 待发送的 Responses 请求。
+ * @param body 待发送的请求正文。
+ * @param capacityRelease 已获取并发配额的归还函数；为空时在发送时获取配额。
+ * @return 上游响应，发送失败时可能为空。
+ * @return 获取配额、握手或发送失败时返回错误。
+ * @note 响应正文由调用方关闭以归还并发配额。
+ */
 func (s *Server) doChannelTestCodexWebsocket(
 	ctx context.Context,
 	cfg *model.Config,
@@ -2331,9 +2343,10 @@ func (s *Server) doChannelTestCodexWebsocket(
 	body []byte,
 	capacityRelease func(),
 ) (*http.Response, error) {
+	usage := new(codexWebsocketUsageEffort)
 	if capacityRelease == nil {
 		resp, _, _, err := s.doCodexWebsocketRequest(
-			ctx, cfg, session, req, body, nil, nil, req.URL.String(),
+			ctx, cfg, session, req, body, nil, nil, req.URL.String(), usage,
 		)
 		return resp, err
 	}
@@ -2349,6 +2362,7 @@ func (s *Server) doChannelTestCodexWebsocket(
 		s.skipTLSVerify,
 		s.codexWebsocketTimeouts(),
 		req.URL.String(),
+		usage,
 		func(headers http.Header) {
 			if len(headers) == 0 {
 				return
@@ -2930,7 +2944,16 @@ func attachTestDebugData(requestPlan *channelTestRequestPlan, resp *http.Respons
 	return result
 }
 
-// parseTestTranslatedSSEResponse 处理需要跨协议翻译的 SSE 响应分支。
+/**
+ * @brief 翻译管理检测的生成流，保留源协议业务错误和已消耗用量。
+ * @param ctx 管理检测上下文。
+ * @param requestPlan 实际发送计划。
+ * @param testReq 管理检测请求。
+ * @param resp 源协议响应。
+ * @param start 请求开始时间。
+ * @param result 待补充的检测结果。
+ * @return 补充了翻译结果或上游错误的检测结果。
+ */
 func (s *Server) parseTestTranslatedSSEResponse(
 	ctx context.Context,
 	requestPlan *channelTestRequestPlan,
@@ -2949,7 +2972,7 @@ func (s *Server) parseTestTranslatedSSEResponse(
 	var rawUpstreamBuf bytes.Buffer
 	upstreamTee := io.TeeReader(resp.Body, &rawUpstreamBuf)
 	var streamReader io.ReadCloser = readerWithCloser{Reader: upstreamTee, Closer: resp.Body}
-	if requestPlan.antigravityOAuth {
+	if requestPlan.antigravityOAuth || requestPlan.upstreamProtocol == util.ProtocolGemini {
 		streamReader = terminateAntigravitySSE(streamReader)
 	}
 	firstContentCaptured := false
@@ -2988,6 +3011,9 @@ func (s *Server) parseTestTranslatedSSEResponse(
 			return nil
 		},
 		func(rawEvent []byte) ([][]byte, error) {
+			if upstreamParser.geminiErrorStatus != 0 {
+				return nil, nil
+			}
 			translatedRequestBody := requestPlan.requestBody
 			if requestPlan.codeBuddyOAuth {
 				rawEvent = normalizeCodeBuddySSEEvent(rawEvent)
@@ -3026,6 +3052,9 @@ func (s *Server) parseTestTranslatedSSEResponse(
 			return chunks, nil
 		},
 		func() bool {
+			if upstreamParser.geminiErrorStatus != 0 {
+				return true
+			}
 			if requestPlan.codeBuddyOAuth {
 				return codeBuddyDone
 			}
@@ -3049,6 +3078,10 @@ func (s *Server) parseTestTranslatedSSEResponse(
 
 	result["duration_ms"] = time.Since(start).Milliseconds()
 	result["upstream_response_body"] = rawUpstreamBuf.String()
+	if applyGeminiTestSSEError(result, upstreamParser, resp.StatusCode) {
+		populateTestNormalizedUsageAndCost(result, testReq, requestPlan.requestedServiceTier(), upstreamParser)
+		return result
+	}
 	if payload := upstreamParser.GetLastError(); requestPlan.antigravityOAuth && len(payload) != 0 {
 		status := classifySSEErrorStatus(payload)
 		if status == http.StatusTooManyRequests || isAntigravityPermissionReason(status, payload, "VALIDATION_REQUIRED") {
@@ -3451,7 +3484,7 @@ func (s *Server) parseTestNativeSSEResponse(
 			firstContentCaptured = true
 			markTestFirstStreamContent(requestPlan, result, start)
 		}
-		if usageParser.IsStreamComplete() {
+		if usageParser.IsStreamComplete() || usageParser.geminiErrorStatus != 0 {
 			break
 		}
 	}
@@ -3479,9 +3512,12 @@ func (s *Server) parseTestNativeSSEResponse(
 		result["raw_response"] = collector.rawResponse()
 		return result
 	}
+	if requestPlan.upstreamProtocol == util.ProtocolGemini && !usageParser.IsStreamComplete() {
+		_ = usageParser.Feed([]byte("\n"))
+	}
 	// 容错：部分上游错误地返回 text/event-stream 但实际是完整 JSON。
 	// 若未发现任何 SSE data 行，按非流式响应解析。
-	if collector.dataLineCount == 0 {
+	if collector.dataLineCount == 0 && usageParser.geminiErrorStatus == 0 {
 		return s.parseTestNonStreamResponse(ctx, requestPlan, testReq, resp, contentType, start, []byte(collector.rawResponse()), result)
 	}
 
@@ -3490,6 +3526,9 @@ func (s *Server) parseTestNativeSSEResponse(
 	result["raw_response"] = collector.rawResponse()
 	result["upstream_response_body"] = collector.rawResponse()
 	populateTestSSEUsageAndCost(result, testReq, requestPlan.requestedServiceTier(), usageParser, collector.lastUsage)
+	if applyGeminiTestSSEError(result, usageParser, resp.StatusCode) {
+		return result
+	}
 
 	if timeoutStatus, timeoutMsg, ok := s.describeChannelTestTimeoutError(start, testReq, requestPlan.timeout, ctx.Err()); ok {
 		result["success"] = false
@@ -3508,6 +3547,30 @@ func (s *Server) parseTestNativeSSEResponse(
 		result["error"] = "API返回错误状态: " + resp.Status
 	}
 	return result
+}
+
+/**
+ * @brief 将已验证的 Gemini 内嵌错误状态保留于管理检测和聊天结果。
+ * @param result 管理请求结果；检测到错误时原地更新。
+ * @param parser 源协议 SSE 解析器。
+ * @param upstreamStatus 外层 HTTP 响应状态。
+ * @return 当前成功响应携带 Gemini 业务错误时为 true。
+ */
+func applyGeminiTestSSEError(result map[string]any, parser *sseUsageParser, upstreamStatus int) bool {
+	if parser.geminiErrorStatus == 0 || upstreamStatus < http.StatusOK || upstreamStatus >= http.StatusMultipleChoices {
+		return false
+	}
+	body := parser.GetLastError()
+	result["success"] = false
+	result["upstream_status_code"] = upstreamStatus
+	result["status_code"] = classifySSEErrorStatusWithEmbeddedStatus(body, parser.geminiErrorStatus)
+	result["error"] = committedStreamFailureMessage(body)
+	result["api_error"], _ = sseJSONObjectMap(body)
+	if headers, ok := result["response_headers"].(map[string]string); ok {
+		delete(headers, "Retry-After")
+		delete(headers, "Retry-After-Ms")
+	}
+	return true
 }
 
 func buildTestFailureClassificationInput(result map[string]any) (statusCode int, errorBody []byte, headers map[string][]string) {

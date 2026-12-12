@@ -10,6 +10,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
 	cliproxycommon "ccLoad/internal/protocol/cliproxy/common"
+	"ccLoad/internal/vertexauth"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -144,10 +145,14 @@ func vertexClientTopPOutOfRange(client protocol.Protocol, body []byte) bool {
 	return found
 }
 
-// buildVertexPublisherURL maps a Gemini API path onto a Vertex publisher base:
-// /v1beta/models/{model}:{action} becomes {base}/models/{model}:{action}.
-// Without alt=sse Vertex streams a JSON array. ccLoad-built streams (translated
-// requests, channel tests) need SSE; a Gemini passthrough keeps the caller's query.
+/**
+ * @brief 将 Gemini API 路径映射到 Vertex publisher 路径，并应用模型的区域要求。
+ * @param baseURL 配置的 Vertex publisher 基址。
+ * @param requestPath 含实际上游模型名的 Gemini API 路径。
+ * @param rawQuery 调用方的查询参数。
+ * @param defaultSSE 转换请求和渠道测试为 true，Vertex 流式请求未指定 alt 时使用 SSE。
+ * @return Vertex 上游 URL。原生流式请求沿用调用方选择的响应格式。
+ */
 func buildVertexPublisherURL(baseURL, requestPath, rawQuery string, defaultSSE bool) string {
 	path := requestPath
 	for _, version := range []string{"/v1beta/", "/v1alpha/", "/v1/"} {
@@ -155,6 +160,9 @@ func buildVertexPublisherURL(baseURL, requestPath, rawQuery string, defaultSSE b
 			path = "/models/" + rest
 			break
 		}
+	}
+	if strings.EqualFold(extractModelFromPath(path), "gemini-nano-banana-3") {
+		baseURL = vertexGlobalPublisherBaseURL(baseURL)
 	}
 	if defaultSSE && strings.HasSuffix(path, ":streamGenerateContent") {
 		query, _ := url.ParseQuery(rawQuery)
@@ -164,6 +172,37 @@ func buildVertexPublisherURL(baseURL, requestPath, rawQuery string, defaultSSE b
 		}
 	}
 	return buildUpstreamURL(baseURL, path, rawQuery)
+}
+
+/**
+ * @brief 将 Vertex publisher 基址切换到 Nano Banana 3 提供服务的全球区域。
+ * @param baseURL Vertex publisher 基址，允许自定义中转主机和路径前缀。
+ * @return 全球区域的基址，保留中转主机和路径前缀；无法解析时返回原值。
+ */
+func vertexGlobalPublisherBaseURL(baseURL string) string {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return baseURL
+	}
+	host := strings.ToLower(base.Hostname())
+	repRegion, repHost := strings.CutPrefix(host, "aiplatform.")
+	repRegion, repSuffix := strings.CutSuffix(repRegion, ".rep.googleapis.com")
+	if host == "aiplatform.googleapis.com" || strings.HasSuffix(host, "-aiplatform.googleapis.com") ||
+		strings.HasSuffix(host, ".aiplatform.googleapis.com") ||
+		(repHost && repSuffix && repRegion != "" && !strings.Contains(repRegion, ".")) {
+		base.Scheme = "https"
+		base.Host = "aiplatform.googleapis.com"
+	}
+	segments := strings.Split(base.EscapedPath(), "/")
+	for i := 0; i+3 < len(segments); i++ {
+		if segments[i] == "projects" && segments[i+1] != "" && segments[i+2] == "locations" && segments[i+3] != "" {
+			segments[i+3] = vertexauth.GlobalLocation
+			base.RawPath = strings.Join(segments, "/")
+			base.Path, _ = url.PathUnescape(base.RawPath)
+			break
+		}
+	}
+	return base.String()
 }
 
 // injectVertexAuthHeaders authenticates with the service account access token.

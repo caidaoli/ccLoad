@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ccLoad/internal/model"
+	"ccLoad/internal/util"
 	"ccLoad/internal/xaiauth"
 
 	"github.com/tidwall/gjson"
@@ -1516,14 +1517,21 @@ func TestProxy_GeminiZeroOutputBoundaries(t *testing.T) {
 func TestProxy_GeminiCommittedStreamUsesGoogleRPCError(t *testing.T) {
 	t.Parallel()
 	const googleError = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota exhausted","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXCEEDED"}]}}`
+	const unavailable = `{"error":{"code":14,"status":"UNAVAILABLE","message":"model unavailable","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"BACKEND_UNAVAILABLE"}]}}`
 	for _, tc := range []struct {
-		name, failure, message string
-		code                   int64
-		status                 string
+		name, failure, message, reason string
+		code                           int64
+		status                         string
 	}{
-		{"upstream SSE error", "event: error\ndata: " + googleError + "\n\n", "quota exhausted", 429, "RESOURCE_EXHAUSTED"},
-		{"upstream raw error", googleError + "\n\n", "quota exhausted", 429, "RESOURCE_EXHAUSTED"},
-		{"plain SSE error", "event: error\ndata: backend unavailable\n\n", "backend unavailable", 502, "UNAVAILABLE"},
+		{"upstream SSE error", "event: error\ndata: " + googleError + "\n\n", "quota exhausted", "QUOTA_EXCEEDED", 429, "RESOURCE_EXHAUSTED"},
+		{"upstream raw error", googleError + "\n\n", "quota exhausted", "QUOTA_EXCEEDED", 429, "RESOURCE_EXHAUSTED"},
+		{"multiline RPC array at EOF", "data: [\r\ndata: {\"candidates\":[]},\r\ndata: " + unavailable + "\r\ndata: ]", "model unavailable", "BACKEND_UNAVAILABLE", 503, "UNAVAILABLE"},
+		{"bare multiline RPC", "{\n\"error\":{\"status\":\"UNAVAILABLE\",\"message\":\"unavailable\"}\n}", "unavailable", "", 503, "UNAVAILABLE"},
+		{"nested status code", "data: " + `{"response":{"error":{"code":14,"status_code":"500","message":"nested failure"}}}` + "\n\n", "nested failure", "", 500, "INTERNAL"},
+		{"integer string code", "data: " + `{"error":{"code":"503","message":"string code"}}` + "\n\n", "string code", "", 503, "UNAVAILABLE"},
+		{"fractional code", "data: " + `{"error":{"code":503.0,"message":"invalid code"}}` + "\n\n", "invalid code", "", 502, "UNAVAILABLE"},
+		{"string error", "data: " + `{"error":"backend unavailable"}` + "\n\n", "backend unavailable", "", 502, "UNAVAILABLE"},
+		{"plain SSE error", "event: error\ndata: backend unavailable\n\n", "backend unavailable", "", 502, "UNAVAILABLE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1541,8 +1549,14 @@ func TestProxy_GeminiCommittedStreamUsesGoogleRPCError(t *testing.T) {
 				t.Fatalf("status=%d frames=%q", response.Code, frames)
 			}
 			payload := requireGeminiStreamError(t, frames[1], tc.code, tc.status, tc.message)
-			if tc.code == 429 && payload.Get("details.0.reason").Str != "QUOTA_EXCEEDED" {
+			if tc.reason != "" && payload.Get("details.0.reason").Str != tc.reason {
 				t.Fatalf("Google RPC details lost: %s", payload.Raw)
+			}
+			if tc.name != "plain SSE error" {
+				entry := waitForProxyLog(t, env, "gemini-3-flash")
+				if entry.StatusCode != int(tc.code) {
+					t.Fatalf("logged %d, want %d", entry.StatusCode, tc.code)
+				}
 			}
 		})
 	}
@@ -1584,6 +1598,141 @@ func TestProxy_GeminiRPCErrorBeforeOutputFailsOver(t *testing.T) {
 			_, data := parseSSEEventChunk([]byte(frames[0]))
 			if got := gjson.GetBytes(data, "candidates.0.content.parts.0.text").Str; got != "recovered" {
 				t.Fatalf("fallback text=%q, want recovered", got)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 Vertex SSE 短错误码经过转换路径仍保留真实状态并冷却失败渠道。
+ * @param t 测试上下文。
+ */
+func TestProxy_VertexInBandSSEErrorCoolsAndFailsOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, details string
+		wantCooldown  time.Duration
+	}{
+		{"default", "", 11 * time.Second},
+		{"RetryInfo", `,"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"17s"}]`, 17 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			primary := newVertexTestUpstream(t)
+			primary.respond = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Retry-After", "999")
+				_, _ = io.WriteString(w, "data: {\ndata: \"response\":{\"error\":{\"code\":\"8\",\"message\":\"try again\""+tc.details+"}}\ndata: }\n\n")
+			}
+			fallback := newVertexTestUpstream(t)
+			fallback.respond = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+vertexGeminiReply+"\n\n")
+			}
+			env := setupProxyTestEnvWithSettings(t, []testChannel{
+				{name: "vertex-primary", upstreamProtocol: "gemini", models: "gemini-3-flash,gemini-2.5-pro", authType: model.AuthTypeVertexOAuth,
+					oauthCredential: vertexTestCredential(t, primary.tokenURI()), priority: 100},
+				{name: "gemini-fallback", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 50},
+			}, map[int]string{0: primary.server.URL + vertexTestRegionURL, 1: fallback.server.URL}, map[string]string{
+				"cooldown_rate_limit_seconds": "11",
+			})
+			path, request := geminiOutputTestRequest("anthropic", true)
+			start := time.Now()
+			response := doProxyRequest(t, env.engine, path, request, nil)
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "event: message_stop") ||
+				strings.Contains(response.Body.String(), "try again") || response.Header().Get("Retry-After") != "" {
+				t.Fatalf("status=%d header=%v body=%s", response.Code, response.Header(), response.Body)
+			}
+			primaryCalls, _ := primary.calls()
+			fallbackCalls, _ := fallback.calls()
+			if len(primaryCalls) != 1 || len(fallbackCalls) != 1 || primaryCalls[0].Header.Get("Authorization") != "Bearer tok-1" {
+				t.Fatalf("publisher calls=%v, fallback calls=%v", primaryCalls, fallbackCalls)
+			}
+			entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool { return entry.StatusCode != http.StatusOK })
+			if entry == nil || entry.StatusCode != http.StatusTooManyRequests || !strings.Contains(entry.Message, "try again") {
+				t.Fatalf("log=%+v, want 429 with the Vertex error", entry)
+			}
+			cooldowns, err := env.store.GetAllModelCooldowns(context.Background())
+			until := cooldowns[entry.ChannelID]["gemini-3-flash"]
+			if err != nil || len(cooldowns) != 1 || until.Before(start.Add(tc.wantCooldown-time.Second)) ||
+				until.After(time.Now().Add(tc.wantCooldown+time.Second)) {
+				t.Fatalf("model cooldowns=%+v err=%v, want Vertex cooldown %v without HTTP 200 Retry-After", cooldowns, err, tc.wantCooldown)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 断言有部分文本的 Gemini 流通过 Claude 接口只交付一个真实错误终态。
+ * @param t 测试上下文。
+ */
+func TestProxy_GeminiInBandSSEErrorEndsAnthropicStream(t *testing.T) {
+	t.Parallel()
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+`{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}`+"\n\n")
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "data: "+`{"type":"response.failed","response":{"error":{"code":14,"status":"UNAVAILABLE","message":"model unavailable"}}}`+"\n\n")
+	}))
+	env := setupProxyTestEnv(t, []testChannel{{name: "gemini-error", upstreamProtocol: "gemini", models: "gemini-3-flash"}}, map[int]string{0: upstream.URL})
+	path, request := geminiOutputTestRequest("anthropic", true)
+	response := doProxyRequest(t, env.engine, path, request, nil)
+	var errors, partial int
+	for frame := range strings.SplitSeq(strings.TrimSpace(response.Body.String()), "\n\n") {
+		event, payload := parseSSEEventChunk([]byte(frame))
+		switch event {
+		case "content_block_delta":
+			if gjson.GetBytes(payload, "delta.text").Str == "partial" {
+				partial++
+			}
+		case "error":
+			errors++
+			if gjson.GetBytes(payload, "error.type").Str != "overloaded_error" || gjson.GetBytes(payload, "error.message").Str != "model unavailable" {
+				t.Fatalf("incorrect error: %s", payload)
+			}
+		case "message_stop":
+			t.Fatalf("false success terminal: %s", response.Body)
+		}
+	}
+	if response.Code != http.StatusOK || partial != 1 || errors != 1 {
+		t.Fatalf("status=%d response=%s, want partial output and one error", response.Code, response.Body)
+	}
+	if entry := waitForProxyLog(t, env, "gemini-3-flash"); entry.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("logged %d, want 503", entry.StatusCode)
+	}
+}
+
+/**
+ * @brief 验证 Gemini 候选与非 Google SSE 不会被识别成内嵌 Google RPC 错误。
+ * @param t 测试上下文。
+ */
+func TestProxy_GeminiInBandSSEErrorRequiresGoogleErrorFrame(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		upstream, client, payload string
+		wantStatus                int
+	}{
+		{"gemini", "gemini", `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"error":{"code":14,"status":"UNAVAILABLE"}}`, http.StatusOK},
+		{"openai", "openai", `{"error":{"code":14,"status":"UNAVAILABLE","message":"database unavailable"}}`, util.StatusSSEError},
+	} {
+		t.Run(tc.upstream, func(t *testing.T) {
+			t.Parallel()
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+tc.payload+"\n\n")
+			}))
+			env := setupProxyTestEnv(t, []testChannel{{name: tc.upstream, upstreamProtocol: tc.upstream, models: "gemini-3-flash"}}, map[int]string{0: upstream.URL})
+			path, request := geminiOutputTestRequest(tc.client, true)
+			response := doProxyRequest(t, env.engine, path, request, nil)
+			entry := waitForProxyLog(t, env, "gemini-3-flash")
+			if entry.StatusCode != tc.wantStatus {
+				t.Fatalf("logged %d, want %d; response=%s", entry.StatusCode, tc.wantStatus, response.Body)
+			}
+			if tc.wantStatus == http.StatusOK {
+				_, payload := parseSSEEventChunk(response.Body.Bytes())
+				if response.Code != http.StatusOK || gjson.GetBytes(payload, "candidates.0.content.parts.0.text").Str != "hello" {
+					t.Fatalf("Gemini candidate was lost: status=%d body=%s", response.Code, response.Body)
+				}
 			}
 		})
 	}

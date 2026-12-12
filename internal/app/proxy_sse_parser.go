@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"ccLoad/internal/antigravityauth"
 	protocolcommon "ccLoad/internal/protocol/cliproxy/common"
 	protocolutil "ccLoad/internal/protocol/cliproxy/util"
 	"ccLoad/internal/util"
@@ -75,6 +78,8 @@ type sseUsageParser struct {
 
 	// [INFO] 新增：存储SSE流中检测到的error事件（用于1308等错误的延迟处理）
 	lastError            []byte // 最后一个error事件的完整JSON（data字段内容）
+	geminiErrorStatus    int    ///< 已确认 Gemini RPC 错误的 HTTP 等价状态。
+	geminiBareEvent      bool   ///< 当前事件使用不带 data: 前缀的 Google RPC JSON。
 	geminiFilterNotice   string ///< 等待后续生成内容确认的稀疏过滤通知
 	geminiFilterEvent    bool   ///< 当前帧是过滤通知，需要挂起原始帧
 	antigravityFilter    bool   ///< Antigravity 过滤通知只能由后续可见内容解除
@@ -368,6 +373,10 @@ func (p *sseUsageParser) scanUsageFragments(data []byte) {
 	}
 }
 
+/**
+ * @brief 丢弃超限事件的解析状态，在下一个事件边界恢复解析。
+ * @note 清空当前数据行及裸 JSON 标记，保留已累计的用量。
+ */
 func (p *sseUsageParser) enterOversizedEventMode() {
 	log.Printf("[WARN] SSE usage 事件超出最大长度（%d 字节），跳过此事件的 usage 提取", maxSSEEventSize)
 	p.oversized = true
@@ -375,6 +384,7 @@ func (p *sseUsageParser) enterOversizedEventMode() {
 	p.bufferSize = 0
 	p.eventType = ""
 	p.dataLines = nil
+	p.geminiBareEvent = false
 	p.discardTail = ""
 }
 
@@ -590,20 +600,21 @@ func (p *sseUsageParser) parseBuffer() error {
 		} else if after0, ok0 := strings.CutPrefix(line, "data:"); ok0 {
 			dataLine := strings.TrimSpace(after0)
 			p.dataLines = append(p.dataLines, dataLine)
-		} else if p.upstreamProtocol == util.ProtocolGemini && len(p.dataLines) == 0 &&
-			strings.HasPrefix(line, "{") && isErrorPayload(line, false) {
-			// Google RPC errors may be bare JSON lines inside a Gemini SSE response.
-			if err := p.parseEvent("error", line); err != nil {
-				log.Printf("[WARN] Gemini 流错误解析失败: %v", err)
-			}
 		} else if line == "" && len(p.dataLines) > 0 {
 			// 事件结束，解析数据
 			if err := p.parseEvent(p.eventType, strings.Join(p.dataLines, "\n")); err != nil {
-				// 记录错误但继续处理（容错设计）
 				log.Printf("[WARN] SSE 事件解析失败 (type=%s): %v", p.eventType, err)
 			}
 			p.eventType = ""
 			p.dataLines = nil
+			p.geminiBareEvent = false
+		} else if p.upstreamProtocol == util.ProtocolGemini {
+			trimmed := strings.TrimSpace(line)
+			if p.geminiBareEvent || len(p.dataLines) == 0 &&
+				(strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
+				p.geminiBareEvent = true
+				p.dataLines = append(p.dataLines, trimmed)
+			}
 		}
 	}
 
@@ -636,6 +647,15 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 		}
 		p.streamComplete, p.streamEnded = true, true
 		return nil
+	}
+	var geminiFailure gjson.Result
+	if p.upstreamProtocol == util.ProtocolGemini && !isHeartbeatEventType(eventType) {
+		if payload, failure := geminiSSEErrorPayload(data); failure.Exists() {
+			data = payload
+			geminiFailure = failure
+		} else if p.geminiBareEvent {
+			return nil
+		}
 	}
 	// 先解析 usage。失败终态也可能包含已经消耗的 token，计费不能因为
 	// response.failed 提前返回而静默归零。Unmarshal 失败不改写、不丢弃
@@ -691,6 +711,13 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 	}
 	p.applyToolUsageFromPayload(event)
 	if p.upstreamProtocol == util.ProtocolGemini {
+		if geminiFailure.Exists() {
+			p.geminiFilterNotice = ""
+			p.geminiAbnormalFinish = ""
+			p.geminiErrorStatus = geminiSSEErrorHTTPStatus(geminiFailure)
+			p.lastError = []byte(data)
+			return nil
+		}
 		if p.geminiAbnormalFinish != "" {
 			p.geminiErrorUsage = p.geminiErrorUsage || usage != nil
 			return nil
@@ -708,7 +735,8 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 	// - Anthropic/聚合站：event: error 或 data 顶层 type=error / error 对象
 	// - OpenAI Responses：event/type=response.failed，error 嵌在 response.error
 	// 兼容不带 event 行的不规范上游（如 sub2api），与 isHeartbeatEvent 的 JSON 回退对称。
-	if effectiveType == "error" || terminalType == "response.failed" || isErrorPayload(data, p.upstreamProtocol == util.ProtocolCodex) {
+	if (effectiveType == "error" || terminalType == "response.failed" || isErrorPayload(data, p.upstreamProtocol == util.ProtocolCodex)) &&
+		(p.upstreamProtocol != util.ProtocolGemini || !geminiSSEHasCandidates(gjson.Parse(data))) {
 		log.Printf("[WARN] [SSE错误事件] 上游返回error内容(eventType=%q): %s", eventType, data)
 		p.geminiFilterNotice = ""
 		errorData := []byte(data)
@@ -800,6 +828,92 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 
 	p.observeUsageSpeed(usage)
 	return nil
+}
+
+/**
+ * @brief 选出 Gemini SSE 事件中代表 Google RPC 错误的对象。
+ * @param data 已拼接的事件 JSON。
+ * @return 对象或数组中首个错误成员的原始 JSON，无明确错误时为空。
+ * @return 成员中实际包含的错误值，无明确错误时为空。
+ */
+func geminiSSEErrorPayload(data string) (string, gjson.Result) {
+	if !strings.Contains(data, `"error"`) || !gjson.Valid(data) {
+		return "", gjson.Result{}
+	}
+	root := gjson.Parse(data)
+	if !root.IsArray() {
+		if failure := geminiSSEErrorObject(root); failure.Exists() {
+			return root.Raw, failure
+		}
+		return "", gjson.Result{}
+	}
+	for _, item := range root.Array() {
+		if failure := geminiSSEErrorObject(item); failure.Exists() {
+			return item.Raw, failure
+		}
+	}
+	return "", gjson.Result{}
+}
+
+/**
+ * @brief 识别只报告错误的 Gemini RPC 信封。
+ * @param frame 已验证的事件 JSON 对象。
+ * @return 顶层或 response 内的错误对象或非空字符串，生成帧或无错误时为空。
+ */
+func geminiSSEErrorObject(frame gjson.Result) gjson.Result {
+	if !geminiSSEHasCandidates(frame) {
+		for _, path := range [...]string{"error", "response.error"} {
+			if failure := frame.Get(path); failure.IsObject() || strings.TrimSpace(failure.Str) != "" {
+				return failure
+			}
+		}
+	}
+	return gjson.Result{}
+}
+
+/**
+ * @brief 判断 Gemini 事件是否携带生成候选。
+ * @param frame 已验证的事件 JSON 对象。
+ * @return 顶层或 response 内存在非空 candidates 数组时为 true。
+ */
+func geminiSSEHasCandidates(frame gjson.Result) bool {
+	return frame.Get("candidates.#").Int() > 0 || frame.Get("response.candidates.#").Int() > 0
+}
+
+/**
+ * @brief 将 Gemini 内嵌 RPC 错误状态转换为 HTTP 状态以便路由。
+ * @param failure 仅含错误的 Gemini 事件中的错误值。
+ * @return HTTP 等价状态，无可识别的状态时为 502。
+ */
+func geminiSSEErrorHTTPStatus(failure gjson.Result) int {
+	code := geminiSSEErrorCode(failure.Get("code"))
+	if code < http.StatusBadRequest || code > 599 {
+		statusCode := geminiSSEErrorCode(failure.Get("status_code"))
+		if code == 0 || statusCode >= http.StatusBadRequest && statusCode <= 599 {
+			code = statusCode
+		}
+	}
+	return antigravityauth.RPCErrorHTTPStatus(code, failure.Get("status").Str)
+}
+
+/**
+ * @brief 读取 Gemini 错误中的正整数 HTTP 或 gRPC 代码。
+ * @param value 上游提供的 JSON 数字或十进制数字字符串。
+ * @return 整数代码，类型不符、非整数、非正数或溢出时为 0。
+ */
+func geminiSSEErrorCode(value gjson.Result) int {
+	raw := value.Raw
+	if value.Type == gjson.String {
+		raw = strings.TrimSpace(value.Str)
+	}
+	if value.Type != gjson.Number && value.Type != gjson.String || strings.HasPrefix(raw, "+") {
+		return 0
+	}
+	code, err := strconv.Atoi(raw)
+	if err != nil || code <= 0 {
+		return 0
+	}
+	return code
 }
 
 /**

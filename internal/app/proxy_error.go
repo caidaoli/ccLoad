@@ -243,6 +243,12 @@ func (s *Server) completeCooldownInput(cfg *model.Config, in cooldown.ErrorInput
 			setAntigravityCapacityRetryHint(&in)
 		}
 	}
+	if cfg.UsesVertexOAuth() && in.SSEError && in.StatusCode == http.StatusTooManyRequests && in.ModelCooldownUntil.IsZero() {
+		now := time.Now()
+		if until := antigravityRetryAt(in.ErrorBody, nil, now); until.After(now) {
+			in.ModelCooldownUntil = until
+		}
+	}
 	if cfg.UsesCodeBuddyOAuth() && (in.StatusCode == http.StatusTooManyRequests || in.StatusCode == http.StatusServiceUnavailable) {
 		if matched, until := codeBuddyFailureRecovery(in.ErrorBody, in.Headers, in.StatusCode, time.Now()); matched {
 			in.ModelScoped = true

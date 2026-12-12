@@ -97,32 +97,16 @@ func convertOpenAIRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 		}
 	}
 
-	// Map OpenAI modalities -> Antigravity request.generationConfig.responseModalities
-	// e.g. "modalities": ["image", "text"] -> ["IMAGE", "TEXT"]
-	if mods := ojson.GetBytes(rawJSON, "modalities"); mods.Exists() && mods.IsArray() {
-		var responseMods []string
-		for _, m := range mods.Array() {
-			switch strings.ToLower(m.String()) {
-			case "text":
-				responseMods = append(responseMods, "TEXT")
-			case "image":
-				responseMods = append(responseMods, "IMAGE")
-			}
-		}
-		if len(responseMods) > 0 {
-			out, _ = ojson.SetBytes(out, "request.generationConfig.responseModalities", responseMods)
-		}
+	modalities := ojson.GetBytesNoCopy(rawJSON, "modalities")
+	imageConfig := ojson.GetBytesNoCopy(rawJSON, "image_config")
+	if !imageConfig.IsObject() {
+		imageConfig = ojson.GetBytesNoCopy(rawJSON, "imageConfig")
 	}
-
-	// OpenRouter-style image_config support
-	// If the input uses top-level image_config.aspect_ratio, map it into request.generationConfig.imageConfig.aspectRatio.
-	if imgCfg := ojson.GetBytes(rawJSON, "image_config"); imgCfg.Exists() && imgCfg.IsObject() {
-		if ar := imgCfg.Get("aspect_ratio"); ar.Exists() && ar.Type == ojson.String {
-			out, _ = ojson.SetBytes(out, "request.generationConfig.imageConfig.aspectRatio", ar.Str)
-		}
-		if size := imgCfg.Get("image_size"); size.Exists() && size.Type == ojson.String {
-			out, _ = ojson.SetBytes(out, "request.generationConfig.imageConfig.imageSize", size.Str)
-		}
+	if modalities.IsArray() || imageConfig.IsObject() {
+		doc := ojson.NewDoc(out)
+		common.ApplyOpenAIModalitiesToGeminiDoc(doc, "request.generationConfig.responseModalities", modalities)
+		common.ApplyOpenAIImageConfigToGeminiDoc(doc, "request.generationConfig.imageConfig", imageConfig, modelName)
+		out = doc.Bytes()
 	}
 
 	// messages -> systemInstruction + contents

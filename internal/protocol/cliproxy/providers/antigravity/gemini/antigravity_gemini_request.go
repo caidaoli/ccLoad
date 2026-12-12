@@ -165,6 +165,10 @@ func convertGeminiRequestToAntigravity(modelName string, inputRawJSON []byte, al
 
 	if util.IsClaudeModel(modelName) {
 		rawJSON = SanitizeAntigravityClaudeGeminiRequestSignatures(modelName, rawJSON)
+		doc := ojson.NewDoc(rawJSON)
+		if EnsureAntigravityClaudeFunctionCallIDsDoc(modelName, doc) {
+			rawJSON = doc.Bytes()
+		}
 	} else {
 		rawJSON = signature.SanitizeGeminiRequestThoughtSignatures(rawJSON, "request.contents")
 	}

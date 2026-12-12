@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -263,19 +264,23 @@ func writeGeminiStreamError(w http.ResponseWriter, status int, body []byte, mess
 			event := parseJSONBytesNoCopy(body)
 			for _, path := range [...]string{"error", "0.error", "response.error", "body.error", "@this"} {
 				source := event.Get(path)
+				if source.Type == gjson.String && strings.TrimSpace(source.Str) != "" {
+					detail.Message = source.Str
+					break
+				}
 				msg := source.Get("message").Str
 				if strings.TrimSpace(msg) != "" {
 					detail.Message = msg
 				}
+				if details := source.Get("details"); details.IsArray() {
+					detail.Details = json.RawMessage(details.Raw)
+				}
 				if code, ok := jsonIntegerValue(source.Get("code")); ok && code >= 400 && code < util.StatusQuotaExceeded {
 					detail.Code = int(code)
 					detail.Status = strings.TrimSpace(source.Get("status").Str)
-					if details := source.Get("details"); details.IsArray() {
-						detail.Details = json.RawMessage(details.Raw)
-					}
 					break
 				}
-				if strings.TrimSpace(msg) != "" {
+				if strings.TrimSpace(msg) != "" || len(detail.Details) > 0 {
 					break
 				}
 			}
@@ -328,14 +333,19 @@ func geminiRPCStatus(code int) string {
 	}
 }
 
-// committedStreamFailureMessage 是已提交流补写错误事件时的提示：上游给过错误事件就用它的原因。
+/**
+ * @brief 优先使用已提交流收到的上游错误消息。
+ * @param sseErrorEvent 错误事件的 JSON；连接中断时为空。
+ * @return 客户端错误终帧可展示的文案。
+ */
 func committedStreamFailureMessage(sseErrorEvent []byte) string {
 	if len(sseErrorEvent) == 0 {
 		return "upstream stream interrupted before completion"
 	}
 	event := gjson.ParseBytes(sseErrorEvent)
-	for _, path := range []string{"error.message", "response.error.message"} {
-		if message := event.Get(path).String(); message != "" {
+	for _, path := range [...]string{"error", "response.error"} {
+		failure := event.Get(path)
+		if message := cmp.Or(failure.Str, failure.Get("message").Str); strings.TrimSpace(message) != "" {
 			return message
 		}
 	}

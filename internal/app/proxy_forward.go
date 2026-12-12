@@ -1858,6 +1858,9 @@ func (s *Server) handleSuccessResponse(
 
 	if errorEvent := parser.GetLastError(); errorEvent != nil {
 		result.SSEErrorEvent = errorEvent
+		if sseParser, ok := parser.(*sseUsageParser); ok {
+			adoptGeminiSSEErrorStatus(result, sseParser)
+		}
 	}
 	streamComplete = parser.IsStreamComplete()
 	result.ResponsesTurnResult, result.HasResponsesTurnResult = parser.GetResponsesTurnResult()
@@ -2159,7 +2162,8 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 				responsesCursor.observe(event, terminalType)
 				translatedComplete = translatedComplete || isSuccessfulResponsesTerminal(terminalType)
 			}
-			if terminalType == "response.failed" || eventType == "error" || isErrorPayload(string(data), upstreamProtocol == util.ProtocolCodex) {
+			if (terminalType == "response.failed" || eventType == "error" || isErrorPayload(string(data), upstreamProtocol == util.ProtocolCodex)) &&
+				(reqCtx.transformPlan.ClientProtocol != protocol.Gemini || !geminiSSEHasCandidates(event)) {
 				translatedError = bytes.Clone(data)
 			}
 		}
@@ -2193,8 +2197,11 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 		return nil
 	}
 	translateEvent := func(rawEvent []byte) ([][]byte, error) {
-		if parser.geminiAbnormalFinish != "" ||
+		if parser.geminiAbnormalFinish != "" || parser.geminiErrorStatus != 0 ||
 			reqCtx.transformPlan.ClientProtocol == protocol.Gemini && parser.GetLastError() != nil {
+			return nil, nil
+		}
+		if upstreamProtocol == util.ProtocolGemini && len(rawEvent) != 0 && len(bytes.TrimSpace(rawEvent)) == 0 {
 			return nil, nil
 		}
 		if reqCtx.codeBuddyOAuth && len(rawEvent) > 0 {
@@ -2258,7 +2265,7 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 		}
 	}
 	streamBody := resp.Body
-	if reqCtx.antigravityOAuth {
+	if reqCtx.antigravityOAuth || upstreamProtocol == util.ProtocolGemini {
 		streamBody = terminateAntigravitySSE(streamBody)
 	}
 	streamErr := streamTransformSSEEventsUntil(
@@ -2275,7 +2282,8 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 			if reqCtx.antigravityOAuth {
 				// 终态之后追加的后端错误不能把已完整送达的流改判为失败。
 				if parser.IsStreamComplete() {
-					if payload := antigravityEventPayload(rawEvent); isAntigravityErrorPayload(payload) {
+					payload := antigravityEventPayload(rawEvent)
+					if _, failure := geminiSSEErrorPayload(string(payload)); failure.Exists() || isAntigravityErrorPayload(payload) {
 						log.Printf("[WARN] ignored Antigravity error after stream completion: %s", payload)
 						return nil
 					}
@@ -2327,7 +2335,7 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 			return append(chunks, next...), err
 		},
 		func() bool {
-			if parser.geminiErrorUsage || parser.isEmptyOpenAIStreamEnd() {
+			if parser.geminiErrorStatus != 0 || parser.geminiErrorUsage || parser.isEmptyOpenAIStreamEnd() {
 				return true
 			}
 			if reqCtx.transformPlan.ClientProtocol == protocol.Gemini && parser.geminiAbnormalFinish == "" &&
@@ -2433,10 +2441,11 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 		return result, reqCtx.Duration().Seconds(), streamErr
 	}
 	result.SSEErrorEvent = parser.GetLastError()
+	adoptGeminiSSEErrorStatus(result, parser)
 	if translatedError != nil && result.SSEErrorEvent == nil {
 		result.SSEErrorEvent = translatedError
 	}
-	if result.ResponseCommitted && result.SSEErrorEvent != nil && translatedError == nil &&
+	if result.ResponseCommitted && result.SSEErrorEvent != nil && translatedError == nil && parser.geminiErrorStatus == 0 &&
 		parser.responsesSSE && reqCtx.ctx.Err() == nil {
 		if reqCtx.transformPlan.ClientProtocol == protocol.Anthropic {
 			writeAnthropicStreamErrorEvent(w, http.StatusInternalServerError, committedStreamFailureMessage(result.SSEErrorEvent))
@@ -2456,7 +2465,7 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 
 	contentType := resp.Header.Get("Content-Type")
 	diagMsg := buildStreamDiagnostics(streamErr, readStats, streamComplete, upstreamProtocol, contentType)
-	if diagMsg == "" && streamErr == nil && !streamComplete {
+	if diagMsg == "" && streamErr == nil && !streamComplete && result.SSEErrorEvent == nil {
 		diagMsg = translatedStreamTruncationDiagnostics(reqCtx.transformPlan.ClientProtocol, readStats, upstreamProtocol, contentType)
 	}
 	if diagMsg != "" {
@@ -2698,6 +2707,17 @@ func shouldProbeSoftError(reqCtx *requestContext, resp *http.Response, upstreamP
  * @return 对应 HTTP 状态或 596/597/599 内部错误状态。
  */
 func classifySSEErrorStatus(body []byte) int {
+	status, _ := websocketErrorStatusAndHeaders(body)
+	return classifySSEErrorStatusWithEmbeddedStatus(body, status)
+}
+
+/**
+ * @brief 应用通用 SSE 错误分类，同时保留已验证的上游业务状态。
+ * @param body 上游或本地合成的 SSE 错误 JSON。
+ * @param status 从错误帧提取的 HTTP 等价状态，未知时为 0。
+ * @return 对应 HTTP 状态或 596/597/599 内部错误状态。
+ */
+func classifySSEErrorStatusWithEmbeddedStatus(body []byte, status int) int {
 	if util.AccountQuotaErrorReason(body) != "" {
 		return http.StatusTooManyRequests
 	}
@@ -2712,7 +2732,7 @@ func classifySSEErrorStatus(body []byte) int {
 	if gjson.GetBytes(body, "error.code").String() == "gemini_zero_output" {
 		return http.StatusBadGateway
 	}
-	if status, _ := websocketErrorStatusAndHeaders(body); status >= 400 && status <= 599 {
+	if status >= 400 && status <= 599 {
 		return status
 	}
 	if isResponsesForeignResourceError(body) {
@@ -3259,6 +3279,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	var sentBody []byte
 	var zaiRepairBody []byte
 	var wsReplayBody []byte
+	var nativeUsageEffort *codexWebsocketUsageEffort
 	usedNativeWebsocket := false
 	// HTTP 上游请求在返回前跟随 reqCtx 取消；读到终止事件后摘离，后台排空不被随后的取消打断。
 	// 从 req.Context() 派生，保留构建阶段挂上的请求值（如 Z.ai 套餐标记）。
@@ -3303,10 +3324,11 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			cfg, incrementalSourceBody, reqCtx.transformPlan.TranslatedBody,
 		)
 		incrementalReq = cloneRequestWithBody(incrementalReq, incrementalBody)
+		nativeUsageEffort = new(codexWebsocketUsageEffort)
 		resp, req, sentBody, err = s.doCodexWebsocketRequest(
 			reqCtx.ctx, cfg, native.session,
 			replayReq, wsReplayBody, incrementalReq, incrementalBody,
-			baseURL,
+			baseURL, nativeUsageEffort,
 		)
 		var handshakeFailure string
 		switch {
@@ -3320,6 +3342,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			handshakeFailure = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
 		if handshakeFailure != "" {
+			nativeUsageEffort = nil
 			if cause := context.Cause(reqCtx.ctx); cause != nil {
 				return s.handleRequestError(reqCtx, cfg, cause)
 			}
@@ -3461,6 +3484,9 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 		errRes, errDur, errErr := s.handleRequestError(reqCtx, cfg, err)
 		dc.captureUpstreamError(errErr)
 		if errRes != nil {
+			if errRes.ThinkingEffort == "" {
+				errRes.ThinkingEffort = nativeUsageEffort.get()
+			}
 			annotateZAIForwardResult(cfg, errRes, resp, sentBody, err)
 			errRes.DebugData, errRes.PrivacyMasked = dc.buildEntry(resp), privacyMasked
 			if usedNativeWebsocket {
@@ -3483,6 +3509,9 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	}
 	res, duration, err = s.handleResponse(reqCtx, resp, responseWriter, string(reqCtx.upstreamProtocol), cfg, apiKey, observer)
 	if res != nil {
+		if usedNativeWebsocket && res.ThinkingEffort == "" {
+			res.ThinkingEffort = nativeUsageEffort.get()
+		}
 		res.RetryStrategy = reqCtx.anthropicThinkingOmitStrategy
 		annotateZAIForwardResult(cfg, res, resp, sentBody, nil)
 	}
@@ -3726,10 +3755,31 @@ func cloneRequestWithBody(req *http.Request, body []byte) *http.Request {
  */
 var errFastFallbackUnsupported = errors.New("upstream cannot serve the requested fast tier")
 
+/**
+ * @brief 保留 Gemini SSE 业务错误的 HTTP 等价状态。
+ * @param res 尚待提交感知分类的 HTTP 转发结果。
+ * @param parser 当前响应的上游 SSE 解析器。
+ * @note 忽略外层成功响应的重试头，保留错误帧自己的重试提示。
+ */
+func adoptGeminiSSEErrorStatus(res *fwResult, parser *sseUsageParser) {
+	if parser.geminiErrorStatus != 0 {
+		res.UpstreamStatus = parser.geminiErrorStatus
+		res.Header.Del("Retry-After")
+		res.Header.Del("Retry-After-Ms")
+	}
+}
+
+/**
+ * @brief 将已检测的流内失败转换为现有 HTTP 错误路由可处理的结果。
+ * @param res 含 SSE 错误事件的转发结果，原地更新业务状态和错误正文。
+ */
 func markSSEErrorForwardResult(res *fwResult) {
 	res.Body = res.SSEErrorEvent
-	res.Status = classifySSEErrorStatus(res.SSEErrorEvent)
 	upstreamStatus, headers := websocketErrorStatusAndHeaders(res.SSEErrorEvent)
+	if res.UpstreamStatus >= 400 {
+		upstreamStatus = res.UpstreamStatus
+	}
+	res.Status = classifySSEErrorStatusWithEmbeddedStatus(res.SSEErrorEvent, upstreamStatus)
 	if upstreamStatus != 0 {
 		res.UpstreamStatus = upstreamStatus
 	}
@@ -3811,8 +3861,12 @@ func (s *Server) handleCommittedAwareProxyError(
 		case reqCtx.clientProtocol == protocol.Anthropic:
 			if contextMessage := anthropicGoogleInputTokenLimitMessage(reqCtx, res.Status, res.SSEErrorEvent); contextMessage != "" {
 				writeAnthropicStreamErrorEvent(w, http.StatusBadRequest, contextMessage)
-			} else if len(res.SSEErrorEvent) == 0 || cfg.UsesAntigravityOAuth() || geminiZeroOutput {
-				writeAnthropicStreamErrorEvent(w, http.StatusInternalServerError, message)
+			} else if len(res.SSEErrorEvent) == 0 || cfg.UsesAntigravityOAuth() || reqCtx.upstreamProtocol == protocol.Gemini || geminiZeroOutput {
+				status := http.StatusInternalServerError
+				if reqCtx.upstreamProtocol == protocol.Gemini && !geminiZeroOutput && len(res.SSEErrorEvent) > 0 {
+					status = res.Status
+				}
+				writeAnthropicStreamErrorEvent(w, status, message)
 			}
 		case reqCtx.clientProtocol == protocol.Gemini &&
 			(len(res.SSEErrorEvent) > 0 || responseContentTypeIsSSE(&http.Response{Header: res.Header}, true)):

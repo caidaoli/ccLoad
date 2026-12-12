@@ -33,6 +33,10 @@ type ModelInfo struct {
 	ContextLength       int                 `json:"context_length,omitempty"`
 	InputModalities     []string            `json:"supportedInputModalities,omitempty"`
 	MaxCompletionTokens int                 `json:"max_completion_tokens,omitempty"`
+
+	SupportedOutputModalities  []string `json:"supportedOutputModalities,omitempty"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods,omitempty"`
+
 	// Gemini-family catalog entries record limits under the Gemini field names
 	// instead of ContextLength/MaxCompletionTokens.
 	InputTokenLimit  int              `json:"inputTokenLimit,omitempty"`
@@ -145,7 +149,9 @@ func modelsForProvider(provider string) [][]*ModelInfo {
 
 func cloneModelInfo(model *ModelInfo) *ModelInfo {
 	clone := *model
-	clone.InputModalities = append([]string(nil), model.InputModalities...)
+	clone.InputModalities = slices.Clone(model.InputModalities)
+	clone.SupportedOutputModalities = slices.Clone(model.SupportedOutputModalities)
+	clone.SupportedGenerationMethods = slices.Clone(model.SupportedGenerationMethods)
 	if model.NativeCapabilities != nil {
 		capabilities := *model.NativeCapabilities
 		if capabilities.WebSearch != nil {

@@ -49,7 +49,7 @@ var hubReleases = [...]struct {
 	version    string ///< Version published in the Hub manifest.
 	changelist string ///< Changelist reported by this release's build metadata.
 }{
-	{"2.37.0", "1033035865"},
+	{"2.39.0", "1038497264"},
 }
 
 /**

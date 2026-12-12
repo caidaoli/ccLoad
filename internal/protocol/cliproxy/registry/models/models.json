@@ -752,6 +752,44 @@
       }
     },
     {
+      "id": "gemini-nano-banana-3",
+      "object": "model",
+      "created": 1796688000,
+      "owned_by": "google",
+      "type": "gemini",
+      "display_name": "Gemini Nano Banana 3",
+      "name": "models/gemini-nano-banana-3",
+      "version": "3.0",
+      "description": "Gemini Nano Banana 3",
+      "inputTokenLimit": 131072,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens",
+        "createCachedContent",
+        "batchGenerateContent"
+      ],
+      "thinking": {
+        "levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "supportedOutputModalities": [
+        "text",
+        "image"
+      ],
+      "native_capabilities": {
+        "web_search": true
+      }
+    },
+    {
       "id": "gemini-3-flash-preview",
       "object": "model",
       "created": 1765929600,
@@ -1465,6 +1503,44 @@
       "supportedInputModalities": [
         "text",
         "image"
+      ],
+      "supportedOutputModalities": [
+        "text",
+        "image"
+      ],
+      "native_capabilities": {
+        "web_search": true
+      }
+    },
+    {
+      "id": "gemini-nano-banana-3",
+      "object": "model",
+      "created": 1796688000,
+      "owned_by": "google",
+      "type": "gemini",
+      "display_name": "Gemini Nano Banana 3",
+      "name": "models/gemini-nano-banana-3",
+      "version": "3.0",
+      "description": "Gemini Nano Banana 3",
+      "inputTokenLimit": 131072,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens",
+        "createCachedContent",
+        "batchGenerateContent"
+      ],
+      "thinking": {
+        "levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video"
       ],
       "supportedOutputModalities": [
         "text",
@@ -2636,6 +2712,44 @@
       "supportedInputModalities": [
         "text",
         "image"
+      ],
+      "supportedOutputModalities": [
+        "text",
+        "image"
+      ],
+      "native_capabilities": {
+        "web_search": true
+      }
+    },
+    {
+      "id": "gemini-nano-banana-3",
+      "object": "model",
+      "created": 1796688000,
+      "owned_by": "google",
+      "type": "gemini",
+      "display_name": "Gemini Nano Banana 3",
+      "name": "models/gemini-nano-banana-3",
+      "version": "3.0",
+      "description": "Gemini Nano Banana 3",
+      "inputTokenLimit": 131072,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens",
+        "createCachedContent",
+        "batchGenerateContent"
+      ],
+      "thinking": {
+        "levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video"
       ],
       "supportedOutputModalities": [
         "text",
@@ -5794,6 +5908,40 @@
       "type": "meta",
       "display_name": "Muse Ember 1.0",
       "name": "muse-ember-1.0",
+      "description": "Meta's smallest and most efficient model designed for complex reasoning execution, tool calls, coding subtasks, routing, extraction, and long document parsing.",
+      "context_length": 1048576,
+      "max_completion_tokens": 524288,
+      "thinking": {
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video",
+        "audio"
+      ],
+      "supportedOutputModalities": [
+        "text"
+      ],
+      "native_capabilities": {
+        "web_search": true
+      }
+    },
+    {
+      "id": "muse-ember-1.1",
+      "object": "model",
+      "created": 1796774400,
+      "owned_by": "meta",
+      "type": "meta",
+      "display_name": "Muse Ember 1.1",
+      "name": "muse-ember-1.1",
       "description": "Meta's smallest and most efficient model designed for complex reasoning execution, tool calls, coding subtasks, routing, extraction, and long document parsing.",
       "context_length": 1048576,
       "max_completion_tokens": 524288,

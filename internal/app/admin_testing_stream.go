@@ -622,6 +622,9 @@ func (s *Server) streamChatWithURLForProtocol(
 	}
 
 	var streamErr error
+	if requestPlan.upstreamProtocol == util.ProtocolGemini && !requestPlan.antigravityOAuth {
+		resp.Body = terminateAntigravitySSE(resp.Body)
+	}
 	if clientProtocol == requestPlan.upstreamProtocol && !requestPlan.antigravityOAuth {
 		// 原生协议：直接透传 SSE，提取 delta 文本
 		streamErr = streamChatNativeWithFirstContent(c, resp.Body, markFirstContent, sr)
@@ -638,6 +641,9 @@ func (s *Server) streamChatWithURLForProtocol(
 		writeChatErrorEvent(c, chatErrorMessageFromResult(result))
 	} else if errorEvent := sr.usageParser.GetLastError(); len(errorEvent) > 0 {
 		sr.errorResult = chatSSEErrorResult(start, resp.StatusCode, errorEvent)
+		if applyGeminiTestSSEError(sr.errorResult, sr.usageParser, resp.StatusCode) {
+			writeChatErrorEvent(c, chatErrorMessageFromResult(sr.errorResult))
+		}
 	}
 
 	// Write summary event after stream ends
@@ -976,7 +982,8 @@ func (s *Server) writeChatStreamLog(c *gin.Context, cfg *model.Config, testReq *
  */
 func streamChatNativeWithFirstContent(c *gin.Context, body io.Reader, onFirstContent func(), sr *chatStreamResult) error {
 	frontendState := &thinktag.Parser{}
-	streamErr := streamTransformSSEEvents(c.Request.Context(), body, c.Writer,
+	hasGeminiError := func() bool { return sr != nil && sr.usageParser != nil && sr.usageParser.geminiErrorStatus != 0 }
+	streamErr := streamTransformSSEEventsUntil(c.Request.Context(), body, c.Writer,
 		func(rawEvent []byte) error {
 			// Feed raw SSE bytes to usage parser as side-channel
 			if sr != nil && sr.usageParser != nil {
@@ -985,12 +992,16 @@ func streamChatNativeWithFirstContent(c *gin.Context, body io.Reader, onFirstCon
 			return nil
 		},
 		func(rawEvent []byte) ([][]byte, error) {
+			if hasGeminiError() {
+				return nil, nil
+			}
 			chunks := chatFrontendChunksFromSSEEventWithState(rawEvent, frontendState)
 			if chatFrontendChunksHaveVisibleContent(chunks) && onFirstContent != nil {
 				onFirstContent()
 			}
 			return chunks, nil
 		},
+		hasGeminiError,
 	)
 	chunks := chatChunksFromTextParts(frontendState.Flush())
 	if chatFrontendChunksHaveVisibleContent(chunks) && onFirstContent != nil {
@@ -1024,7 +1035,8 @@ func streamChatTranslated(c *gin.Context, resp *http.Response, requestPlan *chan
 	if requestPlan.antigravityOAuth {
 		src = terminateAntigravitySSE(src)
 	}
-	streamErr := streamTransformSSEEvents(ctx, src, c.Writer,
+	hasGeminiError := func() bool { return sr != nil && sr.usageParser != nil && sr.usageParser.geminiErrorStatus != 0 }
+	streamErr := streamTransformSSEEventsUntil(ctx, src, c.Writer,
 		func(rawEvent []byte) error {
 			parserEvent := rawEvent
 			if requestPlan.antigravityOAuth {
@@ -1040,6 +1052,9 @@ func streamChatTranslated(c *gin.Context, resp *http.Response, requestPlan *chan
 			return nil
 		},
 		func(rawEvent []byte) ([][]byte, error) {
+			if hasGeminiError() {
+				return nil, nil
+			}
 			translatedRequestBody := requestPlan.requestBody
 			if requestPlan.antigravityOAuth {
 				// 与代理链路一致：后端错误帧只交给 usage parser，不进转换器。
@@ -1081,6 +1096,7 @@ func streamChatTranslated(c *gin.Context, resp *http.Response, requestPlan *chan
 			}
 			return chunks, nil
 		},
+		hasGeminiError,
 	)
 	chunks := chatChunksFromTextParts(frontendState.Flush())
 	if chatFrontendChunksHaveVisibleContent(chunks) && onFirstContent != nil {

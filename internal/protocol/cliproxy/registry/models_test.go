@@ -19,6 +19,8 @@ func TestLookupThinkingLevels(t *testing.T) {
 		{"grok-4.7", []string{"low", "medium", "high", "xhigh"}},
 		// The gemini catalog lists only minimal,high; aistudio's entry is fuller.
 		{"gemini-3.1-flash-lite-preview", []string{"minimal", "low", "medium", "high"}},
+		{"gemini-nano-banana-3", []string{"minimal", "medium", "high"}},
+		{"muse-ember-1.1", []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
 		{"gemini-2.5-pro", nil},
 		{"no-such-model", nil},
 		{"", nil},
@@ -41,6 +43,25 @@ func TestCatalogModelIDsCodexChatThinking(t *testing.T) {
 }
 
 func TestLookupModelInfoGeminiVariants(t *testing.T) {
+	const imageModel = "gemini-nano-banana-3"
+	for _, catalog := range []string{"gemini", "vertex", "aistudio"} {
+		if !slices.Contains(CatalogModelIDs(catalog), imageModel) {
+			t.Errorf("%s missing %s", catalog, imageModel)
+		}
+		info := LookupModelInfo(imageModel, catalog)
+		if info == nil || !slices.Contains(info.SupportedOutputModalities, "image") ||
+			!slices.Contains(info.SupportedGenerationMethods, "generateContent") {
+			t.Fatalf("%s image generation capabilities = %+v", catalog, info)
+		}
+		clear(info.SupportedOutputModalities)
+		clear(info.SupportedGenerationMethods)
+		again := LookupModelInfo(imageModel, catalog)
+		if !slices.Contains(again.SupportedOutputModalities, "image") ||
+			!slices.Contains(again.SupportedGenerationMethods, "generateContent") {
+			t.Fatalf("mutating lookup results changed the %s catalog", catalog)
+		}
+	}
+
 	for _, tc := range []struct {
 		model         string
 		catalog       string

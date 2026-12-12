@@ -791,6 +791,21 @@ func TestConvertAntigravityResponseToOpenAI_SkipsThoughtInlineDataImages(t *test
 	})
 }
 
+func TestConvertAntigravityResponseToOpenAI_ImageIndexesAcrossChunks(t *testing.T) {
+	var state any
+	for index, data := range []string{"Zmlyc3Q=", "c2Vjb25k"} {
+		chunk := []byte(`{"response":{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + data + `"}}]}}]}}`)
+		out := ConvertAntigravityResponseToOpenAI(context.Background(), "gemini-3-pro-image", nil, nil, chunk, &state)
+		if len(out) != 1 {
+			t.Fatalf("image frame %d gave %d chunks, want 1: %s", index, len(out), out)
+		}
+		images := ojson.GetBytes(out[0], "choices.0.delta.images").Array()
+		if len(images) != 1 || images[0].Get("index").Int() != int64(index) || images[0].Get("image_url.url").Str != "data:image/png;base64,"+data {
+			t.Fatalf("expected one image at index %d: %s", index, out)
+		}
+	}
+}
+
 func TestConvertAntigravityResponseToOpenAI_UsesEmptyObjectWhenFunctionArgsAreOmitted(t *testing.T) {
 	ctx := context.Background()
 	var param any

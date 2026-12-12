@@ -178,17 +178,21 @@ func SanitizeClaudeMessagesSignaturesForTarget(payload []byte, opts ClaudeMessag
 		var droppedParts []int
 
 		for j, part := range contentResults {
-			partPath := fmt.Sprintf("messages.%d.content.%d", i, j)
 			partType := part.Get("type").String()
 			if partType == "tool_use" {
+				fields := inspectClaudeToolUseProvenance(part)
+				if !fields.needsRewrite(opts.DropToolSignatures) {
+					continue
+				}
+				partPath := fmt.Sprintf("messages.%d.content.%d", i, j)
 				if opts.DropToolSignatures {
-					if stripClaudeToolUseSignatureFieldsDoc(doc, partPath) {
+					if stripClaudeToolUseSignatureFieldsDoc(doc, partPath, fields) {
 						modified = true
 						report.DroppedSignatures++
 					}
 					continue
 				}
-				changed, decisions := sanitizeClaudeToolUseSignatureDoc(doc, part, partPath, targetProvider, opts.TargetModel, i, j)
+				changed, decisions := sanitizeClaudeToolUseSignatureDoc(doc, part, partPath, fields, targetProvider, opts.TargetModel, i, j)
 				report.Decisions = append(report.Decisions, decisions...)
 				if changed {
 					modified = true
@@ -216,6 +220,7 @@ func SanitizeClaudeMessagesSignaturesForTarget(payload []byte, opts ClaudeMessag
 				// restore its text as a plain assistant text block so neither
 				// the marker nor a fake signature reaches the upstream.
 				if text := part.Get("thinking").String(); text != "" {
+					partPath := fmt.Sprintf("messages.%d.content.%d", i, j)
 					_ = doc.Set(partPath+".type", "text")
 					_ = doc.Delete(partPath + ".thinking")
 					_ = doc.Delete(partPath + ".signature")
@@ -245,15 +250,18 @@ func SanitizeClaudeMessagesSignaturesForTarget(payload []byte, opts ClaudeMessag
 			case SignatureActionPreserve:
 				report.Preserved++
 				if decision.NormalizedSignature != "" && decision.NormalizedSignature != rawSignature {
+					partPath := fmt.Sprintf("messages.%d.content.%d", i, j)
 					_ = doc.Set(partPath+".signature", decision.NormalizedSignature)
 					modified = true
 				}
 			case SignatureActionReplaceWithGeminiBypass:
 				report.ReplacedSignatures++
+				partPath := fmt.Sprintf("messages.%d.content.%d", i, j)
 				_ = doc.Set(partPath+".signature", decision.ReplacementSignature)
 				modified = true
 			case SignatureActionDropSignature:
 				report.DroppedSignatures++
+				partPath := fmt.Sprintf("messages.%d.content.%d", i, j)
 				_ = doc.Delete(partPath + ".signature")
 				modified = true
 			default:
@@ -284,35 +292,80 @@ func SanitizeClaudeMessagesSignaturesForTarget(payload []byte, opts ClaudeMessag
 	return doc.Bytes(), report
 }
 
-func stripClaudeToolUseSignatureFieldsDoc(doc *ojson.Doc, partPath string) bool {
-	changed := false
-	for _, relPath := range claudeToolUseProvenancePaths() {
-		sigPath := partPath + "." + relPath
-		if !doc.Get(sigPath).Exists() {
-			continue
+var claudeToolUseSignaturePaths = [...]string{
+	"signature",
+	"thoughtSignature",
+	"thought_signature",
+	"extra_content.google.thought_signature",
+}
+
+type claudeToolUseProvenance struct {
+	signatures  [len(claudeToolUseSignaturePaths)]bool
+	model       bool
+	checkGoogle bool
+	checkExtra  bool
+}
+
+func inspectClaudeToolUseProvenance(part ojson.Result) claudeToolUseProvenance {
+	var fields claudeToolUseProvenance
+	var hasExtraContent bool
+	part.ForEach(func(key, _ ojson.Result) bool {
+		switch key.String() {
+		case "signature":
+			fields.signatures[0] = true
+		case "thoughtSignature":
+			fields.signatures[1] = true
+		case "thought_signature":
+			fields.signatures[2] = true
+		case "model":
+			fields.model = true
+		case "extra_content":
+			hasExtraContent = true
 		}
-		if doc.Delete(sigPath) == nil {
+		return true
+	})
+	if hasExtraContent {
+		fields.signatures[3] = part.Get(claudeToolUseSignaturePaths[3]).Exists()
+		fields.checkGoogle = fields.signatures[3] || isEmptyJSONObject(part.Get("extra_content.google"))
+		fields.checkExtra = fields.checkGoogle || isEmptyJSONObject(part.Get("extra_content"))
+	}
+	return fields
+}
+
+func (f claudeToolUseProvenance) needsRewrite(dropAll bool) bool {
+	if f.checkExtra || dropAll && f.model {
+		return true
+	}
+	for _, present := range f.signatures {
+		if present {
+			return true
+		}
+	}
+	return false
+}
+
+func stripClaudeToolUseSignatureFieldsDoc(doc *ojson.Doc, partPath string, fields claudeToolUseProvenance) bool {
+	changed := false
+	for i, path := range claudeToolUseSignaturePaths {
+		if fields.signatures[i] && doc.Delete(partPath+"."+path) == nil {
 			changed = true
 		}
 	}
-	if deleteEmptyJSONObjectPathDoc(doc, partPath+".extra_content.google") {
+	if fields.model && doc.Delete(partPath+".model") == nil {
 		changed = true
 	}
-	if deleteEmptyJSONObjectPathDoc(doc, partPath+".extra_content") {
-		changed = true
-	}
-	return changed
+	return fields.pruneEmptyWrappers(doc, partPath) || changed
 }
 
-func sanitizeClaudeToolUseSignatureDoc(doc *ojson.Doc, part ojson.Result, partPath string, targetProvider SignatureProvider, targetModel string, messageIdx, partIdx int) (bool, []SignatureCompatibilityDecision) {
+func sanitizeClaudeToolUseSignatureDoc(doc *ojson.Doc, part ojson.Result, partPath string, fields claudeToolUseProvenance, targetProvider SignatureProvider, targetModel string, messageIdx, partIdx int) (bool, []SignatureCompatibilityDecision) {
 	changed := false
 	var decisions []SignatureCompatibilityDecision
 
-	for _, relPath := range claudeToolUseSignaturePaths() {
-		sigResult := part.Get(relPath)
-		if !sigResult.Exists() {
+	for i, relPath := range claudeToolUseSignaturePaths {
+		if !fields.signatures[i] {
 			continue
 		}
+		sigResult := part.Get(relPath)
 		sigPath := partPath + "." + relPath
 
 		blockKind := SignatureBlockKindGeminiFunctionCall
@@ -344,33 +397,29 @@ func sanitizeClaudeToolUseSignatureDoc(doc *ojson.Doc, part ojson.Result, partPa
 		}
 	}
 
-	if deleteEmptyJSONObjectPathDoc(doc, partPath+".extra_content.google") {
-		changed = true
-	}
-	if deleteEmptyJSONObjectPathDoc(doc, partPath+".extra_content") {
-		changed = true
-	}
+	return fields.pruneEmptyWrappers(doc, partPath) || changed, decisions
+}
 
-	return changed, decisions
+func (f claudeToolUseProvenance) pruneEmptyWrappers(doc *ojson.Doc, partPath string) bool {
+	changed := f.checkGoogle && deleteEmptyJSONObjectPathDoc(doc, partPath+".extra_content.google")
+	if f.checkExtra && deleteEmptyJSONObjectPathDoc(doc, partPath+".extra_content") {
+		changed = true
+	}
+	return changed
+}
+
+func isEmptyJSONObject(result ojson.Result) bool {
+	if !result.IsObject() {
+		return false
+	}
+	empty := true
+	result.ForEach(func(_, _ ojson.Result) bool {
+		empty = false
+		return false
+	})
+	return empty
 }
 
 func deleteEmptyJSONObjectPathDoc(doc *ojson.Doc, path string) bool {
-	result := doc.Get(path)
-	if !result.Exists() || !result.IsObject() || len(result.Map()) != 0 {
-		return false
-	}
-	return doc.Delete(path) == nil
-}
-
-func claudeToolUseSignaturePaths() []string {
-	return []string{
-		"signature",
-		"thoughtSignature",
-		"thought_signature",
-		"extra_content.google.thought_signature",
-	}
-}
-
-func claudeToolUseProvenancePaths() []string {
-	return append(claudeToolUseSignaturePaths(), "model")
+	return isEmptyJSONObject(doc.Get(path)) && doc.Delete(path) == nil
 }

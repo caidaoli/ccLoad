@@ -90,6 +90,7 @@ func prepareAICodeEnvelope(modelName string, body, source []byte, caller protoco
 	if err != nil {
 		return nil, err
 	}
+	out = fillAntigravityClaudeToolIDs(modelName, out)
 	if len(rules) > 0 {
 		out = applyBodyRules(contentType, out, rules)
 		out, err = canonicalizeAICodeRequestFields(out)

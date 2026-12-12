@@ -173,7 +173,7 @@ func TestIsAnthropicThinkingBlockErrorSkipsDisplayExtraInputs(t *testing.T) {
  */
 func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 	for _, scenario := range []string{
-		"cache_1h", "cache_5m", "cache_limit", "cache_native",
+		"cache_1h", "cache_5m", "cache_limit", "cache_native", "cache_global",
 		"binding", "binding_missing_thinking", "binding_disabled", "binding_rule_disabled", "binding_explicit", "binding_forced_tool",
 		"binding_foreign", "binding_native", "binding_mythos", "binding_mythos_native", "binding_third_party", "binding_removed",
 		"timing_thread", "timing_message", "timing_haiku", "timing_removed", "timing_native",
@@ -182,6 +182,8 @@ func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			modelName := "claude-fable-5-2"
 			switch scenario {
+			case "cache_global":
+				modelName = "claude-opus-5-5"
 			case "timing_haiku":
 				modelName = "claude-haiku-5-5"
 			case "binding_disabled", "binding_forced_tool":
@@ -333,8 +335,10 @@ func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 				if !native {
 					messages := gjson.GetBytes(sent, "messages").Array()
 					last := messages[len(messages)-1].Get("content").Array()
-					if last[len(last)-1].Get("cache_control.scope").String() != "global" {
-						t.Fatalf("automatic cache scope lost: %s", sent)
+					cache := last[len(last)-1].Get("cache_control")
+					// Fable 的身份断点是组织级，Opus 的静态首方前缀可共享全局缓存。
+					if cache.Get("type").Str != "ephemeral" || (cache.Get("scope").Str == "global") != (scenario == "cache_global") {
+						t.Fatalf("unexpected automatic cache scope: %s", sent)
 					}
 				} else if gjson.GetBytes(sent, "cache_control.scope").String() != "global" {
 					t.Fatalf("native automatic cache scope lost: %s", sent)

@@ -301,11 +301,20 @@ func responsesRetryBodyForForeignResource(
 	return deleteJSONRanges(body, ranges), stripResponsesResourceItemIDsStrategy, true
 }
 
+/**
+ * @brief 返回当前尝试的错误正文和用于请求修复的业务状态。
+ * @param res 本次转发结果，尚未发起尝试时可为 nil。
+ * @return HTTP 或 SSE 错误正文；没有转发结果时为 nil。
+ * @return 归一后的业务状态；没有转发结果时为 0。
+ */
 func forwardResultErrorPayload(res *fwResult) ([]byte, int) {
 	if res == nil {
 		return nil, 0
 	}
 	if len(res.SSEErrorEvent) > 0 {
+		if res.UpstreamStatus >= 400 {
+			return res.SSEErrorEvent, classifySSEErrorStatusWithEmbeddedStatus(res.SSEErrorEvent, res.UpstreamStatus)
+		}
 		return res.SSEErrorEvent, classifySSEErrorStatus(res.SSEErrorEvent)
 	}
 	return res.Body, res.Status

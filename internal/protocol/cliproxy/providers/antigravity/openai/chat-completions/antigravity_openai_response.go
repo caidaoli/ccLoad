@@ -27,6 +27,7 @@ type convertCliResponseToOpenAIChatParams struct {
 	translatorcommon.ApplyPatchErrorState
 	UnixTimestamp        int64
 	FunctionIndex        int
+	ImageIndex           int
 	SawResponse          bool   // Tracks whether any upstream response chunk was seen
 	SawToolCall          bool   // Tracks if any tool call was seen in the entire stream
 	SawFinishReason      bool   // Tracks whether finish_reason has been emitted
@@ -227,9 +228,9 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 				if !imagesResult.Exists() || !imagesResult.IsArray() {
 					template, _ = ojson.SetRawBytes(template, "choices.0.delta.images", []byte(`[]`))
 				}
-				imageIndex := len(ojson.GetBytes(template, "choices.0.delta.images").Array())
 				imagePayload := []byte(`{"type":"image_url","image_url":{"url":""}}`)
-				imagePayload, _ = ojson.SetBytes(imagePayload, "index", imageIndex)
+				imagePayload, _ = ojson.SetBytes(imagePayload, "index", params.ImageIndex)
+				params.ImageIndex++
 				imagePayload, _ = ojson.SetBytes(imagePayload, "image_url.url", imageURL)
 				hasDeltaContent = true
 				template, _ = ojson.SetBytes(template, "choices.0.delta.role", "assistant")

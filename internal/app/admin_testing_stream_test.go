@@ -1113,6 +1113,60 @@ func TestHandleChannelChatPersistsLogOnHTTPError(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证管理检测和聊天从 Gemini 原生及转换流提取相同的内嵌业务状态。
+ * @param t 测试上下文。
+ */
+func TestAdminGeminiInBandSSEError(t *testing.T) {
+	t.Parallel()
+	for _, protocolName := range []string{util.ProtocolGemini, util.ProtocolAnthropic} {
+		t.Run(protocolName, func(t *testing.T) {
+			t.Parallel()
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Retry-After", "999")
+				_, _ = io.WriteString(w, "data: [\ndata: {\"response\":{\"error\":{\"code\":14,\"message\":\"model temporarily offline\"}}}\ndata: ]")
+			}))
+			const modelName = "gemini-3-flash"
+			env := setupProxyTestEnv(t, []testChannel{{name: "gemini-admin", upstreamProtocol: "gemini", models: modelName, protocolTransformMode: "local"}}, map[int]string{0: upstream.URL})
+			channels, err := env.store.ListConfigs(t.Context())
+			if err != nil || len(channels) != 1 {
+				t.Fatalf("channels=%v err=%v", channels, err)
+			}
+			channel := channels[0]
+			result := env.server.testChannelAPI(t.Context(), channel, "sk-test", &testutil.TestChannelRequest{
+				Model: modelName, ClientProtocol: protocolName, Content: "hello", Stream: true,
+			})
+			if result["success"] != false || result["status_code"] != http.StatusServiceUnavailable ||
+				result["upstream_status_code"] != http.StatusOK || result["error"] != "model temporarily offline" {
+				t.Fatalf("detection result=%+v", result)
+			}
+			if headers, ok := result["response_headers"].(map[string]string); !ok || headers["Retry-After"] != "" {
+				t.Fatalf("unexpected detection headers=%+v", headers)
+			}
+			channelID := strconv.FormatInt(channel.ID, 10)
+			req := newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/chat", map[string]any{
+				"model": modelName, "client_protocol": protocolName, "stream": true,
+				"messages": []map[string]string{{"role": "user", "content": "hello"}},
+			})
+			c, recorder := newTestContext(t, req)
+			c.Params = gin.Params{{Key: "id", Value: channelID}}
+			env.server.HandleChannelChat(c)
+			errors := 0
+			for frame := range strings.SplitSeq(recorder.Body.String(), "\n\n") {
+				_, payload := parseSSEEventChunk([]byte(frame))
+				if gjson.GetBytes(payload, "error").Str == "model temporarily offline" {
+					errors++
+				}
+			}
+			logs, err := env.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: model.LogSourceManualChat})
+			if recorder.Code != http.StatusOK || errors != 1 || err != nil || len(logs) != 1 || logs[0].StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("chat status=%d body=%s logs=%+v err=%v", recorder.Code, recorder.Body, logs, err)
+			}
+		})
+	}
+}
+
 func TestHandleChannelChatDoesNotFallbackAfterModelScopedHTTPError(t *testing.T) {
 	failCalls := 0
 	failUpstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

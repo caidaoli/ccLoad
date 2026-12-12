@@ -582,16 +582,6 @@ func writeSSEChunks(dst http.ResponseWriter, chunks [][]byte) error {
 	return nil
 }
 
-func streamTransformSSEEvents(
-	ctx context.Context,
-	src io.Reader,
-	dst http.ResponseWriter,
-	onRawEvent func([]byte) error,
-	transform func([]byte) ([][]byte, error),
-) error {
-	return streamTransformSSEEventsUntil(ctx, src, dst, onRawEvent, transform, nil)
-}
-
 func streamTransformSSEEventsUntil(
 	ctx context.Context,
 	src io.Reader,

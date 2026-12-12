@@ -2,12 +2,46 @@ package chat_completions
 
 import (
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
 
 	"ccLoad/internal/protocol/cliproxy/signature"
 )
+
+func TestConvertOpenAIRequestToAntigravity_ImageConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, size string
+	}{
+		{"snake case", `"image_config":{"image_size":"8k","background":"transparent","image_output_options":{"mime_type":"webp","compression_quality":90}}`, "8K"},
+		{"camel case", `"imageConfig":{"size":" 1536 x 1024 ","background":"transparent","imageOutputOptions":{"mimeType":"webp","compressionQuality":90}}`, "1536x1024"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"messages":[{"role":"user","content":"draw a cat"}],"modalities":["image"," text ","IMAGE"],` + tc.config + `}`)
+			out, err := ConvertOpenAIRequestToAntigravity("gemini-nano-banana-3", body, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := ojson.GetBytes(out, "request.generationConfig")
+			var modalities []string
+			for _, modality := range config.Get("responseModalities").Array() {
+				modalities = append(modalities, modality.Str)
+			}
+			if !slices.Equal(modalities, []string{"IMAGE", "TEXT"}) {
+				t.Errorf("response modalities = %v, want [IMAGE TEXT]", modalities)
+			}
+			for key, want := range map[string]string{
+				"imageSize": tc.size, "background": "TRANSPARENT",
+				"imageOutputOptions.mimeType": "image/webp", "imageOutputOptions.compressionQuality": "90",
+			} {
+				if got := config.Get("imageConfig." + key).String(); got != want {
+					t.Errorf("imageConfig.%s = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
 
 func TestConvertOpenAIRequestToAntigravity_AnthropicAliasesSanitizeUnsignedReasoning(t *testing.T) {
 	body := []byte(`{"messages":[

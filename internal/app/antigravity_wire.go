@@ -570,7 +570,23 @@ func prepareAntigravityRequestBody(
 		// 在混淆之后追加，schema 字段名里的敏感词不能被插入零宽字符。
 		raw = setJSONValue(raw, "request.systemInstruction.parts.-1.text", structuredOutputPrompt)
 	}
-	return raw, nil
+	return fillAntigravityClaudeToolIDs(modelName, raw), nil
+}
+
+/**
+ * @brief 为出站 Claude 工具历史补齐配对 ID，保留已有非空字符串 ID。
+ * @param modelName 实际上游模型。
+ * @param body 带 request 字段的 Antigravity 请求信封。
+ * @return 可直接发送的请求信封；没有需补齐的 ID 时沿用输入字节。
+ */
+func fillAntigravityClaudeToolIDs(modelName string, body []byte) []byte {
+	if antigravityClaudeModel(modelName) {
+		doc := ojson.NewDoc(body)
+		if antigravitygemini.EnsureAntigravityClaudeFunctionCallIDsDoc(modelName, doc) {
+			return doc.Bytes()
+		}
+	}
+	return body
 }
 
 /**

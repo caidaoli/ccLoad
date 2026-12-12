@@ -205,6 +205,124 @@ func TestProxy_VertexOAuthMapsGeminiPassthroughToPublisherEndpoint(t *testing.T)
 	}
 }
 
+/**
+ * @brief 验证 Nano Banana 3 在 Vertex 上改用全球区域，并遵守精确 URL 和中转路径契约。
+ * @param t 测试上下文。
+ */
+func TestProxy_VertexNanoBanana3UsesGlobalLocation(t *testing.T) {
+	t.Parallel()
+	const modelName = "gemini-nano-banana-3"
+	const prefix = "/proxy/tenant%2Fblue"
+	const requestPath = "/v1beta/models/" + modelName + ":generateContent"
+	for _, tc := range []struct {
+		name         string
+		authType     string
+		exact        bool
+		wantLocation string
+	}{
+		{name: "service account", authType: model.AuthTypeVertexOAuth, wantLocation: "global"},
+		{name: "API key", authType: model.AuthTypeAPIKey, wantLocation: "global"},
+		{name: "exact URL", authType: model.AuthTypeAPIKey, exact: true, wantLocation: "us-central1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			upstream := newVertexTestUpstream(t)
+			baseURL := upstream.server.URL + prefix + vertexTestRegionURL
+			if tc.exact {
+				baseURL += "/models/" + modelName + ":generateContent" + model.ExactUpstreamURLMarker
+			}
+			channel := testChannel{name: "vertex-nano-banana", upstreamProtocol: util.ProtocolGemini, models: modelName, authType: tc.authType}
+			if tc.authType == model.AuthTypeVertexOAuth {
+				channel.oauthCredential = vertexTestCredential(t, upstream.tokenURI())
+			}
+			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: baseURL})
+			response := doProxyRequest(t, env.engine, requestPath, map[string]any{
+				"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}}},
+			}, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			requests, _ := upstream.calls()
+			wantPath := prefix + strings.Replace(vertexTestRegionURL, "us-central1", tc.wantLocation, 1) + "/models/" + modelName + ":generateContent"
+			if len(requests) != 1 || requests[0].URL.EscapedPath() != wantPath {
+				t.Fatalf("publisher requests=%v, want %s", requests, wantPath)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 Nano Banana 3 的生成、流式和计数请求均重写 Google Vertex 区域主机和位置。
+ * @param t 测试上下文。
+ */
+func TestVertexPublisherURLNanoBanana3GlobalHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, baseURL, action, query, wantPath string
+	}{
+		{
+			name: "regional", baseURL: "https://us-central1-aiplatform.googleapis.com" + vertexTestRegionURL,
+			action: "generateContent", wantPath: "/v1/projects/" + vertexTestProject + "/locations/global/publishers/google",
+		},
+		{
+			name: "regional short publisher", baseURL: "https://us-central1-aiplatform.googleapis.com/v1/publishers/google",
+			action: "streamGenerateContent", query: "?alt=sse", wantPath: "/v1/publishers/google",
+		},
+		{
+			name: "regional endpoint profile", baseURL: "https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/google",
+			action: "countTokens", wantPath: "/v1/projects/p/locations/global/publishers/google",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const modelPath = "/models/gemini-nano-banana-3:"
+			got := buildVertexPublisherURL(tc.baseURL, "/v1beta"+modelPath+tc.action, "key=client", true)
+			want := "https://aiplatform.googleapis.com" + tc.wantPath + modelPath + tc.action + tc.query
+			if got != want {
+				t.Fatalf("URL=%s, want %s", got, want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 Responses 通过 Vertex 生成图像时实际发送图像配置，并返回客户端可用的输出项目。
+ * @param t 测试上下文。
+ */
+func TestProxy_VertexNanoBanana3ResponsesImageGeneration(t *testing.T) {
+	t.Parallel()
+	const modelName = "gemini-nano-banana-3"
+	upstream := newVertexTestUpstream(t)
+	upstream.respond = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/svg+xml","data":"PHN2Zz48L3N2Zz4="}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":5,"totalTokenCount":6}}`)
+	}
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "vertex-nano-banana", upstreamProtocol: util.ProtocolGemini, models: modelName,
+	}}, map[int]string{0: upstream.server.URL + vertexTestRegionURL})
+	response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+		"model":       modelName,
+		"input":       "Draw a square icon",
+		"tools":       []map[string]any{{"type": "image_generation", "size": "1920x1080", "task": "SVG_LAYERING"}},
+		"tool_choice": map[string]any{"type": "image_generation"},
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	item := gjson.GetBytes(response.Body.Bytes(), "output.0")
+	if item.Get("type").Str != "image_generation_call" || item.Get("output_format").Str != "svg" || item.Get("result").Str != "PHN2Zz48L3N2Zz4=" {
+		t.Fatalf("unexpected Responses image output: %s", response.Body.String())
+	}
+	requests, bodies := upstream.calls()
+	wantPath := "/v1/projects/" + vertexTestProject + "/locations/global/publishers/google/models/" + modelName + ":generateContent"
+	if len(requests) != 1 || requests[0].URL.Path != wantPath {
+		t.Fatalf("publisher requests=%v, want %s", requests, wantPath)
+	}
+	config := gjson.GetBytes(bodies[0], "generationConfig")
+	if config.Get("responseModalities.0").Str != "IMAGE" || config.Get("imageConfig.imageSize").Str != "1920x1080" || config.Get("imageConfig.task").Str != "SVG_LAYERING" {
+		t.Fatalf("unexpected image generation config: %s", config.Raw)
+	}
+}
+
 func TestProxy_VertexPreservesBareTinkThoughtSignatures(t *testing.T) {
 	t.Parallel()
 	// Vertex emits bare Tink output with this observed key ID, without the

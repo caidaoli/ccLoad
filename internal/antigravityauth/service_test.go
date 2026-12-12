@@ -33,12 +33,12 @@ func TestServiceRefreshUserAgentFromHubManifest(t *testing.T) {
 	}))
 	defer server.Close()
 
-	const fallbackUserAgent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64; cl=1033035865)"
+	const fallbackUserAgent = "antigravity/hub/2.39.0 (aidev_client; os_type=darwin; arch=arm64; cl=1038497264)"
 	service := NewService(server.Client())
 	if got := service.RequestUserAgent(); got != fallbackUserAgent {
 		t.Fatalf("fallback User-Agent = %q, want %q", got, fallbackUserAgent)
 	}
-	for _, version := range []string{"2.35.2", "2.36.0", "2.37.0", "2.38.0"} {
+	for _, version := range []string{"2.37.0", "2.38.0", "2.39.0", "2.40.0"} {
 		t.Run(version, func(t *testing.T) {
 			service.ManifestURL = server.URL + "/latest-arm64-mac.yml?version=" + version
 			if err := service.RefreshUserAgent(t.Context()); err != nil {

@@ -22,6 +22,8 @@ file|antigravity|source|internal/translator/antigravity/claude/signature_validat
 file|antigravity|source|internal/translator/antigravity/claude/web_search.go|internal/protocol/cliproxy/providers/antigravity/claude/web_search.go
 file|antigravity|test|internal/translator/antigravity/claude/signature_validation_test.go|internal/protocol/cliproxy/providers/antigravity/claude/signature_validation_test.go
 file|antigravity|test|internal/translator/antigravity/claude/antigravity_claude_user_turn_test.go|internal/protocol/cliproxy/providers/antigravity/claude/antigravity_claude_user_turn_test.go
+file|antigravity|source|internal/translator/antigravity/gemini/antigravity_claude_tool_ids.go|internal/protocol/cliproxy/providers/antigravity/gemini/antigravity_claude_tool_ids.go
+file|antigravity|test|internal/translator/antigravity/gemini/antigravity_claude_tool_ids_test.go|internal/protocol/cliproxy/providers/antigravity/gemini/antigravity_claude_tool_ids_test.go
 file|antigravity|source|internal/translator/antigravity/gemini/antigravity_gemini_request.go|internal/protocol/cliproxy/providers/antigravity/gemini/antigravity_gemini_request.go
 file|antigravity|source|internal/translator/antigravity/gemini/antigravity_gemini_response.go|internal/protocol/cliproxy/providers/antigravity/gemini/antigravity_gemini_response.go
 file|antigravity|test|internal/translator/antigravity/gemini/antigravity_gemini_request_test.go|internal/protocol/cliproxy/providers/antigravity/gemini/antigravity_gemini_request_test.go

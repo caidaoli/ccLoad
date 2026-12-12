@@ -9173,6 +9173,137 @@ func TestResponsesWebsocketPersistsUsageCostAndRedactedDebugContent(t *testing.T
 	}
 }
 
+/**
+ * @brief 验证原生 Codex WebSocket 日志按显式更新继承，且上游报告的实际等级优先。
+ * @param t 测试上下文。
+ */
+func TestResponsesWebsocketInheritsConfigurationUpdateInUsageLogs(t *testing.T) {
+	t.Parallel()
+
+	const (
+		userInput       = `[{"role":"user","content":"next turn"}]`
+		independentTurn = 4
+		reconnectTurn   = 6
+	)
+	turns := []struct {
+		parent, baseline, input, responseEffort, loggedEffort string
+	}{
+		{"", "xhigh", userInput, "", "xhigh"},
+		{"resp-1", "medium", userInput, "", "medium"},
+		{"resp-2", "medium", `[{"type":"configuration_update","reasoning":{"effort":"low"}},{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","text":{"format":{"type":"text"}}},{"role":"user","content":"update reasoning"}]`, "", "high"},
+		{"resp-3", "medium", userInput, "xhigh", "xhigh"},
+		{"", "medium", userInput, "", "medium"},
+		{"resp-4", "medium", `[{"type":"configuration_update","text":{"format":{"type":"text"}}},{"role":"user","content":"update format"}]`, "", "high"},
+		{"resp-6", "low", userInput, "", "low"},
+		{"resp-7", "xhigh", userInput, "", "xhigh"},
+	}
+	var handshakes, received atomic.Int32
+	upgrader := websocket.Upgrader{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		connection := handshakes.Add(1)
+		for {
+			_, body, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			index := int(received.Load())
+			if index >= len(turns) {
+				t.Errorf("unexpected upstream request: %s", body)
+				return
+			}
+			turn := turns[index]
+			wire := gjson.ParseBytes(body)
+			replay := index == reconnectTurn && connection == 3
+			if replay {
+				if wire.Get("previous_response_id").Exists() ||
+					wire.Get("input.2.type").Str != "configuration_update" || wire.Get("input.2.reasoning.effort").Exists() ||
+					wire.Get("input.3.type").Str != "configuration_update" || wire.Get("input.3.reasoning.effort").Exists() {
+					t.Errorf("replay did not drop connection-bound ID and overridden efforts: %s", body)
+				}
+			} else if wire.Get("previous_response_id").Str != turn.parent ||
+				!reflect.DeepEqual(wire.Get("input").Value(), gjson.Parse(turn.input).Value()) {
+				t.Errorf("turn %d changed upstream request: %s", index+1, body)
+			}
+			if wire.Get("reasoning.effort").Str != turn.baseline {
+				t.Errorf("turn %d changed upstream baseline: %s", index+1, body)
+			}
+			if index == reconnectTurn && !replay {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"connection expired"}}`)); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			received.Add(1)
+			response := map[string]any{
+				"id": fmt.Sprintf("resp-%d", index+1), "status": "completed", "output": []any{},
+				"usage": map[string]any{"input_tokens": index + 1, "output_tokens": 1},
+			}
+			if turn.responseEffort != "" {
+				response["reasoning"] = map[string]any{"effort": turn.responseEffort}
+			}
+			if err := conn.WriteJSON(map[string]any{"type": "response.completed", "response": response}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "effort-native-ws", upstreamProtocol: "codex", websockets: true,
+		models: "gpt-test", priority: 100,
+		// The updates are at indices 0/1 when sent incrementally and 2/3 in the full replay.
+		customRequestRules: &model.CustomRequestRules{Body: []model.CustomBodyRule{
+			{Action: model.RuleActionRemove, Path: "input.2.reasoning.effort"},
+			{Action: model.RuleActionRemove, Path: "input.3.reasoning.effort"},
+		}},
+	}}, map[int]string{0: upstream.URL})
+
+	primary := dialResponsesWebsocketWithSessionID(t, env.engine, "effort-primary")
+	for index, turn := range turns {
+		conn := primary
+		if index == independentTurn {
+			conn = dialResponsesWebsocketWithSessionID(t, env.engine, "effort-independent")
+		}
+		req := map[string]any{
+			"type": "response.create", "model": "gpt-test",
+			"reasoning": map[string]string{"effort": turn.baseline},
+			"input":     json.RawMessage(turn.input),
+		}
+		if turn.parent != "" {
+			req["previous_response_id"] = turn.parent
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteJSON(req); err != nil {
+			t.Fatal(err)
+		}
+		event := readWebsocketUntilType(t, conn, "response.completed")
+		response := event["response"].(map[string]any)
+		if got := response["id"]; got != fmt.Sprintf("resp-%d", index+1) {
+			t.Fatalf("turn %d completed with id %q", index+1, got)
+		}
+		entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+			return entry.InputTokens == index+1
+		})
+		if entry == nil {
+			t.Fatalf("turn %d did not persist a usage log", index+1)
+		}
+		if !entry.UpstreamWebsocket || entry.ThinkingEffort != turn.loggedEffort {
+			t.Errorf("turn %d logged websocket=%t effort=%q, want true and %q", index+1, entry.UpstreamWebsocket, entry.ThinkingEffort, turn.loggedEffort)
+		}
+	}
+	if got := handshakes.Load(); got != 3 {
+		t.Fatalf("upstream handshakes=%d, want one per session plus one reconnect", got)
+	}
+}
+
 func TestResponsesWebsocketExposesActualUpstreamTransportWhileActive(t *testing.T) {
 	t.Parallel()
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}

@@ -13016,13 +13016,17 @@ func TestProxy_DebugLogDistinguishesTransportErrorFromEmptyHTTPResponse(t *testi
 	})
 }
 
+/**
+ * @brief 验证上游返回的 HTML 维护页在跨协议时按 502 处理，原文只进入调试日志。
+ * @param t 测试上下文。
+ */
 func TestProxy_LocalTransformRejectsHTMLSuccessResponse(t *testing.T) {
 	t.Parallel()
 
 	const maintenancePage = `<!DOCTYPE html><html lang="zh-CN"><head><title>维护中</title></head><body><h1>正在进行系统维护</h1></body></html>`
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupProxyTestEnvWithSettings(t, []testChannel{
 		{name: "gemini-html", upstreamProtocol: "gemini", models: "gemini-2.5-pro", apiKey: "sk-gem"},
-	}, map[int]string{0: "https://gemini-upstream.example.com"})
+	}, map[int]string{0: "https://gemini-upstream.example.com"}, map[string]string{"debug_log_enabled": "true"})
 	env.server.client = &http.Client{
 		Transport: roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
 			return &http.Response{
@@ -13044,9 +13048,6 @@ func TestProxy_LocalTransformRejectsHTMLSuccessResponse(t *testing.T) {
 		t.Fatalf("UpdateConfig failed: %v", err)
 	}
 	env.server.InvalidateChannelListCache()
-	env.server.configService.mu.Lock()
-	env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
-	env.server.configService.mu.Unlock()
 
 	w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
 		"model":    "gemini-2.5-pro",

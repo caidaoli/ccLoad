@@ -97,11 +97,33 @@ func TestNativeClaudeCodeFinalizeLeavesCleanBodyBytes(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证原生 Claude Code 请求会清除非法断点与越界的全局作用域。
+ * @param t 测试上下文。
+ */
 func TestNativeClaudeCodeFinalizeDropsRejectedCacheControls(t *testing.T) {
 	t.Parallel()
 	const identity = `"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\"}"}`
 	cache := `{"type":"ephemeral"}`
 	cfg := anthropicGoldenConfig(t, anthropicGoldenCase{oauth: true})
+
+	t.Run("global scope ends at the first local breakpoint", func(t *testing.T) {
+		body := []byte(`{"model":"claude-opus-5","max_tokens":64,` + identity + `,
+			"cache_control":{"type":"ephemeral","scope":"global"},
+			"tools":[{"name":"read","cache_control":{"type":"ephemeral","scope":"global"}}],
+			"system":[{"type":"text","text":"local","cache_control":{"type":"ephemeral"}}],
+			"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral","ttl":"5m","scope":"global"}}]}]}`)
+		out, err := finalizeAnthropicClaudeCodeMessagesBody(body, cfg, "", anthropicGoldenNativeHeaders(), anthropicOfficialTestURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := gjson.ParseBytes(out)
+		if root.Get("tools.0.cache_control.scope").Str != "global" ||
+			root.Get("messages.0.content.0.cache_control.scope").Exists() || root.Get("cache_control.scope").Exists() ||
+			root.Get("messages.0.content.0.cache_control.ttl").Str != "5m" || root.Get("cache_control.type").Str != "ephemeral" {
+			t.Fatalf("unexpected cache scopes: %s", out)
+		}
+	})
 
 	t.Run("deferred tools and thinking blocks", func(t *testing.T) {
 		body := []byte(`{"model":"claude-opus-5","max_tokens":64,` + identity + `,"tools":[` +

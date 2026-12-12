@@ -2,10 +2,10 @@
 
 - Repository: `https://github.com/caidaoli/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2` (official `v8.1.18`)
+- Last synchronized commit: `f54522960e1330dbc1f7431bc9c68d0f2ad31972` (official `v8.1.22`)
 - Snapshot target repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Stable fork tag series: `fork/v` (no new fork release is claimed)
-- Synchronized at: `2026-12-08`
+- Synchronized at: `2026-12-12`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -100,89 +100,65 @@ Antigravity is the first eligible provider adapter:
 - Upstream sources: `internal/translator/antigravity/{claude,gemini,openai/chat-completions,openai/responses}`
 - Local destination: `internal/protocol/cliproxy/providers/antigravity`
 - Snapshot status: synchronized at shared commit
-- Delta: Claude, Gemini and Chat adapter requests, responses and tests as
-  recorded in the manifest. The Responses adapter has no upstream file changes.
+- Delta: Gemini request and Claude tool ID pairing with tests, plus Chat
+  image request and response conversion. The manifest records all five files.
 - Excluded: dynamic `init.go` registration, noop/allocation tests, runtime cache/logging services, executors, auth, Interactions, and the two Claude request/response suites coupled to those runtime services
 - The provider manifest lists the imported tests for each protocol. HTTP wire contracts cover requests, non-stream responses and streams from Claude, Responses, Gemini and Chat clients.
 
 ## Runtime review
 
-The official `v8.1.14..v8.1.18` interval contains 110 non-merge commits.
-Fifteen are handled by the snapshot scope, including its existing test and
-same-protocol exclusions. The remaining 95 have 18 local ports, 40 equivalent
-behaviors, 32 non-applicable changes, and five decisions to retain the local
-contract.
+The official `v8.1.18..v8.1.22` interval contains 26 non-merge commits.
+Two example-only fixes and two snapshot-only changes leave 22 runtime
+commits. Seven were ported, four were covered, two were rejected and nine
+were inapplicable. There are no deferred ports.
 
-| Ported commit | ccLoad entry point and behavior |
+### Ported
+
+| Commit | Local entry point and behavior |
 | --- | --- |
-| `4b6f627dd` | `util/classifier.go`, `proxy_forward.go`, and `proxy_responses_websocket.go` classify shared subscription exhaustion as credential-scoped 429 for HTTP, SSE and WebSocket, honor the reset hint, and promote the WebSocket error to a terminal frame. |
-| `60be7d9ea` | `antigravity_credits.go` reads reset-duration prose and typed Google LocalizedMessage details. |
-| `c06193870` | `antigravity_credits.go` recognizes the full set of explicit paid-credit exhaustion reasons. |
-| `b2e9927fc` | `codex_credentials.go` and `codex_upstream_websocket.go` retain repeated exclude fields and honor final channel header rules. WebSocket Window-Id remains rule-only. |
-| `51bc9b0d2` | `antigravity_wire.go` recognizes numeric and trimmed tool modes when applying the Claude structured-output policy. |
-| `3ef605182` | `antigravity_aicode_response.go` preserves the true finish reason and model content in unary AICode aggregation. |
-| `53e6d28df` | `anthropic_wire.go` and `codex_utls_transport.go` align first-party Claude Messages header ordering, casing and the tool-provenance beta position. Explicit client beta order is preserved. |
-| `187dc5e6f` | `selector_cooldown.go` and `proxy_responses_websocket.go` replace stale nested retry hints with the final route pool deadline. |
-| `7d3e9b880` | `proxy_responses_websocket.go` returns a terminal, non-retryable 403 for the confirmed Antigravity TOS rejection, with a sanitized appeal URL when supplied. |
-| `424368255` | `antigravity_wire.go` and `antigravityauth/aicode.go` accept thinking aliases, numeric NONE and the snake_case request type for explicitly selected search. |
-| `a9eeb938c` | `antigravityauth/aicode_catalog.go` and `antigravity_credits.go` require status-consistent TOS evidence and recognize typed flat capacity details. |
-| `e171b9ec8` | `anthropicauth/service.go` and `anthropic_credentials.go` handle structured account hold during refresh through credential-checked channel disablement. |
-| `720de54a1` | `antigravity_credentials.go` recognizes contact-support TOS aliases with consistent 403 status. |
-| `0b5e85c4f` | `antigravityauth/rpc_error.go` and the Antigravity wire recognize error objects in multi-element RPC responses and streams. |
-| `78cb8cb4d` | `antigravity_credits.go` accepts flat RPC details and quota timing aliases. ccLoad has no policy appeal ID field sourced from numeric pa_id. |
-| `34be002e5` | Gemini request converters and `thinking_suffix.go` handle numeric ProtoJSON thinking levels and keep fields from valid snake_case configuration. |
-| `aa1decff9` | `antigravity_aicode_response.go` keeps an already observed terminal reason when a trailing frame carries a placeholder. |
-| `7f09ac5ed` | `proxy_sse_parser.go` and Antigravity aggregation recognize true finish reasons across all candidates, including snake_case and later candidates. |
+| `f54522960` | `internal/app/codex_upstream_websocket.go` uses the last explicit reasoning update for usage records on a matching continuation. The actual response takes precedence. Reconnects recompute from the replayed request. |
+| `30828f57b` | `internal/app/anthropic_wire.go` removes a global cache scope after a narrower breakpoint, once cloaking and the four-breakpoint limit have fixed the final order. |
+| `4dfba2f57` | `internal/app/vertex_wire.go` uses the global Vertex endpoint for Nano Banana 3. The static catalog and the Gemini Chat and Responses converters handle image configuration, edits and multiple candidates. Antigravity Chat shares the configuration mapper and image indexing. |
+| `b7a6ad147` | `internal/antigravityauth/service.go` pairs the Hub fallback 2.39.0 with changelist 1038497264. Older versions resolve to this floor. |
+| `0037714d1` | `internal/app/antigravity_wire.go` and `antigravity_aicode.go` use the provider's Claude tool ID pairing on Cloud Code and AICode requests. Existing explicit IDs take precedence. |
+| `44c9b4e06` | `internal/app/proxy_sse_parser.go` and `proxy_forward.go` extract Google RPC errors from Gemini and Vertex streams, route using the embedded status before output and deliver a protocol error after output. Management tests share the parser. Vertex honors in-band retry hints in `proxy_error.go`. |
+| `eb589ad97` | `internal/app/anthropic_request.go` uses the shared `signature/claude_messages_sanitize.go` fast path. Clean tool blocks skip root lookups and retain their original bytes. |
 
-Equivalent behavior is provided by the local paths below.
+The image port uses the request families registered in
+`internal/protocol/types.go`. The separate upstream SDK Images handler,
+its image-generation policy switch and image-detail telemetry have no
+Gemini counterpart here. The existing Images bridges target Codex and xAI.
 
-- Cooldown and credential state use the SQL cooldown rows, credential CAS, and
-  current routing snapshots (`0cf8a35ff`, `fa0442307`, `bb6c99c3d`,
-  `4957c31ca`, `de7e84f79`, `517e94e59`, `fb522bb3e`). Explicit model
-  aliases are looked up before fuzzy matching (`086f20f9f`).
-- `proxy_forward.go`, `proxy_stream.go` and the Responses bridge account for
-  cancellation before output, propagate the selected credential through OAuth
-  refresh, and parse complete SSE events and incomplete terminals. The
-  WebSocket request loop owns downstream data and terminal writes, with control
-  writes serialized by the socket (`0956c97c7`, `1d5b73899`, `e740a337a`,
-  `06c1534ac`, `fc32eca27`, `8d9ee55a2`, `684bf158f`, `36a31363c`).
-- Antigravity's finalizer, metadata and replay paths already merge valid alias
-  objects, generate per-attempt IDs, use account-selected quota projects,
-  preserve request-scoped configuration during refresh, and bound replay
-  lifetime and ownership. The direct credit probe refreshes stale credentials
-  and singleflight waiters can cancel independently (`69a298973`,
-  `c444c5926`, `64e7647d4`, `3a2656d66`, `63a45ee18`, `1e9aa8e86`,
-  `5aafdb448`, `cc281aab4`, `94b066ba1`, `6c779d14a`, `99eb4a3bd`,
-  `198229833`, `fbee96576`, `a7422fcd1`, `dcd2a50b1`, `eec53e0bc`,
-  `27e3c8370`, `a3e65a5c1`, `3de9698ca`, `615ba030f`, `43f079254`).
-- Claude credential-scoped sessions and native User-Agent handling already
-  preserve `901b3aa6c` and `a48831a90`. Local transport builders run outside
-  the shared transport cache lock (`cc4501058`).
+### Covered
 
-Local contract decisions
+- `ffe3be244` and `e6a095940` add and then remove a duplicate Astra entry.
+  The local Team, Plus and Pro lists each contain one `gpt-6.3-astra` with
+  the local web-search capability. Codex discovery uses client 0.177.1.
+- `a5f818fb6` is covered by `internal/app/antigravity_wire.go`. Search
+  selection applies to thinking variants independently of catalog lookup.
+- `2d4b635df` is covered by the Antigravity-specific replay checks in
+  `internal/app/antigravity_replay.go`. Other providers use ordinary failover.
 
-- `df35c451a` uses 1013 for terminal overload and changes scheduler backoff
-  for attempted upstream credentials. ccLoad already fails over before
-  semantic output. After an interrupted turn it uses 1011 and requires full
-  transcript replay. Trusted pool hints on final 429s are reconciled by the
-  port of `187dc5e6f`.
-- `c8cc2abdb` and `b6594dd17` can synthesize a MAX_TOKENS success when the
-  upstream continuation ends without a genuine terminal. ccLoad rejects that
-  truncation, including when its continuation cap is reached.
-- `9476af88c` treats standalone provider signatures as global credential
-  pins. ccLoad only pins a verified account-scoped AICode continuation and
-  keeps ordinary channel eligibility and tenant-isolated replay.
-- `bb282dba5` adds a cloak cache TTL setting and changes beta injection.
-  ccLoad preserves explicit caller 5m/1h hints and retains its owned placement
-  and first-party beta contract.
+### Rejected
 
-The 32 non-applicable changes cover unsupported providers, Interactions and
-the Copilot runtime part of `93ee0b484` (ten), upstream plugin, object/KV
-storage, dynamic registry, management and scheduler facilities (twelve),
-Antigravity remote CountTokens, trajectory hierarchy, grounding redirect
-resolution, and standalone account ownership features (six), and upstream
-image policy, SDK CLI cloak, error countdown text and catalog proxy options
-(four). The Codex Chat snapshot portion of `93ee0b484` is synchronized.
+- `96fcbaa9b` relaxes upstream's signature-owner guard for scrub-safe history.
+  ccLoad scopes replay by caller and account in `antigravity_replay.go`,
+  validates signatures at the wire boundary and pins Cloud Code continuations
+  to the original account. Cross-account signature ownership has no local index.
+- `0fa60fe5f` adds an optional caller-system reminder mode. The Claude Code
+  profile in `anthropic_wire.go` encodes caller instructions in a user turn
+  with an assistant acknowledgement. Changing it would alter the replay prefix.
+
+### Inapplicable
+
+- Google AI Ultra OAuth and Interactions replay (2), `8aaf875c8`, `67303b044`.
+- Meta executor transport and model registration (3), `3816fc97d`,
+  `d8981c87e`, `13e1e0182`. The static Muse Ember entry remains available to
+  the generic thinking-level lookup.
+- Plugin interception and OAuth discovery (2), `fbd0bc92f`, `9e3ef93d1`.
+- Home dispatch lifecycle (1), `50c994ce1`.
+- OpenCode child-session date pins (1), `9a48d9549`. Local dateline
+  normalization in `anthropic_dateline.go` keeps no session date pins.
 
 ## Synchronized tests
 
@@ -201,6 +177,9 @@ and `TestByteEntropyRatio_SingleByteReturnsZero`: pointer identity, internal pat
 sorting, and entropy for a one-byte buffer rejected by the public validator's
 length check do not define converter behavior. JSON parsing, nested schema
 cleanup, and malformed/low-entropy signature rejection remain covered.
+The Claude issue 8933 regression measures the two public sanitizers on 200
+clean tool calls and verifies byte preservation and drop counts. The legacy
+duplicate-key mutation test conflicts with local last-value semantics.
 The `thinking` package keeps only the pure
 conversion sources (`convert.go`, `suffix.go`, `text.go`, `types.go`); upstream's
 runtime thinking application (`apply.go`, `configuration_update.go`, `strip.go`, `summary.go`,
@@ -322,6 +301,12 @@ documented adaptations:
   in Responses-to-Gemini are nested inside `functionResponse.parts`. Schema
   cleaning supplies missing array `items` for tool schemas without changing the
   Antigravity response-schema contract.
+- Gemini Responses selects the primary candidate by index in JSON and SSE.
+  Extra candidates contribute images with independent signature carriers.
+  Primary text is flushed before those images. The Chat adapter keeps
+  ccLoad's pending finish handling for sparse usage and blank finish reasons.
+- Codex-to-Gemini accounting (`89d0772b0`) uses the shared usage mapper,
+  including explicit zero counts and nonnegative visible output.
 - Gemini Responses `[DONE]` finalization is upstream behavior as of
   `fork/v8.57.0`; the previously documented local divergence was adopted
   upstream.
@@ -348,7 +333,7 @@ documented adaptations:
   treating placeholder reasons or unknown numeric values as completion.
   Signature-carrier validation now considers neighboring semantic blocks and
   carrier direction. Provider-native signature output was adopted upstream;
-  client signature recovery from a runtime cache remains excluded. The app's
+  the app owns account-scoped signature recovery. The app's
   existing protocol-mismatch guard still rejects OpenAI-only `developer` roles
   on the Anthropic Messages endpoint; synchronization does not broaden ingress.
   The complete provider-test audit also restored two omitted sanitizer cases.
@@ -358,8 +343,7 @@ documented adaptations:
   raw-path deletion could leave a signature hidden in a duplicate parent key.
   At `fork/v8.75.0`, upstream's Claude response adapter also tries to cache
   trailing signature-only carriers with an empty thinking-text key. Its cache
-  rejects empty text, making those calls no-ops; ccLoad has no runtime signature
-  cache and keeps the existing pure wire carrier path instead.
+  rejects empty text. ccLoad preserves these carriers on the wire.
 - Antigravity-to-Claude reports cached prompt tokens the same way Gemini-to-Claude
   does: `usage.input_tokens` excludes `cachedContentTokenCount` and the cached
   amount is reported separately as `cache_read_input_tokens`. Upstream subtracts
@@ -386,12 +370,6 @@ documented adaptations:
   callers, rejects legacy mid-conversation system messages locally for Anthropic's
   first-party origin, and removes only automatically injected context management
   that outlives eligible thinking.
-  The excluded plugin registry and Antigravity reasoning replay cache still have
-  no ccLoad runtime equivalent, so plugin-hook and replay-index changes are not
-  copied as translator code.
-- The local Codex Team, Plus and Pro catalogs include `gpt-6.3-astra` ahead
-  of the pinned snapshot. Use the [Codex default context](https://learn.chatgpt.com/docs/models)
-  and [fixed API reasoning levels](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
 - ccLoad has no Kimi OAuth authenticator or executor. The upstream
   `models.json` may still include a top-level kimi catalog; ccLoad's
   `modelCatalog` does not deserialize that key, so Lookup never sees those
@@ -416,7 +394,9 @@ documented adaptations:
 - Responses tool namespace discovery and sanitization live in the pure
   `util/responses_tools.go` helper. Top-level declarations win over
   `additional_tools`, namespace children retain qualified names, and the
-  helper carries no runtime registry or network dependency.
+  helper carries no runtime registry or network dependency. The Claude bridge
+  resolves a bare tool name only for a unique namespace child with no direct
+  declaration (`a2f218938`).
 - The embedded capability catalog exposes Antigravity models to Gemini wire
   conversion. `gemini-3.7-flash-high` follows the canonical entry added by
   `router-for-me/models` commit `cbe1e6c59429bc92dd8d6654873670fc0c274cad`;
