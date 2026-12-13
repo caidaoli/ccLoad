@@ -41,7 +41,7 @@ type ChannelRequest struct {
 	ScheduledCheckIntervalMinutes *int                          `json:"scheduled_check_interval_minutes,omitempty"`
 	ScheduledCheckStartTime       *string                       `json:"scheduled_check_start_time,omitempty"`
 	ReachabilityEnabled           *bool                         `json:"reachability_enabled,omitempty"`          ///< nil 时更新沿用当前开关。
-	ReachabilityIntervalMinutes   *int                          `json:"reachability_interval_minutes,omitempty"` ///< nil 时更新沿用当前间隔，创建默认 300 分钟。
+	ReachabilityIntervalMinutes   *int                          `json:"reachability_interval_minutes,omitempty"` ///< nil 时更新沿用当前间隔，创建采用默认间隔。
 	DailyCostLimit                float64                       `json:"daily_cost_limit"`                        // 每日成本限额（美元），0表示无限制
 	CustomRequestRules            *model.CustomRequestRules     `json:"custom_request_rules,omitempty"`
 	CooldownDetectionRules        *model.CooldownDetectionRules `json:"cooldown_detection_rules,omitempty"`
@@ -584,7 +584,7 @@ func (cr *ChannelRequest) scheduledCheckSchedule() (int, string) {
 /**
  * @brief 读取渠道连通性检测配置，未提供的字段采用创建默认值。
  * @return 是否启用检测，未提供时返回 false。
- * @return 检测间隔（分钟），未提供时返回 300。
+ * @return 检测间隔（分钟），未提供时返回 model.DefaultReachabilityIntervalMinutes。
  */
 func (cr *ChannelRequest) reachabilitySettings() (bool, int) {
 	minutes := model.DefaultReachabilityIntervalMinutes

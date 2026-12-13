@@ -1904,10 +1904,11 @@ test('API Key 渠道独立保存连通性检测设置，并校验检测间隔', 
     const checkbox = fixture.getElement('channelReachabilityEnabled');
     const interval = fixture.getElement('channelReachabilityIntervalMinutes');
     assert.equal(checkbox.checked, false);
-    assert.equal(Number(interval.value), 300);
+    assert.equal(Number(interval.value), 15);
     await saveChannel({ preventDefault() {} });
     assert.equal(submitted[0].reachability_enabled, false);
-    assert.equal(submitted[0].reachability_interval_minutes, 300);
+    assert.equal(submitted[0].reachability_interval_minutes, 15);
+    assert.equal(submitted[0].scheduled_check_interval_minutes, 300);
 
     checkbox.checked = true;
     interval.focus = () => {};

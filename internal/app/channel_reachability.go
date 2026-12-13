@@ -19,11 +19,11 @@ import (
  * @brief 当前渠道启用地址的一轮探活结果，发布后只读。
  */
 type channelReachabilityView struct {
-	URLs      []urlReachability `json:"urls"` ///< 按配置顺序排列，不含手动停用的地址。
-	proxy     string            ///< 区分不同出口的探活结果。
-	nextCheck time.Time         ///< 下次计划检测时间。
-	cooled    map[string]bool   ///< 连续三次未收到 HTTP 响应的运行时地址。
-	interval  int               ///< 上次调度的间隔分钟数。
+	URLs      []urlReachability    `json:"urls"` ///< 按配置顺序排列，不含手动停用的地址。
+	proxy     string               ///< 区分不同出口的探活结果。
+	nextCheck time.Time            ///< 最早需要复检的地址的计划时间。
+	cooled    map[string]time.Time ///< 各地址的探活冷却截止时间。
+	interval  int                  ///< 上次调度的间隔分钟数。
 }
 
 /**
@@ -34,10 +34,52 @@ type urlReachability struct {
 	Status              string     `json:"status"`                      ///< reachable、service_error 或 unavailable。
 	LatencyMS           int64      `json:"latency_ms"`                  ///< 从发出请求到收到响应头或失败的毫秒数。
 	CheckedAt           time.Time  `json:"checked_at"`                  ///< 本次检测时间。
-	ConsecutiveFailures int        `json:"consecutive_failures"`        ///< 连续未取得 HTTP 响应的次数。
-	UnavailableSince    *time.Time `json:"unavailable_since,omitempty"` ///< 连续不可达的起始时间。
+	ConsecutiveFailures int        `json:"consecutive_failures"`        ///< 网络和服务异常合计的连续失败次数。
+	UnavailableSince    *time.Time `json:"unavailable_since,omitempty"` ///< 本轮连续失败的起始时间。
 	Error               string     `json:"error,omitempty"`             ///< 安全的错误分类或 HTTP 状态。
 	runtimeURL          string     ///< 选路使用的完整地址。
+	probeStart          time.Time  ///< 本次探活的调度时间，快速复检保留秒级精度。
+}
+
+/**
+ * @brief 前两次失败后各隔十秒确认，冷却后延长复检间隔，恢复后回到渠道配置。
+ * @param interval 正常检测间隔，单位为分钟。
+ * @return 该地址下次检测时间。
+ */
+func (u urlReachability) nextCheck(interval int) time.Time {
+	switch u.ConsecutiveFailures {
+	case 0:
+	case 1, 2:
+		return u.probeStart.Add(10 * time.Second)
+	case 3:
+		interval = 5
+	case 4:
+		interval = 10
+	case 5:
+		interval = 20
+	default:
+		interval = 30
+	}
+	return u.probeStart.Truncate(time.Minute).Add(time.Duration(interval) * time.Minute)
+}
+
+/**
+ * @brief 将地址结果计入渠道快照，冷却覆盖复检所在分钟。
+ * @param result 新结果或尚未到期的上轮结果。
+ * @note 仅在快照发布前调用。
+ */
+func (v *channelReachabilityView) add(result urlReachability) {
+	next := result.nextCheck(v.interval)
+	if len(v.URLs) == 0 || next.Before(v.nextCheck) {
+		v.nextCheck = next
+	}
+	if result.ConsecutiveFailures >= 3 {
+		if v.cooled == nil {
+			v.cooled = make(map[string]time.Time)
+		}
+		v.cooled[result.runtimeURL] = next.Add(time.Minute)
+	}
+	v.URLs = append(v.URLs, result)
 }
 
 /**
@@ -65,7 +107,7 @@ func (s *Server) HandleChannelReachability(c *gin.Context) {
 		RespondErrorMsg(c, http.StatusBadRequest, "reachability checks are disabled")
 		return
 	}
-	view := s.checkChannelReachability(ctx, cfg, time.Now())
+	view := s.checkChannelReachability(ctx, cfg, time.Now(), true)
 	if view == nil {
 		RespondErrorMsg(c, http.StatusConflict, "reachability check already running or canceled")
 		return
@@ -115,8 +157,7 @@ func (s *URLSelector) reachabilityFor(cfg *model.Config) *channelReachabilityVie
 		return view
 	}
 	// Alpha Search 等请求只保留协议兼容地址。只投影仍在候选集内的探活结果。
-	current := &channelReachabilityView{proxy: view.proxy, nextCheck: view.nextCheck, interval: cfg.ReachabilityIntervalMinutes, cooled: make(map[string]bool)}
-	current.nextCheck = current.nextCheck.Add(time.Duration(current.interval-view.interval) * time.Minute)
+	current := &channelReachabilityView{proxy: view.proxy, interval: cfg.ReachabilityIntervalMinutes}
 	for _, entry := range cfg.URLs {
 		raw := entry.RuntimeURL()
 		if s.disabled[urlKey{cfg.ID, raw}] {
@@ -125,10 +166,7 @@ func (s *URLSelector) reachabilityFor(cfg *model.Config) *channelReachabilityVie
 		found := false
 		for _, result := range view.URLs {
 			if result.runtimeURL == raw {
-				current.URLs = append(current.URLs, result)
-				if view.cooled[raw] {
-					current.cooled[raw] = true
-				}
+				current.add(result)
 				found = true
 				break
 			}
@@ -141,7 +179,7 @@ func (s *URLSelector) reachabilityFor(cfg *model.Config) *channelReachabilityVie
 }
 
 /**
- * @brief 全部启用地址均连续失败时，冷却至下一轮检测并留出一个调度周期。
+ * @brief 全部启用地址均连续失败时，取最早到期的探活冷却。
  * @return 无检测结果或仍有可用地址时返回零时间。
  */
 func (v *channelReachabilityView) cooldownUntil() time.Time {
@@ -152,28 +190,46 @@ func (v *channelReachabilityView) cooldownUntil() time.Time {
 }
 
 /**
- * @brief 对每个启用接口执行无认证 HEAD，整轮完成后发布。
+ * @brief 对到期接口执行无认证 HEAD，整轮完成后发布。
  * @param ctx 调用方取消时丢弃本轮结果。
  * @param cfg 普通 API Key 渠道。
  * @param now 本轮定时调度或手动检查的时间。
+ * @param manual 手动检测时立即检查全部启用地址。
  * @return 只读结果，同渠道已有检测或调用方取消时为 nil。
  * @note 不复用推理请求的凭据、请求规则或 Cookie。每个地址最多等待五秒，避免无响应站点阻塞后续检测。
  */
-func (s *Server) checkChannelReachability(ctx context.Context, cfg *model.Config, now time.Time) *channelReachabilityView {
+func (s *Server) checkChannelReachability(ctx context.Context, cfg *model.Config, now time.Time, manual bool) *channelReachabilityView {
 	selector := s.urlSelector
 	if _, busy := selector.probing.LoadOrStore(cfg.ID, struct{}{}); busy {
 		return nil
 	}
-	defer selector.probing.Delete(cfg.ID)
+	var retry *channelReachabilityView
+	defer func() {
+		selector.probing.Delete(cfg.ID)
+		if retry != nil {
+			s.scheduleReachabilityRetry(cfg.ID, retry)
+		}
+	}()
 	client := &http.Client{Transport: s.getClientForChannel(cfg).Transport, Timeout: 5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	previous := selector.reachabilityFor(cfg)
-	view := &channelReachabilityView{URLs: make([]urlReachability, 0, len(cfg.URLs)), proxy: cfg.ProxyURL, cooled: make(map[string]bool)}
-	view.interval = cfg.ReachabilityIntervalMinutes
-	view.nextCheck = now.Truncate(time.Minute).Add(time.Duration(cfg.ReachabilityIntervalMinutes) * time.Minute)
+	selector.mu.RLock()
+	previous := selector.reachability[cfg.ID]
+	selector.mu.RUnlock()
+	lastByURL := make(map[string]urlReachability, len(cfg.URLs))
+	if previous != nil && previous.proxy == cfg.ProxyURL {
+		for _, last := range previous.URLs {
+			lastByURL[last.runtimeURL] = last
+		}
+	}
+	view := &channelReachabilityView{URLs: make([]urlReachability, 0, len(cfg.URLs)), proxy: cfg.ProxyURL, interval: cfg.ReachabilityIntervalMinutes}
 	for _, entry := range cfg.URLs {
 		raw := entry.RuntimeURL()
 		if selector.IsDisabled(cfg.ID, raw) {
+			continue
+		}
+		last, exists := lastByURL[raw]
+		if !manual && exists && now.Before(last.nextCheck(view.interval)) {
+			view.add(last)
 			continue
 		}
 		result := probeChannelURL(ctx, client, entry.URL)
@@ -181,32 +237,59 @@ func (s *Server) checkChannelReachability(ctx context.Context, cfg *model.Config
 			return nil
 		}
 		result.runtimeURL = raw
-		if result.Status == "unavailable" {
-			result.UnavailableSince = &result.CheckedAt
-			result.ConsecutiveFailures = 1
-			if previous != nil {
-				for _, last := range previous.URLs {
-					if last.runtimeURL == raw && last.UnavailableSince != nil {
-						result.ConsecutiveFailures += last.ConsecutiveFailures
-						result.UnavailableSince = last.UnavailableSince
-						break
-					}
-				}
-			}
-			if result.ConsecutiveFailures >= 3 {
-				view.cooled[raw] = true
+		result.probeStart = now
+		if result.Status != "reachable" {
+			result.ConsecutiveFailures = last.ConsecutiveFailures + 1
+			result.UnavailableSince = last.UnavailableSince
+			if result.UnavailableSince == nil {
+				result.UnavailableSince = &result.CheckedAt
 			}
 		}
-		view.URLs = append(view.URLs, result)
+		view.add(result)
 	}
 	selector.mu.Lock()
 	selector.reachability[cfg.ID] = view
 	selector.mu.Unlock()
+	for _, result := range view.URLs {
+		if result.ConsecutiveFailures == 1 || result.ConsecutiveFailures == 2 {
+			retry = view
+			break
+		}
+	}
 	return view
 }
 
 /**
- * @brief 以收到任意 HTTP 响应作为网络可达证据，单独标记服务端异常。
+ * @brief 在分钟调度之间复检失败地址，手动复查或新一轮检测后旧计时器自动失效。
+ * @param id 渠道 ID。
+ * @param view 本次发布的只读快照。
+ * @note 每轮最多启动一个等待任务，服务关闭时取消，到期后重新读取渠道以尊重启停和地址变更。
+ */
+func (s *Server) scheduleReachabilityRetry(id int64, view *channelReachabilityView) {
+	s.wg.Go(func() {
+		timer := time.NewTimer(time.Until(view.nextCheck))
+		defer timer.Stop()
+		select {
+		case <-s.baseCtx.Done():
+			return
+		case <-timer.C:
+		}
+		s.urlSelector.mu.RLock()
+		current := s.urlSelector.reachability[id]
+		s.urlSelector.mu.RUnlock()
+		if current != view {
+			return
+		}
+		cfg, err := s.store.GetConfig(s.baseCtx, id)
+		if err != nil || !cfg.Enabled || !cfg.ReachabilityEnabled || cfg.GetAuthType() != model.AuthTypeAPIKey || !cfg.IsAvailableAt(time.Now()) {
+			return
+		}
+		s.checkChannelReachability(s.baseCtx, cfg, time.Now(), false)
+	})
+}
+
+/**
+ * @brief 区分网络和服务异常，501 可能仅表示未实现 HEAD，按可达处理。
  * @param ctx 控制本次请求生命周期。
  * @param client 使用渠道代理且不跟随跳转的客户端。
  * @param raw 渠道保存的 API URL。
@@ -248,7 +331,7 @@ func probeChannelURL(ctx context.Context, client *http.Client, raw string) urlRe
 	}
 	_ = resp.Body.Close()
 	result.Status = "reachable"
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode >= 500 && resp.StatusCode < 600 && resp.StatusCode != http.StatusNotImplemented {
 		result.Status = "service_error"
 		result.Error = fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}

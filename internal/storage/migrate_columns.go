@@ -769,7 +769,7 @@ func ensureChannelsReachabilitySettings(ctx context.Context, db *sql.DB, dialect
 		return err
 	}
 	return ensureColumn(ctx, db, dialect, "channels", "reachability_interval_minutes",
-		"INT NOT NULL DEFAULT 300", "INTEGER NOT NULL DEFAULT 300")
+		"INT NOT NULL DEFAULT 15", "INTEGER NOT NULL DEFAULT 15")
 }
 
 func ensureChannelsCustomRequestRules(ctx context.Context, db *sql.DB, dialect Dialect) error {

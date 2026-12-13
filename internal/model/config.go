@@ -27,7 +27,7 @@ var ErrChannelEditConflict = errors.New("channel edit conflict")
 /**
  * @brief 新建渠道未指定检测间隔时使用的分钟数。
  */
-const DefaultReachabilityIntervalMinutes = 300
+const DefaultReachabilityIntervalMinutes = 15
 
 /**
  * @brief 校验渠道连通性检测的开关和间隔。

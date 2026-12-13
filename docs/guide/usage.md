@@ -347,9 +347,11 @@ In channel management, click **Add → OpenCode** and choose Zen or Zen Go. The 
 
 ### Endpoint reachability
 
-Enable **Endpoint reachability check** on an API-key channel to see status below its name and URL. Hover for details or click to check now. Checks are off by default and run every 1–1440 minutes (default 300), independently of scheduled model tests. Each HEAD request uses the channel proxy, omits credentials and query parameters, and makes no inference call.
+Enable **Endpoint reachability check** on an API-key channel to see status below its name and URL. Hover for details or click to check all enabled addresses now. Checks are off by default and run independently of scheduled model tests. The normal interval is 1–1440 minutes. New channels default to 15 minutes. Existing channels keep their settings. Each HEAD request uses the channel proxy, omits credentials and query parameters, and makes no inference call.
 
-Any HTTP response, including 403 or 404, confirms connectivity. A 5xx response indicates a service error. Three consecutive network failures temporarily remove the address from normal routing. If every enabled address fails, the channel enters cooldown and the existing all-cooled fallback setting applies. Recovery clears only the connectivity cooldown. Three days offline triggers a warning without disabling the channel. Probe history resets on restart.
+Each address has its own schedule. Network failures and 5xx service errors count toward the same failure streak. A 501 response can mean the server does not support HEAD, so it counts as reachable, as do 403 and 404.
+
+After each of the first two consecutive failures, the gateway checks the address again after 10 seconds. The third consecutive failure temporarily removes it from normal routing. Checks then run at intervals of 5, 10, 20 and 30 minutes, continuing every 30 minutes until recovery. Recovery resets the failure count, clears only the reachability cooldown and restores the normal interval. If every enabled address enters cooldown, the all-cooled fallback setting applies. Three days of continuous failures trigger a warning without disabling the channel. Probe history resets on restart.
 
 ### Management Account (API-Key Channels)
 

@@ -47,7 +47,7 @@ func DefineChannelsTable() *TableBuilder {
 		Column("scheduled_check_interval_minutes INT NOT NULL DEFAULT 300").
 		Column("scheduled_check_start_time VARCHAR(5) NOT NULL DEFAULT '00:00'").
 		Column("reachability_enabled TINYINT NOT NULL DEFAULT 0").
-		Column("reachability_interval_minutes INT NOT NULL DEFAULT 300").
+		Column("reachability_interval_minutes INT NOT NULL DEFAULT 15").
 		Column("cooldown_until BIGINT NOT NULL DEFAULT 0").
 		Column("cooldown_duration_ms BIGINT NOT NULL DEFAULT 0").
 		Column("daily_cost_limit DOUBLE NOT NULL DEFAULT 0").

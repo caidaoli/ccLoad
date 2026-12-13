@@ -91,7 +91,8 @@ func TestChannelReachability(t *testing.T) {
 	}
 	result := mustParseAPIResponse[channelReachabilityView](t, w.Body.Bytes()).Data
 	if len(result.URLs) != 3 || result.URLs[0].Status != "reachable" || result.URLs[1].Status != "reachable" ||
-		result.URLs[2].Status != "service_error" || result.URLs[2].Error != "503 Service Unavailable" || result.URLs[0].URL != upstream.URL+"/restricted" {
+		result.URLs[2].Status != "service_error" || result.URLs[2].Error != "503 Service Unavailable" || result.URLs[2].ConsecutiveFailures != 1 ||
+		result.URLs[0].URL != upstream.URL+"/restricted" {
 		t.Fatalf("unexpected results %+v", result)
 	}
 }
@@ -160,43 +161,92 @@ func TestReachabilityCooldownRecovery(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestScheduledReachability(t *testing.T) {
-	srv := newInMemoryServerWithSettings(t, map[string]string{"cooldown_fallback_enabled": "false"})
-	var probes atomic.Int32
-	srv.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodHead {
-			probes.Add(1)
-			if r.URL.Host == "bad.test" {
-				return nil, errors.New("network failure")
+	synctest.Test(t, func(t *testing.T) {
+		srv := newInMemoryServerWithSettings(t, map[string]string{"cooldown_fallback_enabled": "false"})
+		var goodProbes, badProbes atomic.Int32
+		srv.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodHead {
+				if r.URL.Host == "bad.test" {
+					badProbes.Add(1)
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+				}
+				goodProbes.Add(1)
+			} else if r.URL.Host != "good.test" {
+				t.Errorf("inference used failed URL %s", r.URL)
 			}
-		} else if r.URL.Host != "good.test" {
-			t.Errorf("inference used failed URL %s", r.URL)
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"ok","choices":[{"message":{"content":"ok"}}]}`))}, nil
+		})}
+		cfg := createScheduledCheckChannel(t, srv, &model.Config{
+			Name: "two endpoints", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 5,
+			URLs:         model.ChannelURLs{{URL: "https://bad.test", Protocols: []string{"codex"}}, {URL: "https://good.test", Protocols: []string{"openai"}}},
+			ModelEntries: []model.ModelEntry{{Model: "test-model"}},
+		}, &model.APIKey{APIKey: "sk-test"})
+		time.Sleep(time.Minute)
+		for second := 0; second <= 20; second++ {
+			synctest.Wait()
+			if goodProbes.Load() != 1 || badProbes.Load() != int32(1+second/10) {
+				t.Fatalf("second %d: HEAD calls healthy=%d failing=%d", second, goodProbes.Load(), badProbes.Load())
+			}
+			time.Sleep(time.Second)
 		}
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"ok","choices":[{"message":{"content":"ok"}}]}`))}, nil
+		if candidates, err := srv.selectAlphaSearchCandidates(t.Context(), "test-model"); err != nil || len(candidates) != 0 {
+			t.Fatalf("Alpha Search should skip the only Codex endpoint while it is unreachable, got %v err %v", candidates, err)
+		}
+		if logs, err := srv.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, nil); err != nil || len(logs) != 0 {
+			t.Fatalf("unexpected logs %v, %v", logs, err)
+		}
+		c, w := newTestContext(t, newJSONRequestBytes(http.MethodPost, "/v1/chat/completions", []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)))
+		srv.HandleProxyRequest(c)
+		if w.Code != 200 {
+			t.Fatalf("channel %d: %d %s", cfg.ID, w.Code, w.Body)
+		}
+	})
+}
+
+/**
+ * @brief 混合网络故障与 5xx 后快速复检并退避，501 恢复正常检测间隔。
+ * @param t 测试上下文。
+ */
+func TestScheduledReachabilityBackoff(t *testing.T) {
+	srv := newInMemoryServerWithSettings(t, map[string]string{"cooldown_fallback_enabled": "false"})
+	var calls atomic.Int32
+	srv.client = &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		status := http.StatusServiceUnavailable
+		switch calls.Add(1) {
+		case 1:
+			return nil, errors.New("connection refused")
+		case 2:
+			status = http.StatusInternalServerError
+		case 3:
+			status = http.StatusGatewayTimeout
+		case 8:
+			status = http.StatusNotImplemented
+		}
+		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 	})}
-	cfg := createScheduledCheckChannel(t, srv, &model.Config{
-		Name: "two endpoints", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 5,
-		URLs:         model.ChannelURLs{{URL: "https://bad.test", Protocols: []string{"codex"}}, {URL: "https://good.test", Protocols: []string{"openai"}}},
-		ModelEntries: []model.ModelEntry{{Model: "test-model"}},
+	createScheduledCheckChannel(t, srv, &model.Config{
+		Name: "hourly", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 60,
+		URLs: model.ChannelURLs{{URL: "https://hourly.test"}}, ModelEntries: []model.ModelEntry{{Model: "test-model"}},
 	}, &model.APIKey{APIKey: "sk-test"})
 	start := time.Now().Truncate(time.Minute).Add(time.Minute)
-	for _, minutes := range []int{0, 1, 5, 10} {
-		if err := srv.runScheduledChannelChecks(t.Context(), start.Add(time.Duration(minutes)*time.Minute)); err != nil {
+	expected := []int{0, 10, 20, 5 * 60, 15 * 60, 35 * 60, 65 * 60, 95 * 60, 155 * 60}
+	next := 0
+	for _, second := range []int{0, 9, 10, 19, 20, 4 * 60, 5 * 60, 14 * 60, 15 * 60, 34 * 60, 35 * 60, 64 * 60, 65 * 60, 94 * 60, 95 * 60, 154 * 60, 155 * 60} {
+		if err := srv.runScheduledChannelChecks(t.Context(), start.Add(time.Duration(second)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if probes.Load() != 6 {
-		t.Fatalf("HEAD calls = %d, want 6", probes.Load())
-	}
-	if candidates, err := srv.selectAlphaSearchCandidates(t.Context(), "test-model"); err != nil || len(candidates) != 0 {
-		t.Fatalf("Alpha Search should skip the only Codex endpoint while it is unreachable, got %v err %v", candidates, err)
-	}
-	if logs, err := srv.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, nil); err != nil || len(logs) != 0 {
-		t.Fatalf("unexpected logs %v, %v", logs, err)
-	}
-	c, w := newTestContext(t, newJSONRequestBytes(http.MethodPost, "/v1/chat/completions", []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)))
-	srv.HandleProxyRequest(c)
-	if w.Code != 200 {
-		t.Fatalf("channel %d: %d %s", cfg.ID, w.Code, w.Body)
+		if second == expected[next] {
+			next++
+		}
+		if int(calls.Load()) != next {
+			t.Fatalf("second %d: got %d checks, want %d", second, calls.Load(), next)
+		}
+		if second == 19 || second == 20 || second == 94*60 || second == 95*60 || second == 155*60 {
+			got, err := srv.selectCandidatesByModelAndClientProtocol(t.Context(), "test-model", "openai")
+			if err != nil || (len(got) == 0) != (second >= 20 && second < 95*60) {
+				t.Fatalf("second %d: candidates %v, err %v", second, got, err)
+			}
+		}
 	}
 }
 

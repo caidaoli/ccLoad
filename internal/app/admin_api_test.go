@@ -935,6 +935,9 @@ Import-Test-2,"[{""url"":""https://import2.example.com"",""exact"":true}]",5,0,0
 
 	// 验证API Keys是否正确导入
 	for _, cfg := range importedConfigs {
+		if cfg.ReachabilityEnabled || cfg.ReachabilityIntervalMinutes != 15 {
+			t.Errorf("渠道 %s 连通性检测 = %v/%d, want false/15", cfg.Name, cfg.ReachabilityEnabled, cfg.ReachabilityIntervalMinutes)
+		}
 		keys, err := server.store.GetAPIKeys(ctx, cfg.ID)
 		if err != nil {
 			t.Errorf("查询API Keys失败 (渠道 %s): %v", cfg.Name, err)

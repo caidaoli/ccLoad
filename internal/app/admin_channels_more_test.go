@@ -46,7 +46,7 @@ func TestAdminChannelReachabilityConfig(t *testing.T) {
 		t.Fatalf("create status=%d body=%s", w.Code, w.Body)
 	}
 	created := mustParseAPIResponse[settings](t, w.Body.Bytes()).Data
-	if created.Enabled || created.Interval != 300 {
+	if created.Enabled || created.Interval != 15 {
 		t.Fatalf("default reachability settings = %+v", created)
 	}
 	path := fmt.Sprintf("/admin/channels/%d", created.ID)

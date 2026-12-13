@@ -2442,7 +2442,7 @@ window.I18N_LOCALES['en'] = {
   'channels.reachability.partial': '{count}/{total} reachable',
   'channels.reachability.latency': '{ms} ms',
   'channels.reachability.failures': '{count} consecutive failures',
-  'channels.reachability.longTerm': 'Unreachable for 3+ days',
+  'channels.reachability.longTerm': 'Failing for 3+ days',
   'channels.reachability.checkNow': 'Check now',
   'channels.reachability.checkStatus': '{status}. Check now',
   'channels.reachability.checking': 'Checking reachability…',

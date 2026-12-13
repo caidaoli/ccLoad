@@ -1959,7 +1959,6 @@ function buildChannelReachabilityHtml(channel) {
 
   const urls = channel.reachability?.urls || [];
   const reachable = urls.filter(entry => entry.status === 'reachable');
-  const unavailable = urls.filter(entry => entry.status === 'unavailable');
   const now = Date.now();
   const isLongTerm = entry => now - Date.parse(entry.unavailable_since) >= 3 * 86400000;
   const t = (key, values) => window.t(`channels.reachability.${key}`, values);
@@ -1967,15 +1966,18 @@ function buildChannelReachabilityHtml(channel) {
   if (urls.length > 0) {
     if (reachable.length === urls.length) status = 'reachable';
     else if (reachable.length > 0) status = 'partial';
-    else if (unavailable.length === urls.length) status = 'unavailable';
+    else if (urls.every(entry => entry.status === 'unavailable')) status = 'unavailable';
     else status = 'service_error';
   }
 
   const summary = [t(status, { count: reachable.length, total: urls.length })];
   if (status === 'reachable') summary.push(t('latency', { ms: Math.max(...reachable.map(entry => entry.latency_ms)) }));
-  if (status === 'unavailable') summary.push(t('failures', { count: Math.min(...unavailable.map(entry => entry.consecutive_failures)) }));
+  if (status === 'unavailable' || status === 'service_error') {
+    const count = Math.min(...urls.map(entry => entry.consecutive_failures));
+    summary.push(t('failures', { count }));
+  }
   if (urls.length > 0) summary.push(formatChannelRelativeTime(Math.max(...urls.map(entry => Date.parse(entry.checked_at))), now));
-  if (unavailable.some(isLongTerm)) summary.push(t('longTerm'));
+  if (urls.some(isLongTerm)) summary.push(t('longTerm'));
 
   const details = urls.map(entry => [
     entry.url,

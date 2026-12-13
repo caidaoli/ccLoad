@@ -53,8 +53,14 @@ func isExpectedScheduledCheckStop(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+/**
+ * @brief 按地址复检时间和模型检测计划分别调度当前分钟的任务。
+ * @param ctx 取消时终止扫描和已发起的检测。
+ * @param now 当前调度时间。
+ * @return 扫描配置或读取密钥失败时返回存储错误，扫描超时或取消时返回上下文错误，成功返回 nil。
+ * @note 并发执行检测，返回前等待本轮任务结束。
+ */
 func (s *Server) runScheduledChannelChecks(ctx context.Context, now time.Time) error {
-
 	// Scanning must finish within this minute; delayed scans must not replay a slot.
 	scanCtx, cancel := context.WithDeadline(ctx, now.Truncate(time.Minute).Add(time.Minute))
 	defer cancel()
@@ -70,8 +76,9 @@ func (s *Server) runScheduledChannelChecks(ctx context.Context, now time.Time) e
 			continue
 		}
 		view := s.channelReachability(cfg)
-		if cfg.ReachabilityEnabled && cfg.GetAuthType() == model.AuthTypeAPIKey && (view == nil || !now.Before(view.nextCheck)) {
-			running.Go(func() { s.checkChannelReachability(ctx, cfg, now) })
+		probeDue := view == nil || (len(view.URLs) > 0 && !now.Before(view.nextCheck))
+		if cfg.ReachabilityEnabled && cfg.GetAuthType() == model.AuthTypeAPIKey && probeDue {
+			running.Go(func() { s.checkChannelReachability(ctx, cfg, now, false) })
 		}
 		if !cfg.IsSystemOne() && cfg.ScheduledCheckDueAt(now) && !view.cooldownUntil().After(now) {
 			due = append(due, cfg)

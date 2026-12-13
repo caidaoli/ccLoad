@@ -134,9 +134,13 @@ func orderURLsWithSelector(selector *URLSelector, channelID int64, urls []string
 	return selector.SortURLs(channelID, urls)
 }
 
-// orderChannelAttemptURLs is the single ordering policy used by proxy and
-// admin test traffic. Antigravity provider priority is fixed; other channels
-// keep latency-aware selection.
+/**
+ * @brief 为代理和管理测试排序，跳过探活冷却中的地址，全冷却时保留兜底候选。
+ * @param selector 提供延迟与地址状态，nil 时沿用传入顺序。
+ * @param cfg 渠道配置，nil 时不应用渠道专属策略。
+ * @param urls 本次请求可用的地址。
+ * @return 按尝试顺序排列的地址，Antigravity 使用配置顺序。
+ */
 func orderChannelAttemptURLs(selector *URLSelector, cfg *model.Config, urls []string) []sortedURL {
 	if cfg != nil && cfg.UsesAntigravityOAuth() {
 		return orderURLsInConfiguredOrder(selector, cfg.ID, urls)
@@ -148,8 +152,9 @@ func orderChannelAttemptURLs(selector *URLSelector, cfg *model.Config, urls []st
 	ordered := orderURLsWithSelector(selector, channelID, urls)
 	if cfg != nil && cfg.ReachabilityEnabled && selector != nil {
 		view := selector.reachabilityFor(cfg)
-		if view != nil && len(view.cooled) < len(view.URLs) && time.Now().Before(view.nextCheck.Add(time.Minute)) {
-			ordered = slices.DeleteFunc(ordered, func(u sortedURL) bool { return view.cooled[u.url] })
+		now := time.Now()
+		if view != nil && len(view.cooled) > 0 && !view.cooldownUntil().After(now) {
+			ordered = slices.DeleteFunc(ordered, func(u sortedURL) bool { return view.cooled[u.url].After(now) })
 		}
 	}
 	return ordered

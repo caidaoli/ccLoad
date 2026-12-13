@@ -1131,7 +1131,7 @@ function setChannelReachabilityFields(channel) {
   document.getElementById('channelReachabilityEnabled').checked = supported && channel?.reachability_enabled === true;
   const interval = document.getElementById('channelReachabilityIntervalMinutes');
   interval.disabled = !supported;
-  interval.value = channel?.reachability_interval_minutes ?? 300;
+  interval.value = channel?.reachability_interval_minutes ?? 15;
   interval.removeAttribute('aria-invalid');
   document.getElementById('channelReachabilityIntervalMinutesError').hidden = true;
 }

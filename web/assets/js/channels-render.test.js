@@ -863,7 +863,7 @@ test('连通性状态区分部分可达和服务异常，且转义各 URL 的悬
       service_error: '服务异常',
       latency: `${ms} ms`,
       failures: `连续失败 ${count} 次`,
-      longTerm: '持续不可达至少 3 天',
+      longTerm: '持续失败至少 3 天',
       secondsAgo: `${count} 秒前`,
       minutesAgo: `${count} 分钟前`,
       checkStatus: `${status}。立即检测`,
@@ -877,17 +877,24 @@ test('连通性状态区分部分可达和服务异常，且转义各 URL 的悬
     url: 'https://unavailable.test/<url>', status: 'unavailable', latency_ms: 20, checked_at: latest,
     consecutive_failures: 3, unavailable_since: '2026-12-10T04:13:00Z', error: 'Timeout "<reason>"'
   };
-  const serviceError = { url: 'https://service.test', status: 'service_error', latency_ms: 100, checked_at: latest };
+  const serviceError = {
+    url: 'https://service.test', status: 'service_error', latency_ms: 100, checked_at: latest,
+    consecutive_failures: 4, unavailable_since: '2026-12-10T04:13:00Z', error: '503 Service Unavailable'
+  };
 
   try {
     assert.equal(buildChannelReachabilityHtml({ ...channel, reachability_enabled: false }), '');
     assert.match(buildChannelReachabilityHtml(channel), /待检测/);
     const render = (...urls) => buildChannelReachabilityHtml({ ...channel, reachability: { urls } });
     assert.match(render(reachable), /可达 · 156 ms · 2 分钟前/);
-    assert.match(render(serviceError), /服务异常 · 2 分钟前/);
-    assert.match(render(unavailable), /不可达 · 连续失败 3 次 · 2 分钟前 · 持续不可达至少 3 天/);
+    const serviceErrorHtml = render(serviceError);
+    assert.match(serviceErrorHtml, /aria-label="服务异常 · 连续失败 4 次 · 2 分钟前 · 持续失败至少 3 天。立即检测"/);
+    assert.match(serviceErrorHtml, /title="[^"]*https:\/\/service.test[^"]*503 Service Unavailable/);
+    assert.match(render(serviceError, unavailable), /aria-label="服务异常 · 连续失败 3 次 · 2 分钟前 · 持续失败至少 3 天。立即检测"/);
+    assert.match(render(unavailable), /不可达 · 连续失败 3 次 · 2 分钟前 · 持续失败至少 3 天/);
     const partial = render(reachable, { ...reachable, url: 'https://another.test' }, unavailable);
-    assert.match(partial, /aria-label="2\/3 可达 · 2 分钟前 · 持续不可达至少 3 天。立即检测"/);
+    assert.match(partial, /aria-label="2\/3 可达 · 2 分钟前 · 持续失败至少 3 天。立即检测"/);
+    assert.match(render(reachable, serviceError), /aria-label="1\/2 可达 · 2 分钟前 · 持续失败至少 3 天。立即检测"/);
     assert.match(partial, /title="[^"]*https:\/\/unavailable.test\/&lt;url&gt;[^"]*Timeout &quot;&lt;reason&gt;&quot;/);
     assert.doesNotMatch(partial, /<url>|<reason>/);
     readOnly = true;

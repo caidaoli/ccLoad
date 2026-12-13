@@ -2442,7 +2442,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'channels.reachability.partial': '{count}/{total} 可达',
   'channels.reachability.latency': '{ms} ms',
   'channels.reachability.failures': '连续失败 {count} 次',
-  'channels.reachability.longTerm': '持续不可达至少 3 天',
+  'channels.reachability.longTerm': '持续失败至少 3 天',
   'channels.reachability.checkNow': '立即检测',
   'channels.reachability.checkStatus': '{status}。立即检测',
   'channels.reachability.checking': '正在检测连通性…',

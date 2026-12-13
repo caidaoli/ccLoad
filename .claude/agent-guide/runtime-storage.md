@@ -57,7 +57,7 @@
 
 ## 渠道管理与定时检测
 
-- 普通 API Key 渠道可独立开启 `reachability_enabled`，按 `reachability_interval_minutes` 每 1–1440 分钟检查启用地址，默认 300。手动入口 `POST /admin/channels/:id/reachability`。HEAD 不带查询串、用户信息、请求规则或推理凭据，不跟随重定向。连续三次网络失败才进入进程内探活冷却，全部地址冷却时沿用全冷却兜底配置。收到任何 HTTP 响应即清除该地址探活失败计数，5xx 另标服务异常。此状态不写代理统计，重启清空。
+- 普通 API Key 渠道可独立开启 `reachability_enabled`，正常间隔 `reachability_interval_minutes` 为 1–1440 分钟，新渠道默认 15。手动入口 `POST /admin/channels/:id/reachability` 立即检查所有启用地址。HEAD 不带查询串、用户信息、请求规则或推理凭据，不跟随重定向。各地址独立调度，网络错误和 5xx（501 除外）合计连续失败，前两次各隔 10 秒复检，第三次进入进程内探活冷却，随后按 5、10、20、30 分钟间隔复检，封顶 30 分钟。可达时清零并恢复正常间隔，仅解除探活冷却。全部地址冷却时沿用全冷却兜底配置。此状态不写代理统计，重启清空。
 - 草稿余额查询 `POST /admin/channel-management/balance-preview` 接收管理账户字段和可选 `proxy_url`，不写渠道或额度快照，不轮换已保存凭据。
 
 - 手动渠道测试显式指定 `key_index` 时可以测试禁用或冷却中的 Key，仍校验该 Key 的模型范围。测试成功不会重新启用 Key。省略索引和凭据时，自动选择会跳过禁用的 Key。
