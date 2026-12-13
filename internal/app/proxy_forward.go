@@ -6359,7 +6359,6 @@ func (s *Server) tryAntigravityOAuthChannel(
 			succeeded: true, nextAction: cooldown.ActionReturnClient,
 		}, nil
 	}
-	cfg = withAntigravityDefaultFallbackURLs(cfg)
 	cfg = s.withOAuthBaseURLOverride(cfg)
 	scopedOnly := usesOnlyAICodeURLs(cfg.URLs)
 	return s.tryOAuthChannel(ctx, cfg, reqCtx, w, "Antigravity", true, func(forceRefresh bool, rejectedAccessToken string) (*model.Config, string, error) {

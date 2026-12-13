@@ -1084,7 +1084,6 @@ func (s *Server) prepareChannelTestAuth(
 	requestAPIKey string,
 	oauthMode oauthCredentialLoadMode,
 ) (*model.Config, channelTestKeySelection, error) {
-	cfg = withAntigravityDefaultFallbackURLs(cfg)
 	cfg = s.withOAuthBaseURLOverride(cfg)
 	if runtimeCfg, selection, handled, err := s.prepareOAuthChannelTestAuth(ctx, cfg, oauthMode); handled {
 		return runtimeCfg, selection, err
@@ -1152,7 +1151,6 @@ func (s *Server) prepareOAuthChannelTestAuthForRejectedToken(
 	}
 	selection.costMultiplier = cfg.CostMultiplier
 
-	cfg = withAntigravityDefaultFallbackURLs(cfg)
 	cfg = s.withOAuthBaseURLOverride(cfg)
 	switch {
 	case cfg.UsesCodexOAuth():

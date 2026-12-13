@@ -1859,7 +1859,11 @@ func TestHandleChannelChat_CodexOAuthWithoutAPIKeyOrSSEContentType(t *testing.T)
 	}
 }
 
-func TestHandleChannelChat_AntigravityCapacityUsesProviderFallbackPolicy(t *testing.T) {
+/**
+ * @brief 验证流式聊天在自定义上游遇到容量错误时切换到已配置的备用地址。
+ * @param t 测试上下文。
+ */
+func TestHandleChannelChat_AntigravityCapacityUsesCustomFallback(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var baseURLs []string
@@ -1875,13 +1879,11 @@ func TestHandleChannelChat_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 		contentType := "text/event-stream"
 		body := `data: {"response":{"responseId":"gravity-chat","candidates":[{"content":{"role":"model","parts":[{"text":"fallback chat answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5},"modelVersion":"gemini-3-flash"}}` + "\n\n"
 		switch baseURL {
-		case antigravityDailyBaseURL:
+		case antigravityAdminPrimaryURL:
 			status = http.StatusServiceUnavailable
 			contentType = "application/json"
 			body = antigravityCapacityBodyForAdminTest
-		case antigravityProdBaseURL:
-			t.Fatalf("production Antigravity URL was called: %s", baseURL)
-		case antigravitySandboxDailyBaseURL:
+		case antigravityAdminFallbackURL:
 		default:
 			t.Fatalf("unexpected Antigravity fallback URL: %s", baseURL)
 		}
@@ -1895,7 +1897,7 @@ func TestHandleChannelChat_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 
 	srv := newInMemoryServer(t)
 	srv.antigravityClient = client
-	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityDailyBaseURL)
+	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityAdminPrimaryURL, antigravityAdminFallbackURL)
 	started := time.Now()
 	channelID := fmt.Sprintf("%d", created.ID)
 	req := newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/chat", map[string]any{
@@ -1914,7 +1916,7 @@ func TestHandleChannelChat_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 	gotURLs := append([]string(nil), baseURLs...)
 	gotTimes := append([]time.Time(nil), requestTimes...)
 	mu.Unlock()
-	wantURLs := []string{antigravityDailyBaseURL, antigravitySandboxDailyBaseURL}
+	wantURLs := []string{antigravityAdminPrimaryURL, antigravityAdminFallbackURL}
 	if !slices.Equal(gotURLs, wantURLs) {
 		t.Fatalf("Antigravity chat URLs=%v, want %v", gotURLs, wantURLs)
 	}
@@ -1943,9 +1945,14 @@ func TestHandleChannelChat_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 	}
 }
 
+/**
+ * @brief 验证在自定义地址切换前取消聊天时保留模型冷却。
+ * @param t 测试上下文。
+ */
 func TestHandleChannelChat_AntigravityCapacityCancellationKeepsModelCooldown(t *testing.T) {
 	var calls atomic.Int32
 	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		if calls.Add(1) != 1 {
 			t.Fatalf("unexpected request after cancellation: %s", req.URL)
@@ -1961,7 +1968,7 @@ func TestHandleChannelChat_AntigravityCapacityCancellationKeepsModelCooldown(t *
 
 	srv := newInMemoryServer(t)
 	srv.antigravityClient = client
-	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityDailyBaseURL)
+	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityAdminPrimaryURL, antigravityAdminFallbackURL)
 	channelID := fmt.Sprintf("%d", created.ID)
 	req := newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/chat", map[string]any{
 		"model": "gemini-3-flash", "client_protocol": "gemini", "stream": true, "content": "hello",
@@ -1983,6 +1990,10 @@ func TestHandleChannelChat_AntigravityCapacityCancellationKeepsModelCooldown(t *
 	}
 }
 
+/**
+ * @brief 验证自定义备用地址返回业务失败时保留模型冷却。
+ * @param t 测试上下文。
+ */
 func TestHandleChannelChat_AntigravityFallbackBusinessFailureKeepsModelCooldown(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -1996,12 +2007,10 @@ func TestHandleChannelChat_AntigravityFallbackBusinessFailureKeepsModelCooldown(
 		status := http.StatusServiceUnavailable
 		body := antigravityCapacityBodyForAdminTest
 		switch baseURL {
-		case antigravityDailyBaseURL:
-		case antigravitySandboxDailyBaseURL:
+		case antigravityAdminPrimaryURL:
+		case antigravityAdminFallbackURL:
 			status = http.StatusOK
 			body = `{"error":{"message":"upstream overloaded"}}`
-		case antigravityProdBaseURL:
-			t.Fatalf("production Antigravity URL was called: %s", baseURL)
 		default:
 			t.Fatalf("unexpected Antigravity fallback URL: %s", baseURL)
 		}
@@ -2015,7 +2024,7 @@ func TestHandleChannelChat_AntigravityFallbackBusinessFailureKeepsModelCooldown(
 
 	srv := newInMemoryServer(t)
 	srv.antigravityClient = client
-	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityDailyBaseURL)
+	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityAdminPrimaryURL, antigravityAdminFallbackURL)
 	channelID := fmt.Sprintf("%d", created.ID)
 	req := newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/chat", map[string]any{
 		"model": "gemini-3-flash", "client_protocol": "gemini", "stream": false, "content": "hello",
@@ -2030,7 +2039,7 @@ func TestHandleChannelChat_AntigravityFallbackBusinessFailureKeepsModelCooldown(
 	mu.Lock()
 	gotURLs := append([]string(nil), baseURLs...)
 	mu.Unlock()
-	wantURLs := []string{antigravityDailyBaseURL, antigravitySandboxDailyBaseURL}
+	wantURLs := []string{antigravityAdminPrimaryURL, antigravityAdminFallbackURL}
 	if !slices.Equal(gotURLs, wantURLs) {
 		t.Fatalf("Antigravity chat URLs=%v, want %v", gotURLs, wantURLs)
 	}

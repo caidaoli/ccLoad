@@ -134,7 +134,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | `CODEX_BASE_URL` | 空 | Codex OAuth 渠道的全局上游地址（完整 Responses URL；官方默认 `https://chatgpt.com/backend-api/codex/responses`） |
 | `ANTHROPIC_BASE_URL` | 空 | Anthropic OAuth 渠道的全局 API 根地址（官方默认 `https://api.anthropic.com`） |
 | `XAI_BASE_URL` | 空 | xAI OAuth 渠道的全局 API 根地址（通常以 `/v1` 结尾；官方默认 `https://cli-chat-proxy.grok.com/v1`） |
-| `ANTIGRAVITY_URL` | 空 | Antigravity OAuth 渠道的全局上游地址（官方默认 `https://daily-cloudcode-pa.googleapis.com`，备用 `https://cloudcode-pa.googleapis.com`） |
+| `ANTIGRAVITY_URL` | 空 | 覆盖全部 Antigravity OAuth 渠道的上游地址。内置地址默认只使用 `https://daily-cloudcode-pa.googleapis.com`，失败后不会自动切到 prod 或 sandbox。 |
 
 要让单个 Antigravity 渠道使用 AICode v1alpha，在该渠道的 Gemini 上游 URL 填 `https://aicode.googleapis.com`。全局 `ANTIGRAVITY_URL` 非空时优先于渠道 URL。个人账号须通过 Google 的付费许可检查。企业账号使用 `https://businessaicode.googleapis.com`，导入的凭据须包含 `quota_project` 和 `auth_mode`（`business_licensed_enterprise` 或 `business_agent_platform_paygo`）。在渠道页面获取模型，从该账号的目录中选择。若 Google 拒绝 `auth/aicode`，请用同一 OAuth 客户端重新授权该渠道。首段使用仅限 AICode 的令牌；Google 要求续接时，ccLoad 用同一账号访问 Cloud Code。额度查询也走 Cloud Code。
 

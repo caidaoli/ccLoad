@@ -1705,25 +1705,29 @@ func TestAdminModels_HandleFetchModels_AntigravityOAuth(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证模型发现保留 daily 的失败，并允许显式覆盖上游地址。
+ * @param t 测试上下文。
+ */
 func TestAdminModels_HandleFetchModels_AntigravityDefaultEndpoints(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		configuredURL string
 		overrideURL   string
 		dailyFails    bool
-		wantURLs      []string
+		wantURL       string
 	}{
 		{
-			name: "legacy production URL still starts with daily", configuredURL: antigravityProdBaseURL,
-			wantURLs: []string{antigravityDailyBaseURL},
+			name: "legacy production URL uses daily", configuredURL: antigravityProdBaseURL,
+			wantURL: antigravityDailyBaseURL,
 		},
 		{
-			name: "daily failure uses daily sandbox", configuredURL: antigravityDailyBaseURL, dailyFails: true,
-			wantURLs: []string{antigravityDailyBaseURL, antigravitySandboxDailyBaseURL},
+			name: "daily failure is preserved", configuredURL: antigravityDailyBaseURL, dailyFails: true,
+			wantURL: antigravityDailyBaseURL,
 		},
 		{
 			name: "explicit global URL overrides provider defaults", configuredURL: antigravityDailyBaseURL,
-			overrideURL: antigravityProdBaseURL, wantURLs: []string{antigravityProdBaseURL},
+			overrideURL: antigravityProdBaseURL, wantURL: antigravityProdBaseURL,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1740,6 +1744,9 @@ func TestAdminModels_HandleFetchModels_AntigravityDefaultEndpoints(t *testing.T)
 				if tt.dailyFails && baseURL == antigravityDailyBaseURL {
 					status = http.StatusServiceUnavailable
 					body = `{"error":{"message":"temporarily unavailable"}}`
+				} else if tt.dailyFails {
+					status = http.StatusForbidden
+					body = `{"error":{"message":"Sandbox Service Lockdown"}}`
 				}
 				return &http.Response{
 					StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}},
@@ -1754,11 +1761,18 @@ func TestAdminModels_HandleFetchModels_AntigravityDefaultEndpoints(t *testing.T)
 
 			resp := mustParseAPIResponse[FetchModelsResponse](t, w.Body.Bytes())
 			wantModels := []model.ModelEntry{{Model: "gemini-3.8-flash-high", RedirectModel: "gemini-3.8-flash-high"}}
-			if w.Code != http.StatusOK || !resp.Success || !reflect.DeepEqual(resp.Data.Models, wantModels) {
+			if w.Code != http.StatusOK {
+				t.Fatalf("unexpected HTTP status %d: %s", w.Code, w.Body.String())
+			}
+			if tt.dailyFails {
+				if resp.Success || !strings.Contains(resp.Error, "Antigravity metadata upstream returned HTTP 503") {
+					t.Errorf("daily error was not preserved: %s", w.Body.String())
+				}
+			} else if !resp.Success || !reflect.DeepEqual(resp.Data.Models, wantModels) {
 				t.Fatalf("unexpected model response: %s", w.Body.String())
 			}
-			if !reflect.DeepEqual(gotURLs, tt.wantURLs) {
-				t.Fatalf("model discovery URLs = %v, want %v", gotURLs, tt.wantURLs)
+			if wantURLs := []string{tt.wantURL}; !reflect.DeepEqual(gotURLs, wantURLs) {
+				t.Fatalf("model discovery URLs = %v, want %v", gotURLs, wantURLs)
 			}
 			persisted, err := server.store.GetConfig(context.Background(), cfg.ID)
 			if err != nil {

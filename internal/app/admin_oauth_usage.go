@@ -2073,7 +2073,7 @@ func oauthQuotaLedgerFollowsSample(quotaUsage *oauthcost.Usage, key string, samp
  * @note 可能访问上游及刷新可续期凭证；Loomy 额度查询不触发签到或新手任务。
  */
 func (s *Server) oauthUsageSummary(ctx context.Context, cfg *model.Config) (*oauthUsageSummary, error) {
-	cfg = s.withOAuthBaseURLOverride(withAntigravityDefaultFallbackURLs(cfg))
+	cfg = s.withOAuthBaseURLOverride(cfg)
 	switch {
 	case cfg.UsesLoomySession():
 		return s.requestLoomyUsage(ctx, cfg)

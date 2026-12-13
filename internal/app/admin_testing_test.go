@@ -494,7 +494,14 @@ func createCodexOAuthChannelForAdminTest(t testing.TB, srv *Server, upstreamURL 
 	return created
 }
 
-func createAntigravityOAuthChannelForAdminTest(t testing.TB, srv *Server, upstreamURL string) *model.Config {
+/**
+ * @brief 创建管理端测试使用的 Antigravity OAuth 渠道。
+ * @param t 测试上下文。
+ * @param srv 提供测试存储的服务。
+ * @param upstreamURLs 该渠道按配置顺序尝试的上游地址。
+ * @return 已存储的渠道。
+ */
+func createAntigravityOAuthChannelForAdminTest(t testing.TB, srv *Server, upstreamURLs ...string) *model.Config {
 	t.Helper()
 	credential := &antigravityauth.Credential{
 		Type: antigravityauth.ChannelType, AccessToken: "at-gravity-admin", RefreshToken: "rt-gravity-admin",
@@ -505,9 +512,13 @@ func createAntigravityOAuthChannelForAdminTest(t testing.TB, srv *Server, upstre
 	if err != nil {
 		t.Fatal(err)
 	}
+	urls := make(model.ChannelURLs, len(upstreamURLs))
+	for i, upstreamURL := range upstreamURLs {
+		urls[i] = model.ChannelURL{URL: upstreamURL, Protocols: []string{util.ProtocolGemini}}
+	}
 	created, err := srv.store.CreateConfig(context.Background(), &model.Config{
 		Name: "antigravity-oauth-admin-test", AuthType: model.AuthTypeAntigravityOAuth, OAuthCredential: payload,
-		URLs:                  model.ChannelURLs{{URL: upstreamURL, Protocols: []string{util.ProtocolGemini}}},
+		URLs:                  urls,
 		ProtocolTransformMode: model.ProtocolTransformModeLocal,
 		ModelEntries:          []model.ModelEntry{{Model: "gemini-3-flash"}}, Enabled: true,
 	})
@@ -3908,7 +3919,19 @@ func TestHandleChannelTest_GeminiNonStreamZeroOutput(t *testing.T) {
 	}
 }
 
-func TestHandleChannelTest_AntigravityCapacityUsesProviderFallbackPolicy(t *testing.T) {
+/**
+ * @brief 模拟已显式配置的 Antigravity 主备地址。
+ */
+const (
+	antigravityAdminPrimaryURL  = "https://antigravity-primary.example"  ///< 容量错误的首选地址。
+	antigravityAdminFallbackURL = "https://antigravity-fallback.example" ///< 管理端可重试的备用地址。
+)
+
+/**
+ * @brief 验证管理测试在自定义上游遇到容量错误时切换到已配置的备用地址。
+ * @param t 测试上下文。
+ */
+func TestHandleChannelTest_AntigravityCapacityUsesCustomFallback(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var baseURLs []string
@@ -3923,12 +3946,10 @@ func TestHandleChannelTest_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 		status := http.StatusOK
 		contentType := "application/json"
 		body := `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"fallback test answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5}}}`
-		if baseURL == antigravityDailyBaseURL {
+		if baseURL == antigravityAdminPrimaryURL {
 			status = http.StatusServiceUnavailable
 			body = antigravityCapacityBodyForAdminTest
-		} else if baseURL == antigravityProdBaseURL {
-			t.Fatalf("production Antigravity URL was called: %s", baseURL)
-		} else if baseURL != antigravitySandboxDailyBaseURL {
+		} else if baseURL != antigravityAdminFallbackURL {
 			t.Fatalf("unexpected Antigravity fallback URL: %s", baseURL)
 		}
 		return &http.Response{
@@ -3941,7 +3962,7 @@ func TestHandleChannelTest_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 
 	srv := newInMemoryServer(t)
 	srv.antigravityClient = client
-	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityDailyBaseURL)
+	created := createAntigravityOAuthChannelForAdminTest(t, srv, antigravityAdminPrimaryURL, antigravityAdminFallbackURL)
 	channelID := fmt.Sprintf("%d", created.ID)
 	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/test", map[string]any{
 		"model": "gemini-3-flash", "client_protocol": "gemini", "stream": false, "content": "hello",
@@ -3964,7 +3985,7 @@ func TestHandleChannelTest_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 	gotURLs := append([]string(nil), baseURLs...)
 	gotTimes := append([]time.Time(nil), requestTimes...)
 	mu.Unlock()
-	wantURLs := []string{antigravityDailyBaseURL, antigravitySandboxDailyBaseURL}
+	wantURLs := []string{antigravityAdminPrimaryURL, antigravityAdminFallbackURL}
 	if !slices.Equal(gotURLs, wantURLs) {
 		t.Fatalf("Antigravity test URLs=%v, want %v", gotURLs, wantURLs)
 	}
@@ -3974,7 +3995,7 @@ func TestHandleChannelTest_AntigravityCapacityUsesProviderFallbackPolicy(t *test
 }
 
 /**
- * @brief 验证容量错误仅冷却模型一次，并保留真实 HTTP 状态。
+ * @brief 验证默认地址的容量错误仅冷却模型一次，并保留真实 HTTP 状态。
  * @param t 测试上下文。
  */
 func TestHandleChannelTest_AntigravityCapacityExhaustionAppliesCooldownOnce(t *testing.T) {
@@ -3993,7 +4014,7 @@ func TestHandleChannelTest_AntigravityCapacityExhaustionAppliesCooldownOnce(t *t
 }
 
 /**
- * @brief 通过管理测试入口检查容量失败后的 URL 回退、响应状态与模型冷却。
+ * @brief 通过管理测试入口检查 daily 容量失败后的响应状态与模型冷却。
  * @param t 测试上下文。
  * @param status 上游 HTTP 状态。
  * @param retryAfter 上游响应头；为空不发送。
@@ -4004,6 +4025,16 @@ func testHandleChannelAntigravityCapacityExhausted(t *testing.T, status int, ret
 	var calls atomic.Int32
 	client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
+		baseURL := req.URL.Scheme + "://" + req.URL.Host
+		if baseURL != antigravityDailyBaseURL {
+			t.Errorf("unexpected Antigravity default URL: %s", baseURL)
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Sandbox Service Lockdown"}}`)),
+				Request:    req,
+			}, nil
+		}
 		headers := http.Header{"Content-Type": []string{"application/json"}}
 		if retryAfter != "" {
 			headers.Set("Retry-After", retryAfter)
@@ -4033,11 +4064,11 @@ func testHandleChannelAntigravityCapacityExhausted(t *testing.T, status int, ret
 	if got, _ := getResultInt(resp.Data["upstream_status_code"]); got != status {
 		t.Fatalf("upstream_status_code=%d, want %d, data=%+v", got, status, resp.Data)
 	}
-	if got, _ := resp.Data["retry_strategy"].(string); got != "model_capacity_retry_1" {
+	if got, ok := resp.Data["retry_strategy"]; ok {
 		t.Fatalf("retry_strategy=%q data=%+v", got, resp.Data)
 	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("capacity calls=%d, want 2", got)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("capacity calls=%d, want 1", got)
 	}
 	cooldowns, err := srv.store.GetAllModelCooldowns(context.Background())
 	if err != nil {

@@ -56,8 +56,6 @@ func mustParseTestURL(raw string) *url.URL {
 	return parsed
 }
 
-const antigravitySandboxDailyBaseURLForTest = "https://daily-cloudcode-pa.sandbox.googleapis.com"
-
 func channelURLsForTest(rawValues ...string) model.ChannelURLs {
 	urls := make(model.ChannelURLs, 0, len(rawValues))
 	for _, raw := range rawValues {

@@ -132,7 +132,7 @@ These settings live in the database and are managed from `/web/settings.html`. S
 | `CODEX_BASE_URL` | Empty | Global upstream address for Codex OAuth channels (complete Responses URL; official default `https://chatgpt.com/backend-api/codex/responses`) |
 | `ANTHROPIC_BASE_URL` | Empty | Global API root for Anthropic OAuth channels (official default `https://api.anthropic.com`) |
 | `XAI_BASE_URL` | Empty | Global API root for xAI OAuth channels (usually ends with `/v1`; official default `https://cli-chat-proxy.grok.com/v1`) |
-| `ANTIGRAVITY_URL` | Empty | Global upstream address for Antigravity OAuth channels (official default `https://daily-cloudcode-pa.googleapis.com`, backup `https://cloudcode-pa.googleapis.com`) |
+| `ANTIGRAVITY_URL` | Empty | Overrides the upstream URL for all Antigravity OAuth channels. The built-in default uses only `https://daily-cloudcode-pa.googleapis.com`, with no automatic fallback to prod or sandbox. |
 
 To enable AICode v1alpha for one Antigravity channel, set its Gemini upstream URL to `https://aicode.googleapis.com`. A nonempty global `ANTIGRAVITY_URL` takes precedence. Personal accounts need a Google-verified paid license. Enterprise accounts use `https://businessaicode.googleapis.com` with a `quota_project` and an `auth_mode` of `business_licensed_enterprise` or `business_agent_platform_paygo` in the imported credential. Fetch models on the channel page to select from that account’s catalog. If Google denies `auth/aicode`, reauthorize the channel with the same OAuth client. The initial request uses an AICode-only token. Google can request a continuation through Cloud Code under the same account. Quota queries also use Cloud Code.
 

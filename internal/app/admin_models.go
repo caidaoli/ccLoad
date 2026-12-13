@@ -982,7 +982,6 @@ func (s *Server) fetchModelsForChannel(
 	if err != nil {
 		return nil, err
 	}
-	cfg = withAntigravityDefaultFallbackURLs(cfg)
 	cfg = s.withOAuthBaseURLOverride(cfg)
 	if cfg.UsesLoomySession() {
 		return s.fetchLoomyModels(ctx, cfg, overrideProtocol)

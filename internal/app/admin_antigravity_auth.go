@@ -111,30 +111,21 @@ func createAntigravityChannel(
 	return created, nil
 }
 
+/**
+ * @brief 创建只使用 daily 的 Antigravity OAuth 渠道。
+ * @param name 渠道显示名。
+ * @param credentialJSON 已序列化的授权凭证。
+ * @param models 该账号可用的模型列表。
+ * @return 尚未写入存储的新渠道。
+ */
 func newAntigravityOAuthChannel(name, credentialJSON string, models []string) *model.Config {
 	return &model.Config{
 		Name: name, AuthType: model.AuthTypeAntigravityOAuth, OAuthCredential: credentialJSON,
-		URLs:                  antigravityOAuthPersistedURLs(),
+		URLs:                  model.ChannelURLs{{URL: antigravityDailyBaseURL, Protocols: []string{"gemini"}}},
 		ProtocolTransformMode: model.ProtocolTransformModeLocal,
 		Priority:              0, Enabled: true, CostMultiplier: 1,
 		MaxConcurrency: antigravityOAuthMaxConcurrency,
 		ModelEntries:   oauthModelEntries(models),
-	}
-}
-
-// antigravityOAuthPersistedURLs is the single endpoint written for newly
-// created OAuth channels. Runtime fallback stays separate so the editor shows
-// only the primary endpoint instead of provider-internal fallback targets.
-func antigravityOAuthPersistedURLs() model.ChannelURLs {
-	return model.ChannelURLs{
-		{URL: antigravityDailyBaseURL, Protocols: []string{"gemini"}},
-	}
-}
-
-func antigravityOAuthDefaultURLs() model.ChannelURLs {
-	return model.ChannelURLs{
-		{URL: antigravityDailyBaseURL, Protocols: []string{"gemini"}},
-		{URL: antigravitySandboxDailyBaseURL, Protocols: []string{"gemini"}},
 	}
 }
 

@@ -7646,104 +7646,62 @@ func TestProxy_AntigravityOAuthBaseURLFallbackConditions(t *testing.T) {
 	}
 }
 
-func TestProxy_AntigravityOAuthUsesDefaultBaseURLFallbackOrder(t *testing.T) {
+/**
+ * @brief 验证内置地址只请求 daily，保留限流和容量错误，避免沙箱拒绝覆盖原始错误。
+ * @param t 测试生命周期。
+ */
+func TestProxy_AntigravityOAuthDefaultEndpointKeepsDailyError(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name          string
-		requestPath   string
-		upstreamPath  string
-		upstreamQuery string
-		streaming     bool
+	for _, tc := range []struct {
+		name, urls, action, body string
+		status                   int
 	}{
-		{name: "non-stream", requestPath: "/v1beta/models/claude-sonnet-4-6:generateContent", upstreamPath: "/v1internal:generateContent"},
-		{name: "stream", requestPath: "/v1beta/models/claude-sonnet-4-6:streamGenerateContent?alt=sse", upstreamPath: "/v1internal:streamGenerateContent", upstreamQuery: "alt=sse", streaming: true},
-	}
-
-	for _, tc := range tests {
+		{"stream rate limit", antigravityDailyBaseURL, "streamGenerateContent?alt=sse", `{"error":{"code":429,"message":"rate limited"}}`, http.StatusTooManyRequests},
+		{"legacy capacity", antigravityDailyBaseURL + "\n" + antigravityProdBaseURL, "generateContent", `{"error":{"code":503,"message":"No capacity available for model claude-sonnet-4-6 on the server"}}`, http.StatusServiceUnavailable},
+		{"legacy sandbox", antigravitySandboxDailyBaseURL, "generateContent", `{"error":{"code":404,"message":"model not found"}}`, http.StatusNotFound},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			var mu sync.Mutex
-			requestBaseURLs := make([]string, 0, 2)
 			env := setupProxyTestEnv(t, []testChannel{{
-				name: "antigravity-default-fallback-" + tc.name, upstreamProtocol: "gemini", models: "claude-sonnet-4-6", priority: 100,
-				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-default-fallback"),
-			}}, map[int]string{0: antigravityDailyBaseURL + "\n" + antigravityProdBaseURL})
-			env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Path != tc.upstreamPath || req.URL.RawQuery != tc.upstreamQuery {
-					t.Errorf("Antigravity %s fallback URL = %s?%s", tc.name, req.URL.Path, req.URL.RawQuery)
+				name: "antigravity-default", upstreamProtocol: "gemini", models: "claude-sonnet-4-6",
+				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-default"),
+			}}, map[int]string{0: tc.urls})
+			var calls atomic.Int32
+			env.server.antigravityClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				status, body := tc.status, tc.body
+				header := http.Header{"Content-Type": []string{"application/json"}}
+				if req.URL.String() != antigravityDailyBaseURL+"/v1internal:"+tc.action {
+					t.Errorf("unexpected upstream URL %s", req.URL)
+					status, body = http.StatusForbidden, "<html>Sandbox Service Lockdown</html>"
+					header.Set("Content-Type", "text/html")
+					header.Set("X-Uberproxy-Code", "4065")
 				}
-				baseURL := req.URL.Scheme + "://" + req.URL.Host
-				mu.Lock()
-				requestBaseURLs = append(requestBaseURLs, baseURL)
-				mu.Unlock()
-				status := http.StatusOK
-				contentType := "application/json"
-				body := `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"sandbox ok"}]},"finishReason":"STOP"}]}}`
-				if tc.streaming {
-					contentType = "text/event-stream"
-					body = "data: " + body + "\n\n"
-				}
-				switch baseURL {
-				case antigravityDailyBaseURL:
-					status = http.StatusServiceUnavailable
-					contentType = "application/json"
-					body = `{"error":{"code":503,"message":"No capacity available for model claude-sonnet-4-6 on the server"}}`
-				case antigravitySandboxDailyBaseURLForTest:
-				case antigravityProdBaseURL:
-					t.Errorf("production Antigravity URL was called: %s", baseURL)
-				default:
-					t.Errorf("unexpected Antigravity base URL: %s", baseURL)
-				}
-				return &http.Response{
-					StatusCode: status,
-					Header:     http.Header{"Content-Type": []string{contentType}},
-					Body:       io.NopCloser(strings.NewReader(body)),
-					Request:    req,
-				}, nil
+				return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 			})}
-			env.server.antigravityClient = env.server.client
-
-			response := doProxyRequest(t, env.engine, tc.requestPath, map[string]any{
+			response := doProxyRequest(t, env.engine, "/v1beta/models/claude-sonnet-4-6:"+tc.action, map[string]any{
 				"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
 			}, nil)
-			if response.Code != http.StatusOK {
-				t.Fatalf("response=%d body=%s", response.Code, response.Body.String())
-			}
-			if tc.streaming {
-				found := false
-				for block := range strings.SplitSeq(response.Body.String(), "\n\n") {
-					_, data := parseSSEEventChunk([]byte(block))
-					if gjson.ValidBytes(data) && gjson.GetBytes(data, "candidates.0.content.parts.0.text").String() == "sandbox ok" {
-						found = true
-					}
-				}
-				if !found {
-					t.Fatalf("stream response missing sandbox payload: %s", response.Body.String())
-				}
-			} else if got := gjson.Get(response.Body.String(), "candidates.0.content.parts.0.text").String(); got != "sandbox ok" {
-				t.Fatalf("non-stream response text=%q body=%s", got, response.Body.String())
-			}
-
-			want := []string{antigravityDailyBaseURL, antigravitySandboxDailyBaseURLForTest}
-			mu.Lock()
-			got := append([]string(nil), requestBaseURLs...)
-			mu.Unlock()
-			if !slices.Equal(got, want) {
-				t.Fatalf("Antigravity %s base URL order=%v, want %v", tc.name, got, want)
+			if response.Code != tc.status || calls.Load() != 1 {
+				t.Fatalf("status=%d calls=%d, want %d after one call: %s", response.Code, calls.Load(), tc.status, response.Body.String())
 			}
 		})
 	}
 }
 
+/**
+ * @brief 多地址渠道跳过手动禁用的 URL，仅记录最终成功请求。
+ * @param t 测试生命周期。
+ */
 func TestProxy_AntigravityOAuthSkipsDisabledURLAndLogsOnlyFinalSuccess(t *testing.T) {
 	t.Parallel()
+	const relay = "https://relay.example.com"
 	var mu sync.Mutex
 	requestBaseURLs := make([]string, 0, 2)
 	env := setupProxyTestEnv(t, []testChannel{{
 		name: "antigravity-disabled-fallback", upstreamProtocol: "gemini", models: "gemini-3.6-flash-high", priority: 100,
 		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-disabled-fallback"),
-	}}, map[int]string{0: antigravityDailyBaseURL + "\n" + antigravityProdBaseURL})
+	}}, map[int]string{0: antigravityDailyBaseURL + "\n" + relay})
 
 	configs, err := env.store.ListConfigs(context.Background())
 	if err != nil || len(configs) != 1 {
@@ -7757,14 +7715,7 @@ func TestProxy_AntigravityOAuthSkipsDisabledURLAndLogsOnlyFinalSuccess(t *testin
 		mu.Unlock()
 
 		status := http.StatusOK
-		body := `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"sandbox ok"}]},"finishReason":"STOP"}]}}`
-		switch baseURL {
-		case antigravitySandboxDailyBaseURLForTest:
-		case antigravityDailyBaseURL, antigravityProdBaseURL:
-			t.Errorf("disabled Antigravity URL was called: %s", baseURL)
-		default:
-			t.Errorf("unexpected Antigravity base URL: %s", baseURL)
-		}
+		body := `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"relay ok"}]},"finishReason":"STOP"}]}}`
 		return &http.Response{
 			StatusCode: status,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -7777,14 +7728,14 @@ func TestProxy_AntigravityOAuthSkipsDisabledURLAndLogsOnlyFinalSuccess(t *testin
 	response := doProxyRequest(t, env.engine, "/v1beta/models/gemini-3.6-flash-high:generateContent", map[string]any{
 		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
 	}, nil)
-	if response.Code != http.StatusOK || gjson.Get(response.Body.String(), "candidates.0.content.parts.0.text").String() != "sandbox ok" {
+	if response.Code != http.StatusOK || gjson.Get(response.Body.String(), "candidates.0.content.parts.0.text").String() != "relay ok" {
 		t.Fatalf("response=%d body=%s", response.Code, response.Body.String())
 	}
 
 	mu.Lock()
 	gotURLs := append([]string(nil), requestBaseURLs...)
 	mu.Unlock()
-	wantURLs := []string{antigravitySandboxDailyBaseURLForTest}
+	wantURLs := []string{relay}
 	if !slices.Equal(gotURLs, wantURLs) {
 		t.Fatalf("Antigravity base URLs=%v, want disabled URL skipped: %v", gotURLs, wantURLs)
 	}
@@ -7835,6 +7786,10 @@ func TestProxy_AntigravityOAuthDoesNotCallDisabledOnlyURL(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 自定义地址发生容量不足后可回退，成功时清除模型冷却并只写一次日志。
+ * @param t 测试生命周期。
+ */
 func TestProxy_AntigravityOAuthCapacityRetrySuccessWritesOneLog(t *testing.T) {
 	t.Parallel()
 
@@ -7843,7 +7798,7 @@ func TestProxy_AntigravityOAuthCapacityRetrySuccessWritesOneLog(t *testing.T) {
 	env := setupProxyTestEnv(t, []testChannel{{
 		name: "antigravity-capacity-retry", upstreamProtocol: "gemini", models: "claude-sonnet-4-6", priority: 100,
 		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-capacity-retry"),
-	}}, map[int]string{0: antigravityProdBaseURL})
+	}}, map[int]string{0: "https://first.example.com\nhttps://second.example.com"})
 	env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		body := `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"retry ok"}]},"finishReason":"STOP"}]}}`
@@ -7922,6 +7877,10 @@ func TestProxy_AntigravityOAuthCapacityRetrySuccessWritesOneLog(t *testing.T) {
 	}
 }
 
+/**
+ * @brief RPM 拦截自定义地址回退时保留首个上游错误的日志。
+ * @param t 测试生命周期。
+ */
 func TestProxy_AntigravityOAuthCapacityRetryBlockedBeforeNextRequestPreservesLog(t *testing.T) {
 	t.Parallel()
 
@@ -7929,7 +7888,7 @@ func TestProxy_AntigravityOAuthCapacityRetryBlockedBeforeNextRequestPreservesLog
 	env := setupProxyTestEnv(t, []testChannel{{
 		name: "antigravity-capacity-rpm", upstreamProtocol: "gemini", models: "claude-sonnet-4-6", priority: 100,
 		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-capacity-rpm"),
-	}}, map[int]string{0: antigravityDailyBaseURL + "\n" + antigravityProdBaseURL})
+	}}, map[int]string{0: "https://first.example.com\nhttps://second.example.com"})
 	env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		body := `{"error":{"code":503,"message":"No capacity available for model claude-sonnet-4-6 on the server","status":"UNAVAILABLE","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_CAPACITY_EXHAUSTED","domain":"cloudcode-pa.googleapis.com","metadata":{"error_number":"2010","model":"claude-sonnet-4-6"}}]}}`
@@ -7978,12 +7937,15 @@ func TestProxy_AntigravityOAuthCapacityRetryBlockedBeforeNextRequestPreservesLog
 	}
 }
 
-func TestProxy_AntigravityOAuthModelCapacityExhaustionBecomes429AfterDefaultBaseURLs(t *testing.T) {
+/**
+ * @brief 旧生产地址按 daily 单次请求，结构化容量错误触发模型冷却和 429。
+ * @param t 测试生命周期。
+ */
+func TestProxy_AntigravityOAuthModelCapacityExhaustionBecomes429OnDaily(t *testing.T) {
 	t.Parallel()
 
 	var mu sync.Mutex
-	requestBaseURLs := make([]string, 0, antigravityModelCapacityAttempts)
-	requestTimes := make([]time.Time, 0, antigravityModelCapacityAttempts)
+	var requestBaseURLs []string
 	env := setupProxyTestEnv(t, []testChannel{{
 		name: "antigravity-capacity", upstreamProtocol: "gemini", models: "claude-opus-4-6-thinking", priority: 100,
 		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-capacity"),
@@ -7991,7 +7953,6 @@ func TestProxy_AntigravityOAuthModelCapacityExhaustionBecomes429AfterDefaultBase
 	env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		mu.Lock()
 		requestBaseURLs = append(requestBaseURLs, req.URL.Scheme+"://"+req.URL.Host)
-		requestTimes = append(requestTimes, time.Now())
 		mu.Unlock()
 		body := `{"error":{"code":503,"message":"No capacity available for model claude-opus-4-6-thinking on the server","status":"UNAVAILABLE","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_CAPACITY_EXHAUSTED","domain":"cloudcode-pa.googleapis.com","metadata":{"error_number":"2010","model":"claude-opus-4-6-thinking"}}]}}`
 		return &http.Response{
@@ -8012,16 +7973,10 @@ func TestProxy_AntigravityOAuthModelCapacityExhaustionBecomes429AfterDefaultBase
 
 	mu.Lock()
 	gotURLs := append([]string(nil), requestBaseURLs...)
-	gotTimes := append([]time.Time(nil), requestTimes...)
 	mu.Unlock()
-	wantURLs := []string{antigravityDailyBaseURL, antigravitySandboxDailyBaseURLForTest}
+	wantURLs := []string{antigravityDailyBaseURL}
 	if !slices.Equal(gotURLs, wantURLs) {
 		t.Fatalf("Antigravity capacity attempts=%v, want %v", gotURLs, wantURLs)
-	}
-	for i := 1; i < len(gotTimes); i++ {
-		if delay := gotTimes[i].Sub(gotTimes[i-1]); delay < antigravityBaseURLFallbackDelay {
-			t.Fatalf("Antigravity fallback delay[%d]=%v, want >= %v", i, delay, antigravityBaseURLFallbackDelay)
-		}
 	}
 
 	configs, err := env.store.ListConfigs(context.Background())

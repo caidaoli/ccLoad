@@ -1703,18 +1703,6 @@ func usesAntigravityDefaultBaseURLs(urls model.ChannelURLs) bool {
 	return true
 }
 
-func withAntigravityDefaultFallbackURLs(cfg *model.Config) *model.Config {
-	if cfg == nil || !cfg.UsesAntigravityOAuth() {
-		return cfg
-	}
-	if !usesAntigravityDefaultBaseURLs(cfg.URLs) {
-		return cfg
-	}
-	runtimeCfg := cfg.Clone()
-	runtimeCfg.URLs = antigravityOAuthDefaultURLs()
-	return runtimeCfg
-}
-
 /**
  * @brief Checks the provider's structured model capacity error on inference.
  * @param statusCode Upstream status.
