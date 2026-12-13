@@ -726,6 +726,150 @@ func TestHandleChannelManagementSub2APILoginDoesNotPersist(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 草稿可经渠道代理查询 New API 余额并且无需 Key、模型或已保存渠道。
+ * @param t 测试上下文。
+ */
+func TestChannelManagementBalancePreviewUsesDraftProxy(t *testing.T) {
+	server := newInMemoryServer(t)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.String() != "http://panel.example.test/api/user/self" ||
+			r.Header.Get("Authorization") != "Bearer "+managementAccountSecret || r.Header.Get("New-API-User") != "42" {
+			t.Error("proxy did not receive the draft's New API balance request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"success":true,"data":{"quota":1500000,"used_quota":500000}}`)
+	}))
+	t.Cleanup(proxy.Close)
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channel-management/balance-preview", map[string]any{
+		"profile": model.ChannelManagementProfileNewAPI, "base_url": "http://panel.example.test/",
+		"access_token": managementAccountSecret, "user_id": 42, "proxy_url": proxy.URL,
+	}))
+	server.HandleChannelManagementBalancePreview(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", w.Code, w.Body.String())
+	}
+	var response APIResponse[struct {
+		Balance channelManagementBalanceView `json:"balance"`
+	}]
+	mustUnmarshalJSON(t, w.Body.Bytes(), &response)
+	if response.Data.Balance.Remaining != 3 || response.Data.Balance.Unit != "USD" || response.Data.Balance.SampledAt.IsZero() {
+		t.Fatalf("preview balance=%+v", response.Data.Balance)
+	}
+	if strings.Contains(w.Body.String(), managementAccountSecret) {
+		t.Fatal("preview returned the management token")
+	}
+	configs, err := server.store.ListConfigs(t.Context())
+	if err != nil || len(configs) != 0 {
+		t.Fatalf("preview changed the channel list: %d channels, error %v", len(configs), err)
+	}
+}
+
+/**
+ * @brief 查询预览拒绝无管理凭据请求，并且仅返回可公开的失败码。
+ * @param t 测试上下文。
+ */
+func TestChannelManagementBalancePreviewRejectsInvalidDraftAndUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		upstream   string
+		status     int
+		errorCode  string
+		draftToken string
+	}{
+		{
+			name: "channel key is never used in place of a management token", status: http.StatusBadRequest,
+			errorCode: "invalid_response",
+		},
+		{
+			name: "provider message is not returned", draftToken: managementAccountSecret,
+			upstream: `{"success":false,"message":"provider returned private user details"}`,
+			status:   http.StatusBadGateway, errorCode: "invalid_response",
+		},
+		{
+			name: "missing quota does not look like zero", draftToken: managementAccountSecret,
+			upstream: `{"success":true,"data":{"id":1}}`, status: http.StatusBadGateway, errorCode: "invalid_response",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newInMemoryServer(t)
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.draftToken == "" {
+					t.Error("preview contacted provider without a management token")
+				}
+				if r.Header.Get("New-API-User") != "" {
+					t.Error("optional New API user ID should be absent from request")
+				}
+				_, _ = io.WriteString(w, tc.upstream)
+			}))
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channel-management/balance-preview", map[string]any{
+				"profile": model.ChannelManagementProfileNewAPI, "base_url": upstream.URL,
+				"access_token": tc.draftToken, "api_key": "proxy-key-unused-for-management",
+			}))
+			server.HandleChannelManagementBalancePreview(c)
+			var response APIResponse[json.RawMessage]
+			mustUnmarshalJSON(t, w.Body.Bytes(), &response)
+			if w.Code != tc.status || response.Success || response.Error != tc.errorCode {
+				t.Fatalf("unexpected response status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+/**
+ * @brief Sub2API 草稿可用账户登录或待保存会话读取余额，响应不附带认证信息。
+ * @param t 测试上下文。
+ */
+func TestChannelManagementBalancePreviewSub2APIDraft(t *testing.T) {
+	for _, profile := range []string{model.ChannelManagementProfileSub2API, model.ChannelManagementProfileSub2APIPro} {
+		t.Run(profile, func(t *testing.T) {
+			server := newInMemoryServer(t)
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/auth/login":
+					if profile != model.ChannelManagementProfileSub2API || r.Method != http.MethodPost {
+						t.Error("unexpected Sub2API login with a pending session")
+					}
+					var login map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&login); err != nil || login["password"] != "draft-password" {
+						t.Error("preview login did not send the draft password")
+					}
+					_, _ = io.WriteString(w, `{"code":0,"data":{"access_token":"draft-access","refresh_token":"draft-refresh","expires_in":3600,"user":{"id":42}}}`)
+				case "/api/v1/auth/me", "/api/v1/subscriptions/summary":
+					if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer draft-access" {
+						t.Error("upstream read did not use the draft Sub2API session")
+					}
+					if r.URL.Path == "/api/v1/auth/me" {
+						_, _ = io.WriteString(w, `{"code":0,"data":{"balance":8.75}}`)
+						return
+					}
+					_, _ = io.WriteString(w, `{"code":0,"data":{"subscriptions":[]}}`)
+				default:
+					t.Errorf("unexpected preview upstream request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			payload := map[string]any{"profile": profile, "base_url": upstream.URL}
+			if profile == model.ChannelManagementProfileSub2API {
+				payload["email"], payload["password"] = "draft@example.test", "draft-password"
+			} else {
+				payload["access_token"], payload["refresh_token"] = "draft-access", "draft-refresh"
+				payload["expires_at"], payload["account_id"] = time.Now().Add(time.Hour), 42
+			}
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channel-management/balance-preview", payload))
+			server.HandleChannelManagementBalancePreview(c)
+			var response APIResponse[struct {
+				Balance channelManagementBalanceView `json:"balance"`
+			}]
+			mustUnmarshalJSON(t, w.Body.Bytes(), &response)
+			if w.Code != http.StatusOK || response.Data.Balance.Remaining != 8.75 || strings.Contains(w.Body.String(), "draft-") {
+				t.Fatalf("unexpected preview response status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestChannelManagementBalanceAndCheckinHandlers(t *testing.T) {
 	server := newInMemoryServer(t)
 	userID := int64(42)

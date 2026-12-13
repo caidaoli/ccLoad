@@ -62,9 +62,11 @@ func parseChannelIDsQuery(raw string) (map[int64]struct{}, error) {
 	return ids, nil
 }
 
-// HandleExportChannelsCSV 导出渠道为CSV
-// GET /admin/channels/export
-// ids=1,2,3 只导出指定渠道；省略时按列表筛选条件导出。
+/**
+ * @brief 导出管理员可导入的渠道配置和完整凭据。
+ * @param c 管理请求与响应上下文，ids 可限制范围，省略时按列表条件筛选。
+ * @note 处理 GET /admin/channels/export，响应含私有凭据。
+ */
 func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 	selectedIDs, err := parseChannelIDsQuery(c.Query("ids"))
 	if err != nil {
@@ -101,7 +103,7 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 	writer := csv.NewWriter(buf)
 	defer writer.Flush()
 
-	header := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight"}
+	header := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight", "reachability_enabled", "reachability_interval_minutes"}
 	if err := writer.Write(header); err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
 		return
@@ -248,6 +250,8 @@ func (s *Server) HandleExportChannelsCSV(c *gin.Context) {
 			cfg.ScheduledCheckStartTime,
 			strconv.Itoa(cfg.SameChannelRetries),
 			strconv.Itoa(cfg.Weight),
+			strconv.FormatBool(cfg.ReachabilityEnabled),
+			strconv.Itoa(cfg.ReachabilityIntervalMinutes),
 		}
 		if err := writer.Write(record); err != nil {
 			RespondError(c, http.StatusInternalServerError, err)
@@ -334,6 +338,8 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 	_, hasAPIKeyModelScopeEmptyColumn := columnIndex["api_key_model_scope_empty"]
 	_, hasAPIKeyModelScopeAutoColumn := columnIndex["api_key_model_scope_auto"]
 	_, hasModelPricingColumn := columnIndex["model_pricing"]
+	_, hasReachabilityEnabled := columnIndex["reachability_enabled"]
+	_, hasReachabilityInterval := columnIndex["reachability_interval_minutes"]
 	existingScheduledCheckByName := make(map[string]bool)
 	existingScheduledCheckModelByName := make(map[string]string)
 	existingSchedulesByName := make(map[string]*model.Config)
@@ -348,7 +354,7 @@ func (s *Server) HandleImportChannelsCSV(c *gin.Context) {
 	existingOAuthQuotaPassthroughByName := make(map[string]bool)
 	existingAPIKeysByName := make(map[string][]*model.APIKey)
 	existingModelEntriesByName := make(map[string][]model.ModelEntry)
-	if !hasInterval || !hasStart || !hasSameChannelRetries || !hasWeightColumn || !hasAPIKeyWeightsColumn || !hasScheduledCheckColumn || !hasScheduledCheckModelColumn || !hasCooldownDetectionRulesColumn || !hasRetryOtherKeysOnFailureColumn || !hasWebsocketsColumn || !hasOAuthQuotaPassthroughColumn || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn || !hasModelPricingColumn {
+	if !hasInterval || !hasStart || !hasSameChannelRetries || !hasWeightColumn || !hasAPIKeyWeightsColumn || !hasScheduledCheckColumn || !hasScheduledCheckModelColumn || !hasCooldownDetectionRulesColumn || !hasRetryOtherKeysOnFailureColumn || !hasWebsocketsColumn || !hasOAuthQuotaPassthroughColumn || !hasAPIKeyAllowedModelsColumn || !hasAPIKeyDetectedModelsColumn || !hasAPIKeyCostMultipliersColumn || !hasAPIKeyPrioritiesColumn || !hasAPIKeyModelScopeEmptyColumn || !hasAPIKeyModelScopeAutoColumn || !hasModelPricingColumn || !hasReachabilityEnabled || !hasReachabilityInterval {
 		existingConfigs, err := s.store.ListConfigs(c.Request.Context())
 		if err != nil {
 			RespondError(c, http.StatusInternalServerError, err)
@@ -588,11 +594,35 @@ func (s *Server) applyImportedChannelManagementCheckin(ctx context.Context, chan
 	}
 }
 
-// parseChannelImportRow 解析单行 CSV 记录为渠道配置。
-// 返回三态：
-//   - skip=true,  errMsg=="": 空行,调用方仅累加 Skipped
-//   - skip=true,  errMsg!="": 解析错误,调用方追加 errors 并 Skipped++
-//   - skip=false, channel!=nil: 解析成功,调用方追加 validChannels
+/**
+ * @brief 解析 CSV 数据行，缺少可选列时保留同名渠道的既有设置。
+ * @param record 当前行的单元格。
+ * @param columnIndex 列名到单元格下标的映射。
+ * @param lineNo 含表头的原始行号。
+ * @param hasScheduledCheckColumn 是否提供定时检测开关。
+ * @param hasScheduledCheckModelColumn 是否提供定时检测模型。
+ * @param hasCooldownDetectionRulesColumn 是否提供冷却分类规则。
+ * @param hasRetryOtherKeysOnFailureColumn 是否提供渠道换 Key 开关。
+ * @param hasWebsocketsColumn 是否提供 WebSocket 开关。
+ * @param hasOAuthQuotaPassthroughColumn 是否提供 OAuth 额度透传开关。
+ * @param hasAPIKeyAllowedModelsColumn 是否提供 Key 模型白名单。
+ * @param hasAPIKeyCostMultipliersColumn 是否提供 Key 成本倍率。
+ * @param hasAPIKeyPrioritiesColumn 是否提供 Key 优先级。
+ * @param hasAPIKeyModelScopeEmptyColumn 是否提供 Key 空模型范围。
+ * @param hasModelPricingColumn 是否提供旧格式模型价格。
+ * @param existingScheduledCheckByName 同名渠道定时检测开关。
+ * @param existingScheduledCheckModelByName 同名渠道定时检测模型。
+ * @param existingCooldownDetectionRulesByName 同名渠道冷却分类规则。
+ * @param existingRetryOtherKeysOnFailureByName 同名渠道换 Key 开关。
+ * @param existingWebsocketsByName 同名渠道 WebSocket 开关。
+ * @param existingOAuthQuotaPassthroughByName 同名渠道 OAuth 额度透传开关。
+ * @param existingAPIKeysByName 同名渠道 Key 配置。
+ * @param existingSchedulesByName 同名渠道的配置快照，用于保留调度与其他缺失设置。
+ * @param existingModelEntriesByName 同名渠道模型条目。
+ * @return 待保存的渠道和 Key，跳过时返回 nil。
+ * @return 解析失败时返回原因，空行或成功时为空。
+ * @return 空行或非法行返回 true。
+ */
 func (s *Server) parseChannelImportRow(
 	record []string,
 	columnIndex map[string]int,
@@ -854,6 +884,30 @@ func (s *Server) parseChannelImportRow(
 	if err := model.ValidateScheduledCheckSchedule(interval, start); err != nil {
 		return nil, fmt.Sprintf("第%d行: %v", lineNo, err), true
 	}
+	reachabilityEnabled, reachabilityMinutes := false, model.DefaultReachabilityIntervalMinutes
+	if existing := existingSchedulesByName[name]; existing != nil {
+		reachabilityEnabled, reachabilityMinutes = existing.ReachabilityEnabled, existing.ReachabilityIntervalMinutes
+	}
+	if _, present := columnIndex["reachability_enabled"]; present {
+		reachabilityEnabled = false
+		if raw := fetch("reachability_enabled"); raw != "" {
+			var ok bool
+			reachabilityEnabled, ok = parseImportEnabled(raw)
+			if !ok {
+				return nil, fmt.Sprintf("第%d行 reachability_enabled 格式错误: %s", lineNo, raw), true
+			}
+		}
+	}
+	if _, present := columnIndex["reachability_interval_minutes"]; present {
+		var err error
+		reachabilityMinutes, err = strconv.Atoi(fetch("reachability_interval_minutes"))
+		if err != nil {
+			return nil, fmt.Sprintf("第%d行 reachability_interval_minutes 必须为 1–1440 的整数分钟", lineNo), true
+		}
+	}
+	if err := model.ValidateReachabilitySettings(authType, reachabilityEnabled, reachabilityMinutes); err != nil {
+		return nil, fmt.Sprintf("第%d行: %v", lineNo, err), true
+	}
 
 	rawScheduledCheckModel := fetch("scheduled_check_model")
 	scheduledCheckModel := existingScheduledCheckModelByName[name]
@@ -982,6 +1036,8 @@ func (s *Server) parseChannelImportRow(
 		ScheduledCheckModel:           scheduledCheckModel,
 		ScheduledCheckIntervalMinutes: interval,
 		ScheduledCheckStartTime:       start,
+		ReachabilityEnabled:           reachabilityEnabled,
+		ReachabilityIntervalMinutes:   reachabilityMinutes,
 		CooldownDetectionRules:        cooldownDetectionRules,
 		RetryOtherKeysOnFailure:       retryOtherKeysOnFailure,
 		SameChannelRetries:            sameChannelRetries,

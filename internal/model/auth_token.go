@@ -16,8 +16,9 @@ import (
 // ErrAuthTokenNotFound distinguishes a missing token from a storage failure.
 var ErrAuthTokenNotFound = errors.New("auth token not found")
 
-// AuthToken 表示一个API访问令牌
-// 用于代理API (/v1/*) 的认证授权
+/**
+ * @brief API 访问令牌的配置和累计用量。
+ */
 type AuthToken struct {
 	ID          int64     `json:"id"`
 	Token       string    `json:"token"`                  // SHA256哈希值(存储时)或明文(创建时返回)
@@ -66,7 +67,8 @@ type AuthToken struct {
 	RecentRPM float64 `json:"recent_rpm,omitempty"` // 最近一分钟RPM
 
 	// 模型限制（2026-01新增）
-	AllowedModels []string `json:"allowed_models,omitempty"` // 允许的模型列表，空表示无限制
+	AllowedModels        []string `json:"allowed_models,omitempty"`         ///< 模型限制列表，空表示无限制。
+	ModelRestrictionMode string   `json:"model_restriction_mode,omitempty"` ///< allow 为白名单，deny 为黑名单。
 
 	// 渠道限制（2026-04新增）
 	// AllowedChannelIDs 为限制列表：空表示无限制。
@@ -77,6 +79,82 @@ type AuthToken struct {
 	// 并发限制（2026-04新增）
 	RPMLimit       int `json:"rpm_limit"`       // 每分钟请求数限制，0表示无限制
 	MaxConcurrency int `json:"max_concurrency"` // 最大并发请求数，0表示无限制
+}
+
+/**
+ * @brief 令牌模型限制列表的匹配模式。
+ */
+const (
+	ModelRestrictionModeAllow = "allow" ///< 只允许列表中的模型。
+	ModelRestrictionModeDeny  = "deny"  ///< 拒绝列表中的模型。
+)
+
+/**
+ * @brief 规范化模型限制模式。
+ * @param mode 模型限制模式，空值兼容旧令牌并默认 allow。
+ * @return 规范的 allow 或 deny，模式无效时为空。
+ * @return 无效模式的校验错误，否则为 nil。
+ */
+func NormalizeModelRestrictionMode(mode string) (string, error) {
+	switch mode {
+	case "", ModelRestrictionModeAllow:
+		return ModelRestrictionModeAllow, nil
+	case ModelRestrictionModeDeny:
+		return ModelRestrictionModeDeny, nil
+	default:
+		return "", fmt.Errorf("model_restriction_mode must be %q or %q, got %q", ModelRestrictionModeAllow, ModelRestrictionModeDeny, mode)
+	}
+}
+
+/**
+ * @brief 令牌的不可变模型限制策略，零值允许所有模型。
+ */
+type ModelRestriction struct {
+	deny  bool                ///< 列表是否为黑名单。
+	names map[string]struct{} ///< 大小写归一化后的公开模型名。
+}
+
+/**
+ * @brief 构建令牌的模型限制策略，供目录和代理共用。
+ * @param mode 白名单或黑名单模式，空值默认白名单。
+ * @param names 参与匹配的模型列表，空列表始终允许所有模型。
+ * @return 模型限制策略，校验失败时返回零值。
+ * @return 模式无效时返回校验错误，否则为 nil。
+ */
+func NewModelRestriction(mode string, names []string) (ModelRestriction, error) {
+	normalizedMode, err := NormalizeModelRestrictionMode(mode)
+	if err != nil {
+		return ModelRestriction{}, err
+	}
+	if len(names) == 0 {
+		return ModelRestriction{}, nil
+	}
+	listed := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		listed[strings.ToLower(name)] = struct{}{}
+	}
+	return ModelRestriction{deny: normalizedMode == ModelRestrictionModeDeny, names: listed}, nil
+}
+
+/**
+ * @brief 判断令牌是否配置了模型限制。
+ * @return 列表非空时为 true。
+ */
+func (r ModelRestriction) Restricted() bool {
+	return len(r.names) != 0
+}
+
+/**
+ * @brief 以大小写无关方式匹配公开模型名。
+ * @param name 已按调用协议解析的模型名。
+ * @return 模型符合策略或没有限制时为 true。
+ */
+func (r ModelRestriction) Allows(name string) bool {
+	if !r.Restricted() {
+		return true
+	}
+	_, listed := r.names[strings.ToLower(name)]
+	return listed != r.deny
 }
 
 // 渠道限制模式常量
@@ -210,20 +288,6 @@ func (t *AuthToken) UpdateLastUsed() {
 	t.LastUsedAt = &now
 }
 
-// IsModelAllowed 检查模型是否被令牌允许访问
-// 如果 AllowedModels 为空，表示无限制，允许所有模型
-func (t *AuthToken) IsModelAllowed(model string) bool {
-	if len(t.AllowedModels) == 0 {
-		return true
-	}
-	for _, m := range t.AllowedModels {
-		if strings.EqualFold(m, model) {
-			return true
-		}
-	}
-	return false
-}
-
 // TokenStatsOutcome 决定一次请求计入令牌的哪个计数器。
 // token 与费用按调用方传入值累加，与归属无关：是否计费由调用方判定，不计费时传 0。
 type TokenStatsOutcome uint8
@@ -337,7 +401,9 @@ func (t *AuthToken) ValidateUsageLimits() error {
 	return nil
 }
 
-// authTokenJSON 是用于JSON序列化的内部结构
+/**
+ * @brief 令牌响应的字段契约，费用以美元表示。
+ */
 type authTokenJSON struct {
 	ID                       int64     `json:"id"`
 	Token                    string    `json:"token"`
@@ -369,15 +435,24 @@ type authTokenJSON struct {
 	PeakRPM                  float64   `json:"peak_rpm,omitempty"`
 	AvgRPM                   float64   `json:"avg_rpm,omitempty"`
 	RecentRPM                float64   `json:"recent_rpm,omitempty"`
-	AllowedModels            []string  `json:"allowed_models,omitempty"`
+	AllowedModels            []string  `json:"allowed_models,omitempty"` ///< 令牌模型限制列表。
+	ModelRestrictionMode     string    `json:"model_restriction_mode"`   ///< 限制列表的模式，始终返回 allow 或 deny。
 	AllowedChannelIDs        []int64   `json:"allowed_channel_ids,omitempty"`
 	ChannelRestrictionMode   string    `json:"channel_restriction_mode,omitempty"`
 	RPMLimit                 int       `json:"rpm_limit"`
 	MaxConcurrency           int       `json:"max_concurrency"`
 }
 
-// MarshalJSON 自定义JSON序列化，将MicroUSD转换为USD浮点数
+/**
+ * @brief 将令牌配置与用量序列化，微美元转换为美元，限制模式填入规范值。
+ * @return 令牌响应 JSON，失败时为 nil。
+ * @return 模式无效或序列化失败时返回错误，否则为 nil。
+ */
 func (t AuthToken) MarshalJSON() ([]byte, error) {
+	modelRestrictionMode, err := NormalizeModelRestrictionMode(t.ModelRestrictionMode)
+	if err != nil {
+		return nil, err
+	}
 	channelRestrictionMode, err := NormalizeChannelRestrictionMode(t.ChannelRestrictionMode)
 	if err != nil {
 		return nil, err
@@ -416,6 +491,7 @@ func (t AuthToken) MarshalJSON() ([]byte, error) {
 		AvgRPM:                   t.AvgRPM,
 		RecentRPM:                t.RecentRPM,
 		AllowedModels:            t.AllowedModels,
+		ModelRestrictionMode:     modelRestrictionMode,
 		AllowedChannelIDs:        t.AllowedChannelIDs,
 		ChannelRestrictionMode:   channelRestrictionMode,
 		RPMLimit:                 t.RPMLimit,

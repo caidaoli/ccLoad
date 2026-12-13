@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestAuthToken_IsModelAllowed(t *testing.T) {
+func TestModelRestriction_Allows(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -23,9 +23,12 @@ func TestAuthToken_IsModelAllowed(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			token := &AuthToken{AllowedModels: tt.allowed}
-			if got := token.IsModelAllowed(tt.model); got != tt.expectedBool {
-				t.Fatalf("IsModelAllowed(%q) = %v, want %v", tt.model, got, tt.expectedBool)
+			restriction, err := NewModelRestriction("", tt.allowed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := restriction.Allows(tt.model); got != tt.expectedBool {
+				t.Fatalf("Allows(%q) = %v, want %v", tt.model, got, tt.expectedBool)
 			}
 		})
 	}

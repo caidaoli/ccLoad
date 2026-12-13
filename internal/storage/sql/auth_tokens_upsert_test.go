@@ -30,6 +30,7 @@ func TestUpsertAuthTokenAllFields_SQLite(t *testing.T) {
 			"gpt-4o",
 			"claude-3-5-sonnet-latest",
 		},
+		ModelRestrictionMode:   model.ModelRestrictionModeDeny,
 		AllowedChannelIDs:      []int64{7, 9},
 		ChannelRestrictionMode: model.ChannelRestrictionModeDeny,
 		CostUsedMicroUSD:       10,
@@ -55,6 +56,9 @@ func TestUpsertAuthTokenAllFields_SQLite(t *testing.T) {
 	}
 	if len(got.AllowedModels) != 2 {
 		t.Fatalf("unexpected allowed_models: %+v", got.AllowedModels)
+	}
+	if got.ModelRestrictionMode != model.ModelRestrictionModeDeny {
+		t.Fatalf("unexpected model_restriction_mode: %q", got.ModelRestrictionMode)
 	}
 	if len(got.AllowedChannelIDs) != 2 || got.AllowedChannelIDs[0] != 7 || got.AllowedChannelIDs[1] != 9 {
 		t.Fatalf("unexpected allowed_channel_ids: %+v", got.AllowedChannelIDs)

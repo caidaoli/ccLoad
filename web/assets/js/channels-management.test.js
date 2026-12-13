@@ -27,6 +27,10 @@ const MANAGEMENT_ELEMENT_IDS = [
   'channelManagementTOTP',
   'channelManagementTOTPError',
   'channelManagementLoginBtn',
+  'channelManagementBalancePreviewField',
+  'channelManagementBalancePreviewBtn',
+  'channelManagementBalancePreviewResult',
+  'channelProxyURL',
   'channelManagementUserIDField',
   'channelManagementUserID',
   'channelManagementUserIDError',
@@ -446,6 +450,106 @@ test('切换到未保存的 profile 后必须重新输入凭据', () => {
       'channels.management.errSessionRequired'
     );
     assert.equal(dom.el('channelManagementTokenHint').hidden, true, '换 profile 后不再提示保留旧凭据');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('新渠道管理账户从当前草稿查询余额并留在编辑器', async () => {
+  const dom = installManagementDOM();
+  try {
+    const mod = loadManagementModule();
+    mod.resetManagementAccountDraft(null, ['https://panel.example.com'], 'api_key');
+    assert.equal(dom.el('channelManagementBalancePreviewField').hidden, true);
+    selectProfile(dom, mod, 'new_api');
+    assert.equal(dom.el('channelManagementBalancePreviewField').hidden, false);
+    dom.el('channelManagementToken').value = 'draft-management-token';
+    dom.el('channelManagementUserID').value = '42';
+    dom.el('channelManagementDailyCheckinEnabled').checked = true;
+    dom.el('channelProxyURL').value = ' http://proxy.example.com:8080 ';
+    window.t = (key, values) => `${key} ${values?.amount || ''}`.trim();
+    const pending = deferred();
+    const preview = mod.previewManagementBalance((url, options) => {
+      assert.equal(url, '/admin/channel-management/balance-preview');
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), {
+        profile: 'new_api', base_url: 'https://panel.example.com', access_token: 'draft-management-token',
+        user_id: 42, proxy_url: 'http://proxy.example.com:8080'
+      });
+      return pending.promise;
+    });
+    assert.equal(dom.el('channelManagementBalancePreviewBtn').disabled, true);
+    assert.equal(dom.el('channelManagementBalancePreviewBtn').getAttribute('aria-busy'), 'true');
+    pending.resolve({ balance: { remaining: 3, unit: 'USD' } });
+    assert.equal(await preview, true);
+    assert.equal(dom.el('channelManagementBalancePreviewBtn').disabled, false);
+    assert.match(dom.el('channelManagementBalancePreviewResult').textContent, /3[.,]00/);
+    assert.equal(dom.el('channelManagementBalancePreviewResult').hidden, false);
+    assert.equal(mod.collectManagementAccountForSubmit(), null);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('编辑管理凭据后旧预览无法覆盖新结果，查询错误不回显凭据', async () => {
+  const dom = installManagementDOM();
+  try {
+    const mod = loadManagementModule();
+    mod.resetManagementAccountDraft(null, ['https://panel.example.com'], 'api_key');
+    selectProfile(dom, mod, 'new_api');
+    const token = dom.el('channelManagementToken');
+    const result = dom.el('channelManagementBalancePreviewResult');
+    token.value = 'old-secret';
+    const pending = deferred();
+    let signal;
+    const preview = mod.previewManagementBalance((_url, options) => {
+      signal = options.signal;
+      return pending.promise;
+    });
+    token.value = 'new-secret';
+    token.listeners.get('input')();
+    assert.equal(signal.aborted, true);
+    assert.equal(result.hidden, true);
+    const next = await mod.previewManagementBalance(async () => {
+      throw new Error('upstream error: new-secret');
+    });
+    assert.equal(next, false);
+    assert.equal(result.textContent, 'channels.management.previewBalanceFailed');
+    pending.resolve({ balance: { remaining: 10, unit: 'USD' } });
+    assert.equal(await preview, false);
+    assert.equal(result.textContent, 'channels.management.previewBalanceFailed');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('Sub2API 预览复用同一账户的登录会话，更改邮箱后用新草稿登录', async () => {
+  const dom = installManagementDOM();
+  try {
+    const mod = loadManagementModule();
+    mod.resetManagementAccountDraft(null, ['https://panel.example.com'], 'api_key');
+    selectProfile(dom, mod, 'sub2api');
+    const email = dom.el('channelManagementEmail');
+    email.value = 'before@example.test';
+    dom.el('channelManagementPassword').value = 'login-password';
+    assert.equal(await mod.loginManagementAccount(async () => ({
+      access_token: 'pending-access', refresh_token: 'pending-refresh',
+      expires_at: new Date(Date.now() + 3600000).toISOString(), account_id: 42
+    })), true);
+    const bodies = [];
+    const fetcher = async (_url, options) => {
+      bodies.push(JSON.parse(options.body));
+      return { balance: { remaining: 10, unit: 'USD' } };
+    };
+    assert.equal(await mod.previewManagementBalance(fetcher), true);
+    assert.equal(bodies[0].access_token, 'pending-access');
+    assert.equal(bodies[0].password, undefined);
+    email.value = 'after@example.test';
+    email.listeners.get('input')();
+    assert.equal(await mod.previewManagementBalance(fetcher), true);
+    assert.equal(bodies[1].access_token, undefined);
+    assert.equal(bodies[1].email, 'after@example.test');
+    assert.equal(bodies[1].password, 'login-password');
   } finally {
     dom.restore();
   }

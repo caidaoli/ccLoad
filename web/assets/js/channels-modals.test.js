@@ -1525,6 +1525,9 @@ test('saving an xAI editor preserves xai_oauth and submits no key material', asy
     assert.equal(submitted.scheduled_check_enabled, true);
     assert.equal(submitted.scheduled_check_interval_minutes, 37);
     assert.equal(submitted.scheduled_check_start_time, '08:30');
+    assert.equal(fixture.getElement('channelReachabilityGroup').hidden, true);
+    assert.equal(Object.hasOwn(submitted, 'reachability_enabled'), false);
+    assert.equal(Object.hasOwn(submitted, 'reachability_interval_minutes'), false);
     assert.equal(submitted.api_key, '');
     assert.deepEqual(submitted.api_keys, []);
     assert.equal(submitted.key_strategy, undefined);
@@ -1873,6 +1876,63 @@ test('saving rejects invalid daily schedules and focuses the field with an inlin
     }
     assert.deepEqual(fixture.requests, ['/admin/channels/80/editor']);
   } finally {
+    fixture.restore();
+  }
+});
+
+test('API Key 渠道独立保存连通性检测设置，并校验检测间隔', async () => {
+  const channel = {
+    id: 80, name: 'probe', auth_type: 'api_key', enabled: true,
+    urls: [{ url: 'https://example.com' }], models: []
+  };
+  const fixture = installEditChannelGlobals(channel);
+  const previous = new Map(['getValidInlineURLConfigs', 'getValidInlineKeyRows', 'fetchAPIWithAuth'].map(
+    name => [name, Object.getOwnPropertyDescriptor(global, name)]
+  ));
+  const submitted = [];
+  try {
+    global.getValidInlineURLConfigs = () => channel.urls;
+    global.getValidInlineKeyRows = () => [{ api_key: 'sk-example', priority: 0, weight: 0 }];
+    global.fetchAPIWithAuth = async (_url, options) => {
+      submitted.push(JSON.parse(options.body));
+      return { success: false, error: 'captured' };
+    };
+
+    const { editChannel, saveChannel } = loadChannelsModals();
+    await editChannel(channel.id);
+    global.redirectTableData.push({ model: 'gpt-test' });
+    const checkbox = fixture.getElement('channelReachabilityEnabled');
+    const interval = fixture.getElement('channelReachabilityIntervalMinutes');
+    assert.equal(checkbox.checked, false);
+    assert.equal(Number(interval.value), 300);
+    await saveChannel({ preventDefault() {} });
+    assert.equal(submitted[0].reachability_enabled, false);
+    assert.equal(submitted[0].reachability_interval_minutes, 300);
+
+    checkbox.checked = true;
+    interval.focus = () => {};
+    for (const value of ['', '0', '1.5', '1441']) {
+      interval.value = value;
+      await saveChannel({ preventDefault() {} });
+      assert.equal(fixture.getElement('channelReachabilityIntervalMinutesError').hidden, false);
+    }
+    assert.equal(submitted.length, 1);
+    interval.value = '37';
+    await saveChannel({ preventDefault() {} });
+    assert.equal(submitted[1].reachability_enabled, true);
+    assert.equal(submitted[1].reachability_interval_minutes, 37);
+    assert.equal(submitted[1].scheduled_check_enabled, false);
+
+    channel.reachability_enabled = true;
+    channel.reachability_interval_minutes = 37;
+    await editChannel(channel.id);
+    assert.equal(checkbox.checked, true);
+    assert.equal(Number(interval.value), 37);
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(global, name, descriptor);
+      else delete global[name];
+    }
     fixture.restore();
   }
 });

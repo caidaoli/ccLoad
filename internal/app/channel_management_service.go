@@ -307,6 +307,14 @@ func (s *channelManagementService) SaveSettings(
 	}
 }
 
+/**
+ * @brief 更新已配置管理账户的余额快照。
+ * @param ctx 操作上下文，取消时停止查询与保存。
+ * @param channelID 已保存的渠道 ID。
+ * @return 不含凭据的管理账户视图，失败时为 nil。
+ * @return 查找、查询或写库失败时返回错误，未配置账户时可匹配 errChannelManagementNotConfigured。
+ * @note 串行执行同一渠道的管理账户操作并保存余额，必要时更新 Sub2API 会话。
+ */
 func (s *channelManagementService) RefreshBalance(
 	ctx context.Context,
 	channelID int64,
@@ -326,15 +334,7 @@ func (s *channelManagementService) RefreshBalance(
 	if err != nil {
 		return nil, err
 	}
-	var snapshot *model.ChannelManagementBalanceSnapshot
-	switch envelope.Profile {
-	case model.ChannelManagementProfileNewAPI:
-		snapshot, _, err = s.refreshNewAPIBalance(operationCtx, cfg, envelope)
-	case model.ChannelManagementProfileSub2API, model.ChannelManagementProfileSub2APIPro:
-		snapshot, _, err = s.refreshSub2APIBalance(operationCtx, cfg, envelope)
-	default:
-		return nil, errChannelManagementProviderUnavailable
-	}
+	snapshot, err := s.fetchManagementBalance(operationCtx, cfg, envelope)
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +350,63 @@ func (s *channelManagementService) RefreshBalance(
 		return nil, err
 	}
 	return channelManagementViewFromEnvelope(persisted), nil
+}
+
+/**
+ * @brief 查询尚未保存的管理账户余额。
+ * @param ctx 操作上下文，取消时停止上游查询。
+ * @param cfg 草稿的 HTTP 传输设置，包含可选的出站代理。
+ * @param input 草稿的面板与凭据，Sub2API 可用现有登录会话或邮箱、密码和可选 TOTP。
+ * @return 不含凭据或上游自由文本的余额视图，失败时为 nil。
+ * @return 凭据或配置无效时可匹配 errInvalidManagementRequest，上游故障透传其错误类别。
+ * @note 不接触存储，也不轮换会话持有者的 refresh token。
+ */
+func (s *channelManagementService) PreviewBalance(ctx context.Context, cfg *model.Config, input *channelManagementInput) (*channelManagementBalanceView, error) {
+	operationCtx, cancel := context.WithTimeout(ctx, s.operationTimeout)
+	defer cancel()
+	draft := *input
+	draft.DailyCheckinEnabled = false
+	draft.DailyCheckinTime = ""
+	resolved, err := s.resolveChannelManagementInput(operationCtx, cfg, &draft)
+	if err != nil {
+		return nil, err
+	}
+	envelope, _, err := mergeChannelManagementSettings("", resolved)
+	if err != nil {
+		return nil, err
+	}
+	if envelope == nil || envelope.Settings.ExpiresAt != nil && !envelope.Settings.ExpiresAt.After(s.now()) {
+		return nil, errInvalidManagementRequest
+	}
+	snapshot, err := s.fetchManagementBalance(operationCtx, cfg, envelope)
+	if err != nil {
+		return nil, err
+	}
+	view := channelManagementBalanceViewFromSnapshot(snapshot)
+	view.Subscriptions = nil
+	return view, nil
+}
+
+/**
+ * @brief 使用已验证的账户凭据查询提供商余额。
+ * @param ctx 操作上下文，取消时停止上游查询。
+ * @param cfg 渠道的 HTTP 传输设置。
+ * @param envelope 已验证的管理账户配置。
+ * @return 提供商余额快照，失败时为 nil。
+ * @return 不支持提供商时返回 errChannelManagementProviderUnavailable，其他错误来自上游查询。
+ */
+func (s *channelManagementService) fetchManagementBalance(ctx context.Context, cfg *model.Config, envelope *model.ChannelManagementEnvelope) (*model.ChannelManagementBalanceSnapshot, error) {
+	var snapshot *model.ChannelManagementBalanceSnapshot
+	var err error
+	switch envelope.Profile {
+	case model.ChannelManagementProfileNewAPI:
+		snapshot, _, err = s.refreshNewAPIBalance(ctx, cfg, envelope)
+	case model.ChannelManagementProfileSub2API, model.ChannelManagementProfileSub2APIPro:
+		snapshot, _, err = s.refreshSub2APIBalance(ctx, cfg, envelope)
+	default:
+		return nil, errChannelManagementProviderUnavailable
+	}
+	return snapshot, err
 }
 
 func (s *channelManagementService) CheckIn(

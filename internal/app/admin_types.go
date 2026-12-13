@@ -40,7 +40,9 @@ type ChannelRequest struct {
 	ScheduledCheckModel           string                        `json:"scheduled_check_model"`
 	ScheduledCheckIntervalMinutes *int                          `json:"scheduled_check_interval_minutes,omitempty"`
 	ScheduledCheckStartTime       *string                       `json:"scheduled_check_start_time,omitempty"`
-	DailyCostLimit                float64                       `json:"daily_cost_limit"` // 每日成本限额（美元），0表示无限制
+	ReachabilityEnabled           *bool                         `json:"reachability_enabled,omitempty"`          ///< nil 时更新沿用当前开关。
+	ReachabilityIntervalMinutes   *int                          `json:"reachability_interval_minutes,omitempty"` ///< nil 时更新沿用当前间隔，创建默认 300 分钟。
+	DailyCostLimit                float64                       `json:"daily_cost_limit"`                        // 每日成本限额（美元），0表示无限制
 	CustomRequestRules            *model.CustomRequestRules     `json:"custom_request_rules,omitempty"`
 	CooldownDetectionRules        *model.CooldownDetectionRules `json:"cooldown_detection_rules,omitempty"`
 	ProxyURL                      string                        `json:"proxy_url,omitempty"` // 渠道级代理（http/https/socks5/socks5h）
@@ -344,8 +346,11 @@ func validateChannelURLConfigs(urls model.ChannelURLs, authType string) (model.C
 	return urls, nil
 }
 
-// Validate 实现RequestValidator接口
-// [FIX] P0-1: 添加白名单校验和标准化（Fail-Fast + 边界防御）
+/**
+ * @brief 在写入前校验管理请求的模型、认证、地址及调度配置。
+ * @return 请求无效时返回可用于管理端错误响应的原因。
+ * @note 在请求上归一化可编辑字段。
+ */
 func (cr *ChannelRequest) Validate() error {
 	// 必填字段校验（现有逻辑保留）
 	if strings.TrimSpace(cr.Name) == "" {
@@ -356,6 +361,10 @@ func (cr *ChannelRequest) Validate() error {
 		return fmt.Errorf("invalid auth_type %q", cr.AuthType)
 	}
 	cr.AuthType = authType
+	reachabilityEnabled, reachabilityMinutes := cr.reachabilitySettings()
+	if err := model.ValidateReachabilitySettings(authType, reachabilityEnabled, reachabilityMinutes); err != nil {
+		return err
+	}
 	apiKeys := cr.normalizeAPIKeys()
 	if model.UsesAPIKeyCredentials(authType) && len(apiKeys) == 0 {
 		return fmt.Errorf("api_key cannot be empty")
@@ -572,10 +581,26 @@ func (cr *ChannelRequest) scheduledCheckSchedule() (int, string) {
 	return minutes, start
 }
 
-// ToConfig 转换为Config结构(不包含API Key,API Key单独处理)
-// 规范化重定向模型：如果 RedirectModel == Model 则清空（透传语义，节省存储）
+/**
+ * @brief 读取渠道连通性检测配置，未提供的字段采用创建默认值。
+ * @return 是否启用检测，未提供时返回 false。
+ * @return 检测间隔（分钟），未提供时返回 300。
+ */
+func (cr *ChannelRequest) reachabilitySettings() (bool, int) {
+	minutes := model.DefaultReachabilityIntervalMinutes
+	if cr.ReachabilityIntervalMinutes != nil {
+		minutes = *cr.ReachabilityIntervalMinutes
+	}
+	return cr.ReachabilityEnabled != nil && *cr.ReachabilityEnabled, minutes
+}
+
+/**
+ * @brief 将已校验的管理请求转为持久化配置。
+ * @return 独立的渠道配置；API Key 单独保存，相同的请求及重定向模型归一为透传。
+ */
 func (cr *ChannelRequest) ToConfig() *model.Config {
 	minutes, start := cr.scheduledCheckSchedule()
+	reachabilityEnabled, reachabilityMinutes := cr.reachabilitySettings()
 	// 规范化模型条目：同名重定向清空为透传
 	normalizedModels := make([]model.ModelEntry, len(cr.Models))
 	for i, m := range cr.Models {
@@ -609,6 +634,8 @@ func (cr *ChannelRequest) ToConfig() *model.Config {
 		ScheduledCheckModel:           cr.ScheduledCheckModel,
 		ScheduledCheckIntervalMinutes: minutes,
 		ScheduledCheckStartTime:       start,
+		ReachabilityEnabled:           reachabilityEnabled,
+		ReachabilityIntervalMinutes:   reachabilityMinutes,
 		DailyCostLimit:                cr.DailyCostLimit,
 		CostMultiplier:                costMultiplier,
 		CustomRequestRules:            cr.CustomRequestRules.Clone(),
@@ -750,29 +777,30 @@ type ChannelModelStats struct {
  */
 type ChannelWithCooldown struct {
 	*model.Config
-	CodexRequiresReauthorization  bool                   `json:"codex_requires_reauthorization,omitempty"`
-	CodexPlanType                 string                 `json:"codex_plan_type,omitempty"`
-	CodexSubscriptionActiveUntil  *time.Time             `json:"codex_subscription_active_until,omitempty"`
-	AnthropicPlanType             string                 `json:"anthropic_plan_type,omitempty"`
-	OAuthUsage                    *oauthUsageSummary     `json:"oauth_usage,omitempty"`
-	LoomyLastCheckinDay           string                 `json:"loomy_last_checkin_day,omitempty"` ///< 最近确认的北京时间签到日，空值表示尚未确认。
-	AntigravityPaidTier           string                 `json:"antigravity_paid_tier,omitempty"`
-	XAIEmail                      string                 `json:"xai_email,omitempty"`
-	XAISubscriptionTier           string                 `json:"xai_subscription_tier,omitempty"`
-	XAIEntitlementStatus          string                 `json:"xai_entitlement_status,omitempty"`
-	CodeBuddyEnterprise           bool                   `json:"codebuddy_enterprise,omitempty"`
-	CodeBuddyInternational        bool                   `json:"codebuddy_international,omitempty"`
-	KeyStrategy                   string                 `json:"key_strategy,omitempty"` // [INFO] 修复 (2025-10-11): 添加key_strategy字段
-	CooldownUntil                 *time.Time             `json:"cooldown_until,omitempty"`
-	CooldownRemainingMS           int64                  `json:"cooldown_remaining_ms,omitempty"`
-	KeyCooldowns                  []KeyCooldownInfo      `json:"key_cooldowns,omitempty"`
-	ModelCooldowns                []ModelCooldownInfo    `json:"model_cooldowns,omitempty"`
-	ProtocolProbeRetryCount       int                    `json:"protocol_probe_retry_count,omitempty"`
-	ProtocolProbeRetryAt          *time.Time             `json:"protocol_probe_retry_at,omitempty"`
-	ProtocolProbeRetryRemainingMS int64                  `json:"protocol_probe_retry_remaining_ms,omitempty"`
-	EffectivePriority             *float64               `json:"effective_priority,omitempty"` // 健康度模式下的有效优先级
-	SuccessRate                   *float64               `json:"success_rate,omitempty"`       // 成功率(0-1)
-	ManagementAccount             *channelManagementView `json:"management_account,omitempty"`
+	CodexRequiresReauthorization  bool                     `json:"codex_requires_reauthorization,omitempty"`
+	CodexPlanType                 string                   `json:"codex_plan_type,omitempty"`
+	CodexSubscriptionActiveUntil  *time.Time               `json:"codex_subscription_active_until,omitempty"`
+	AnthropicPlanType             string                   `json:"anthropic_plan_type,omitempty"`
+	OAuthUsage                    *oauthUsageSummary       `json:"oauth_usage,omitempty"`
+	LoomyLastCheckinDay           string                   `json:"loomy_last_checkin_day,omitempty"` ///< 最近确认的北京时间签到日，空值表示尚未确认。
+	AntigravityPaidTier           string                   `json:"antigravity_paid_tier,omitempty"`
+	XAIEmail                      string                   `json:"xai_email,omitempty"`
+	XAISubscriptionTier           string                   `json:"xai_subscription_tier,omitempty"`
+	XAIEntitlementStatus          string                   `json:"xai_entitlement_status,omitempty"`
+	CodeBuddyEnterprise           bool                     `json:"codebuddy_enterprise,omitempty"`
+	CodeBuddyInternational        bool                     `json:"codebuddy_international,omitempty"`
+	KeyStrategy                   string                   `json:"key_strategy,omitempty"` // [INFO] 修复 (2025-10-11): 添加key_strategy字段
+	CooldownUntil                 *time.Time               `json:"cooldown_until,omitempty"`
+	CooldownRemainingMS           int64                    `json:"cooldown_remaining_ms,omitempty"`
+	KeyCooldowns                  []KeyCooldownInfo        `json:"key_cooldowns,omitempty"`
+	ModelCooldowns                []ModelCooldownInfo      `json:"model_cooldowns,omitempty"`
+	ProtocolProbeRetryCount       int                      `json:"protocol_probe_retry_count,omitempty"`
+	ProtocolProbeRetryAt          *time.Time               `json:"protocol_probe_retry_at,omitempty"`
+	ProtocolProbeRetryRemainingMS int64                    `json:"protocol_probe_retry_remaining_ms,omitempty"`
+	EffectivePriority             *float64                 `json:"effective_priority,omitempty"` // 健康度模式下的有效优先级
+	SuccessRate                   *float64                 `json:"success_rate,omitempty"`       // 成功率(0-1)
+	ManagementAccount             *channelManagementView   `json:"management_account,omitempty"`
+	Reachability                  *channelReachabilityView `json:"reachability,omitempty"` ///< 渠道列表中当前配置下的探活摘要。
 
 	// 成本倍率区间（角标展示）：api_key 渠道按启用 Key 计算，OAuth 渠道即渠道倍率；
 	// min 与 max 都为 1 时不下发。

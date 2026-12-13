@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"ccLoad/internal/model"
@@ -144,7 +145,14 @@ func orderChannelAttemptURLs(selector *URLSelector, cfg *model.Config, urls []st
 	if cfg != nil {
 		channelID = cfg.ID
 	}
-	return orderURLsWithSelector(selector, channelID, urls)
+	ordered := orderURLsWithSelector(selector, channelID, urls)
+	if cfg != nil && cfg.ReachabilityEnabled && selector != nil {
+		view := selector.reachabilityFor(cfg)
+		if view != nil && len(view.cooled) < len(view.URLs) && time.Now().Before(view.nextCheck.Add(time.Minute)) {
+			ordered = slices.DeleteFunc(ordered, func(u sortedURL) bool { return view.cooled[u.url] })
+		}
+	}
+	return ordered
 }
 
 // orderURLsInConfiguredOrder preserves provider-defined fallback priority while

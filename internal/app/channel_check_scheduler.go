@@ -62,9 +62,18 @@ func (s *Server) runScheduledChannelChecks(ctx context.Context, now time.Time) e
 	if err != nil {
 		return err
 	}
+	var running sync.WaitGroup
+	defer running.Wait()
 	due := configs[:0]
 	for _, cfg := range configs {
-		if !cfg.IsSystemOne() && cfg.ScheduledCheckDueAt(now) && cfg.UpdatedAt.Before(now.Truncate(time.Minute)) {
+		if !cfg.UpdatedAt.Before(now.Truncate(time.Minute)) || !cfg.Enabled || !cfg.IsAvailableAt(now) {
+			continue
+		}
+		view := s.channelReachability(cfg)
+		if cfg.ReachabilityEnabled && cfg.GetAuthType() == model.AuthTypeAPIKey && (view == nil || !now.Before(view.nextCheck)) {
+			running.Go(func() { s.checkChannelReachability(ctx, cfg, now) })
+		}
+		if !cfg.IsSystemOne() && cfg.ScheduledCheckDueAt(now) && !view.cooldownUntil().After(now) {
 			due = append(due, cfg)
 		}
 	}
@@ -77,9 +86,6 @@ func (s *Server) runScheduledChannelChecks(ctx context.Context, now time.Time) e
 	}
 
 	content := configuredChannelTestContent(s.configService)
-	var running sync.WaitGroup
-	defer running.Wait()
-
 	for _, cfg := range due {
 		if scanCtx.Err() != nil {
 			return scanCtx.Err()

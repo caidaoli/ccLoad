@@ -203,6 +203,11 @@ func (s *Server) loadChannelCooldownState(ctx context.Context, channels []*model
 		loaded = false
 	}
 
+	for _, cfg := range channels {
+		if until := s.channelReachability(cfg).cooldownUntil(); until.After(channelCooldowns[cfg.ID]) {
+			channelCooldowns[cfg.ID] = until
+		}
+	}
 	keyCooldowns, err := s.getAllKeyCooldowns(ctx)
 	if err != nil {
 		if paid {

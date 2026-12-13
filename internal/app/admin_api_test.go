@@ -118,7 +118,7 @@ func TestAdminAPI_ExportChannelsCSV(t *testing.T) {
 		header[0] = strings.TrimPrefix(header[0], "\ufeff")
 	}
 
-	expectedHeaders := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight"}
+	expectedHeaders := []string{"id", "name", "api_key", "api_key_allowed_models", "api_key_detected_models", "api_key_cost_multipliers", "api_key_priorities", "api_key_weights", "api_key_model_scope_empty", "api_key_model_scope_auto", "urls", "priority", "rpm_limit", "max_concurrency", "model_entries_json", "protocol_transform_mode", "key_strategy", "enabled", "scheduled_check_enabled", "scheduled_check_model", "cooldown_detection_rules", "retry_other_keys_on_failure", "auth_type", "oauth_credential", "management_daily_checkin_enabled", "management_daily_checkin_time", "websockets", "oauth_quota_passthrough", "scheduled_check_interval_minutes", "scheduled_check_start_time", "same_channel_retries", "weight", "reachability_enabled", "reachability_interval_minutes"}
 	if len(header) != len(expectedHeaders) {
 		t.Fatalf("Header字段数量不匹配: 期望 %d, 实际: %d\nHeader: %v", len(expectedHeaders), len(header), header)
 	}
@@ -1150,6 +1150,10 @@ func TestAdminAPI_ImportChannelsCSV_IgnoresIDAndMatchesByName(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证旧版 CSV 更新渠道时保留缺列的既有设置。
+ * @param t 测试上下文。
+ */
 func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnPreservesExistingValue(t *testing.T) {
 	server := newInMemoryServer(t)
 	ctx := context.Background()
@@ -1169,6 +1173,8 @@ func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnPreservesExisting
 		ScheduledCheckModel:           "old-model",
 		ScheduledCheckIntervalMinutes: 17,
 		ScheduledCheckStartTime:       "09:15",
+		ReachabilityEnabled:           true,
+		ReachabilityIntervalMinutes:   120,
 		CooldownDetectionRules: &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
 			Enabled: true, Name: "preserved-rule", Priority: 0, StatusCodes: []int{429},
 			Scope: model.CooldownScopeKey, Mode: model.CooldownModeFixed, CooldownSeconds: 90,
@@ -1235,6 +1241,9 @@ Import-Preserve-Scheduled,"[{""url"":""https://new.example.com""}]",20,"old-mode
 	}
 	if updated.ScheduledCheckIntervalMinutes != 17 || updated.ScheduledCheckStartTime != "09:15" {
 		t.Fatalf("missing CSV columns overwrote schedule: %+v", updated)
+	}
+	if !updated.ReachabilityEnabled || updated.ReachabilityIntervalMinutes != 120 {
+		t.Fatalf("missing CSV columns overwrote reachability: %v/%d", updated.ReachabilityEnabled, updated.ReachabilityIntervalMinutes)
 	}
 	if updated.CooldownDetectionRules == nil || len(updated.CooldownDetectionRules.Rules) != 1 || updated.CooldownDetectionRules.Rules[0].Name != "preserved-rule" {
 		t.Fatalf("缺少 cooldown_detection_rules 列时应保留旧规则，实际为 %#v", updated.CooldownDetectionRules)
@@ -1681,6 +1690,10 @@ Import-URL-State,"[{""url"":""https://keep-import-state.example.com""}]",10,m1,{
 }
 
 // TestAdminAPI_ExportImportRoundTrip 测试完整的导出-导入循环
+/**
+ * @brief 验证 CSV 导出后重新导入可恢复渠道设置和凭据。
+ * @param t 测试上下文。
+ */
 func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 	// 创建测试环境
 	server := newInMemoryServer(t)
@@ -1689,10 +1702,12 @@ func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 
 	// 步骤1：创建原始测试数据
 	originalConfig := &model.Config{
-		Name:       "RoundTrip-Test",
-		URLs:       model.ChannelURLs{{URL: "https://roundtrip.example.com"}},
-		Priority:   15,
-		Websockets: true,
+		Name:                        "RoundTrip-Test",
+		URLs:                        model.ChannelURLs{{URL: "https://roundtrip.example.com"}},
+		Priority:                    15,
+		Websockets:                  true,
+		ReachabilityEnabled:         true,
+		ReachabilityIntervalMinutes: 17,
 		ModelEntries: []model.ModelEntry{
 			{Model: "model-a", RedirectModel: ""},
 			{Model: "model-b", RedirectModel: ""},
@@ -1796,6 +1811,9 @@ func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 	}
 	if restoredConfig.Websockets != originalConfig.Websockets {
 		t.Errorf("Websockets不匹配: 期望 %t, 实际 %t", originalConfig.Websockets, restoredConfig.Websockets)
+	}
+	if !restoredConfig.ReachabilityEnabled || restoredConfig.ReachabilityIntervalMinutes != 17 {
+		t.Fatalf("CSV restored reachability = %v/%d, want true/17", restoredConfig.ReachabilityEnabled, restoredConfig.ReachabilityIntervalMinutes)
 	}
 
 	if len(restoredConfig.ModelEntries) != len(originalConfig.ModelEntries) {

@@ -195,7 +195,7 @@ Base priority order: A > B > C > D
 
 **Advanced Token Features**:
 - **Cost Limits**: Set independent total, daily, and monthly USD limits with `cost_limit_usd`, `cost_daily_limit_usd`, and `cost_monthly_limit_usd`; `0` means unlimited. A request is rejected with 429 when any enabled limit is reached. Cost-limited tokens also require `max_concurrency > 0`.
-- **Model Restrictions**: Restrict which models a token can access for fine-grained access control
+- **Model restrictions** use `allowed_models` for both modes. Set `model_restriction_mode` to `allow` (default) or `deny`. An empty list allows all models in either mode. New models are available unless denied or absent from a nonempty allowlist. Model and channel permissions apply together to both model discovery and requests. Omitting the mode on update preserves its value.
 - **Channel Restrictions**: Combine `allowed_channel_ids` with `channel_restriction_mode` — `allow` treats the list as an allowlist, `deny` as a denylist; an empty list is unrestricted in either mode
 - **Concurrency Limit**: `max_concurrency` caps a token's simultaneous in-flight requests (`0` = unlimited)
 - **First Byte Time**: Records streaming request TTFB (milliseconds) for upstream latency diagnosis

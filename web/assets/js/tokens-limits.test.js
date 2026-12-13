@@ -20,7 +20,7 @@ test('RPM payload rejects negative, fractional and non-finite limits', () => {
 /**
  * @brief 在假 DOM 中加载令牌页并执行页面交互
  * @param respond 按请求 URL 返回模拟响应
- * @param run 接收 { actions, changes, document, requests, notifications } 的交互脚本；
+ * @param run 接收 { actions, changes, inputs, document, requests, notifications } 的交互脚本；
  *            元素的 listeners 记录 addEventListener 注册的处理器
  */
 async function withTokensPage(respond, run) {
@@ -29,10 +29,11 @@ async function withTokensPage(respond, run) {
     value: '', checked: false, innerHTML: '', style: {}, dataset: {}, listeners: {},
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
     addEventListener(type, listener) { this.listeners[type] = listener; },
-    setAttribute() {}, removeAttribute() {}, focus() {}
+    setAttribute() {}, removeAttribute() {}, appendChild() {}, focus() {}
   });
   const document = {
     addEventListener() {}, querySelectorAll() { return []; },
+    createElement: makeElement,
     getElementById(id) {
       if (id === 'tpl-token-expiry-options') return null;
       if (!elements.has(id)) elements.set(id, makeElement());
@@ -44,12 +45,15 @@ async function withTokensPage(respond, run) {
   let bootstrap;
   let actions;
   let changes;
+  let inputs;
   const window = {
     t: key => key,
     i18n: { onLocaleChange() {} },
     initPageBootstrap(config) { bootstrap = config.run; },
     initSavedDateRangeFilter() {},
-    initDelegatedActions(config) { actions = config.click; changes = config.change; },
+    initDelegatedActions(config) {
+      ({ click: actions, change: changes, input: inputs } = config);
+    },
     guardUnsavedChanges() { return () => {}; },
     showNotification(message) { notifications.push(message); },
     formatCost: String
@@ -58,7 +62,11 @@ async function withTokensPage(respond, run) {
     requests.push({ url, options });
     return respond(url);
   };
-  const globals = { window, document, fetchDataWithAuth, escapeHtml: String, TokenExpiry: require('./token-expiry.js') };
+  const globals = {
+    window, document, fetchDataWithAuth, escapeHtml: String,
+    TemplateEngine: { render: makeElement },
+    TokenExpiry: require('./token-expiry.js')
+  };
   const previous = new Map(Object.keys(globals).map(key => [key, global[key]]));
   const modulePath = require.resolve('./tokens.js');
   delete require.cache[modulePath];
@@ -67,7 +75,7 @@ async function withTokensPage(respond, run) {
     require(modulePath);
     bootstrap();
     await new Promise(resolve => setImmediate(resolve));
-    await run({ actions, changes, document, requests, notifications });
+    await run({ actions, changes, inputs, document, requests, notifications });
     await new Promise(resolve => setImmediate(resolve));
   } finally {
     delete require.cache[modulePath];
@@ -76,6 +84,16 @@ async function withTokensPage(respond, run) {
       else global[key] = value;
     }
   }
+}
+
+/**
+ * @brief 通过列表行按钮打开令牌编辑面板
+ * @param document 页面 DOM
+ * @param id 令牌 ID
+ */
+function openTokenEditor(document, id) {
+  const editButton = { classList: { contains: name => name === 'btn-edit' }, closest: () => ({ dataset: { tokenId: String(id) } }) };
+  document.getElementById('tokens-container').listeners.click({ target: { closest: () => editButton } });
 }
 
 test('create and edit forms submit RPM limits and reject invalid limits before a request', async () => {
@@ -141,8 +159,7 @@ test('channel and model pickers offer only enabled channels and models', async (
   const respondSaved = url => (url === '/admin/channels' ? channels : { tokens: [saved] });
   await withTokensPage(respondSaved, async (page) => {
     const { document } = page;
-    const editButton = { classList: { contains: name => name === 'btn-edit' }, closest: () => ({ dataset: { tokenId: '7' } }) };
-    document.getElementById('tokens-container').listeners.click({ target: { closest: () => editButton } });
+    openTokenEditor(document, 7);
     assert.match(document.getElementById('allowedModelsList').innerHTML, /paused-model[\s\S]*off-model/);
     assert.match(document.getElementById('allowedChannelsList').innerHTML, /off/);
     await pickAll(page, 'channel');
@@ -150,5 +167,71 @@ test('channel and model pickers offer only enabled channels and models', async (
     const body = await update(page);
     assert.deepEqual(body.allowed_models, ['live-model', 'off-model', 'paused-model']);
     assert.deepEqual(body.allowed_channel_ids, [1, 2]);
+  });
+});
+
+test('model restriction mode switches without dropping stored models, including unavailable ones', async () => {
+  const legacy = { id: 7, description: 'legacy', allowed_models: ['unavailable'] };
+  const blocked = { id: 8, description: 'blocked', allowed_models: ['missing'], model_restriction_mode: 'deny' };
+  const respond = url => (url === '/admin/channels' ? [] : { tokens: [legacy, blocked] });
+  await withTokensPage(respond, async ({ actions, document, requests }) => {
+    const save = async () => {
+      await actions['update-token']();
+      const update = requests.filter(request => request.options.method === 'PUT').at(-1);
+      const { allowed_models, model_restriction_mode } = JSON.parse(update.options.body);
+      return { allowed_models, model_restriction_mode };
+    };
+
+    openTokenEditor(document, 7);
+    assert.deepEqual(await save(), { allowed_models: ['unavailable'], model_restriction_mode: 'allow' });
+
+    openTokenEditor(document, 7);
+    actions['set-model-restriction-mode']({ dataset: { mode: 'deny' } });
+    assert.equal(document.getElementById('allowedModelsHint').textContent, 'tokens.modelHintDeny');
+    assert.equal(document.getElementById('editAllowedModelsCount').textContent, 1);
+    assert.deepEqual(await save(), { allowed_models: ['unavailable'], model_restriction_mode: 'deny' });
+
+    openTokenEditor(document, 8);
+    assert.equal(document.getElementById('allowedModelsHint').textContent, 'tokens.modelHintDeny');
+    actions['clear-allowed-models']();
+    assert.equal(document.getElementById('editAllowedModelsCount').textContent, 0);
+    assert.deepEqual(await save(), { allowed_models: [], model_restriction_mode: 'deny' });
+  });
+});
+
+test('model picker applies Shift ranges and bulk toggles to the current search results', async () => {
+  const models = ['a-1', 'a-2', 'a-3', 'b-1', 'b-2', 'c-1'].map(model => ({ model }));
+  const respond = url => (url === '/admin/channels'
+    ? [{ id: 1, enabled: true, models }]
+    : { tokens: [{ id: 7, description: 'token' }] });
+  await withTokensPage(respond, async ({ actions, changes, inputs, document, requests }) => {
+    openTokenEditor(document, 7);
+    await actions['show-model-select-modal']();
+    const search = document.getElementById('modelSearchInput');
+    const filter = (value) => {
+      search.value = value;
+      inputs['filter-available-models'](search);
+    };
+    const select = (model, checked, shiftKey = false) => {
+      actions['toggle-model-for-add']({ dataset: { model }, checked }, { shiftKey });
+    };
+
+    filter('b-');
+    changes['toggle-select-all-models']({ checked: true });
+    filter('a-');
+    select('a-1', true);
+    select('a-3', true, true);
+    assert.equal(document.getElementById('selectedModelsCount').textContent, 5);
+    filter('b-2');
+    changes['toggle-select-all-models']({ checked: false });
+    filter('a-');
+    select('a-2', false);
+    select('a-3', false, true);
+    assert.equal(document.getElementById('selectedModelsCount').textContent, 2);
+
+    actions['confirm-model-selection']();
+    await actions['update-token']();
+    const update = requests.find(request => request.options.method === 'PUT');
+    assert.deepEqual(JSON.parse(update.options.body).allowed_models, ['a-1', 'b-1']);
   });
 });

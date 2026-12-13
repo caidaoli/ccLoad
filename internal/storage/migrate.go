@@ -212,6 +212,9 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			if err := ensureChannelsScheduledCheckSchedule(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate channels daily check schedule: %w", err)
 			}
+			if err := ensureChannelsReachabilitySettings(ctx, db, dialect); err != nil {
+				return fmt.Errorf("migrate channels reachability settings: %w", err)
+			}
 			if err := ensureChannelsCustomRequestRules(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate channels custom_request_rules: %w", err)
 			}
@@ -323,8 +326,11 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			if err := ensureAuthTokensChannelRestrictionMode(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate auth_tokens channel_restriction_mode: %w", err)
 			}
-			if err := validateAuthTokensChannelRestrictionMode(ctx, db); err != nil {
-				return fmt.Errorf("validate auth_tokens channel_restriction_mode: %w", err)
+			if err := ensureAuthTokensModelRestrictionMode(ctx, db, dialect); err != nil {
+				return fmt.Errorf("migrate auth_tokens model_restriction_mode: %w", err)
+			}
+			if err := validateAuthTokensRestrictionModes(ctx, db); err != nil {
+				return fmt.Errorf("validate auth_tokens restriction modes: %w", err)
 			}
 			if err := ensureAuthTokensCostLimit(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate auth_tokens cost_limit: %w", err)

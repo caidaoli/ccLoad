@@ -171,6 +171,40 @@ func (s *Server) HandleChannelManagementBalance(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, view)
 }
 
+/**
+ * @brief 查询编辑器草稿的管理账户余额。
+ * @param c 已鉴权的请求上下文，JSON 包含面板类型、根地址、管理凭据和可选代理。
+ * @note 返回无凭据的余额与固定错误码，不读取或写入已保存的渠道。
+ */
+func (s *Server) HandleChannelManagementBalancePreview(c *gin.Context) {
+	var req struct {
+		channelManagementInput
+		ProxyURL string `json:"proxy_url"`
+	}
+	c.Header("Cache-Control", "no-store")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		RespondErrorMsg(c, http.StatusBadRequest, "invalid_response")
+		return
+	}
+	proxyURL, err := normalizeChannelProxyURL(req.ProxyURL)
+	if err != nil {
+		RespondErrorMsg(c, http.StatusBadRequest, "invalid_response")
+		return
+	}
+	balance, err := s.channelManagement.PreviewBalance(c.Request.Context(), &model.Config{
+		AuthType: model.AuthTypeAPIKey,
+		ProxyURL: proxyURL,
+	}, &req.channelManagementInput)
+	if err != nil {
+		status, code := channelManagementErrorCode(err)
+		RespondErrorMsg(c, status, code)
+		return
+	}
+	RespondJSON(c, http.StatusOK, struct {
+		Balance *channelManagementBalanceView `json:"balance"`
+	}{Balance: balance})
+}
+
 // HandleChannelManagementCheckin performs one manual upstream check-in.
 func (s *Server) HandleChannelManagementCheckin(c *gin.Context) {
 	cfg, ok := s.requireConfiguredManagementAccount(c)

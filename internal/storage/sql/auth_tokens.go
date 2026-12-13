@@ -16,6 +16,9 @@ import (
 
 const mysqlDuplicateEntryCode uint16 = 1062
 
+/**
+ * @brief 令牌完整行的读取列，顺序与 scanAuthToken 一致。
+ */
 //nolint:gosec // SQL列清单包含“token”字段名，并非硬编码凭据
 const authTokenSelectColumns = `
 	id, token, description, created_at, expires_at, last_used_at, is_active,
@@ -24,7 +27,7 @@ const authTokenSelectColumns = `
 	cost_used_microusd, cost_limit_microusd,
 	cost_daily_used_microusd, cost_daily_limit_microusd, cost_daily_period_start,
 	cost_monthly_used_microusd, cost_monthly_limit_microusd, cost_monthly_period_start,
-	allowed_models, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
+	allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
 `
 
 func marshalJSONList[T any](field string, values []T) (string, error) {
@@ -44,6 +47,21 @@ func marshalAllowedModels(models []string) (string, error) {
 
 func marshalAllowedChannelIDs(channelIDs []int64) (string, error) {
 	return marshalJSONList("allowed_channel_ids", channelIDs)
+}
+
+/**
+ * @brief 校验令牌模型限制模式并填入其规范值。
+ * @param token 读写边界上的令牌行。
+ * @return 规范模式，失败时为空。
+ * @return 发现无效模式时返回错误，否则为 nil。
+ */
+func normalizeAuthTokenModelRestrictionMode(token *model.AuthToken) (string, error) {
+	mode, err := model.NormalizeModelRestrictionMode(token.ModelRestrictionMode)
+	if err != nil {
+		return "", err
+	}
+	token.ModelRestrictionMode = mode
+	return mode, nil
 }
 
 func normalizeAuthTokenChannelRestrictionMode(token *model.AuthToken) (string, error) {
@@ -111,6 +129,12 @@ const updateTokenStatsQuery = `
 	WHERE token = ?
 `
 
+/**
+ * @brief 从完整令牌行恢复并校验令牌配置。
+ * @param scanner 按 authTokenSelectColumns 顺序提供列值的扫描器。
+ * @return 令牌，读取或校验失败时为 nil。
+ * @return 读取失败、损坏的限制或限额时返回错误，否则为 nil。
+ */
 func scanAuthToken(scanner interface {
 	Scan(...any) error
 }) (*model.AuthToken, error) {
@@ -155,6 +179,7 @@ func scanAuthToken(scanner interface {
 		&token.CostMonthlyLimitMicroUSD,
 		&token.CostMonthlyPeriodStart,
 		&allowedModelsJSON,
+		&token.ModelRestrictionMode,
 		&allowedChannelIDsJSON,
 		&channelRestrictionMode,
 		&token.MaxConcurrency,
@@ -188,6 +213,9 @@ func scanAuthToken(scanner interface {
 			return nil, fmt.Errorf("invalid allowed_models json: %w", err)
 		}
 	}
+	if _, err := normalizeAuthTokenModelRestrictionMode(token); err != nil {
+		return nil, err
+	}
 	if allowedChannelIDsJSON != "" {
 		if err := json.Unmarshal([]byte(allowedChannelIDsJSON), &token.AllowedChannelIDs); err != nil {
 			return nil, fmt.Errorf("invalid allowed_channel_ids json: %w", err)
@@ -204,8 +232,12 @@ func scanAuthToken(scanner interface {
 	return token, nil
 }
 
-// UpsertAuthTokenAllFields 用于混合存储/恢复场景：按既有 id 写入完整行，保证两端数据一致。
-// 注意：这不是常规业务写路径，调用方必须确保 token.Token 已是哈希值而非明文。
+/**
+ * @brief 为混合存储同步或恢复写入完整令牌行，保留已有 ID。
+ * @param ctx 数据库操作上下文。
+ * @param token 包含哈希凭据、访问策略和累计用量的令牌。
+ * @return 校验或写入失败时返回错误，否则为 nil。
+ */
 func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.AuthToken) error {
 	if token == nil {
 		return errors.New("token cannot be nil")
@@ -233,6 +265,10 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 	if err != nil {
 		return err
 	}
+	modelRestrictionMode, err := normalizeAuthTokenModelRestrictionMode(token)
+	if err != nil {
+		return err
+	}
 	allowedChannelIDsJSON, err := marshalAllowedChannelIDs(token.AllowedChannelIDs)
 	if err != nil {
 		return err
@@ -250,9 +286,9 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 				cost_used_microusd, cost_limit_microusd,
 				cost_daily_used_microusd, cost_daily_limit_microusd, cost_daily_period_start,
 				cost_monthly_used_microusd, cost_monthly_limit_microusd, cost_monthly_period_start,
-				allowed_models, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
+				allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
 			)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				token = excluded.token,
 				description = excluded.description,
@@ -283,6 +319,7 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 				cost_monthly_limit_microusd = excluded.cost_monthly_limit_microusd,
 				cost_monthly_period_start = excluded.cost_monthly_period_start,
 				allowed_models = excluded.allowed_models,
+				model_restriction_mode = excluded.model_restriction_mode,
 				allowed_channel_ids = excluded.allowed_channel_ids,
 				channel_restriction_mode = excluded.channel_restriction_mode,
 				max_concurrency = excluded.max_concurrency,
@@ -318,6 +355,7 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			token.CostMonthlyLimitMicroUSD,
 			token.CostMonthlyPeriodStart,
 			allowedModelsJSON,
+			modelRestrictionMode,
 			allowedChannelIDsJSON,
 			channelRestrictionMode,
 			token.MaxConcurrency,
@@ -358,9 +396,9 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			cost_used_microusd, cost_limit_microusd,
 			cost_daily_used_microusd, cost_daily_limit_microusd, cost_daily_period_start,
 			cost_monthly_used_microusd, cost_monthly_limit_microusd, cost_monthly_period_start,
-			allowed_models, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
+			allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			token = VALUES(token),
 			description = VALUES(description),
@@ -391,6 +429,7 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			cost_monthly_limit_microusd = VALUES(cost_monthly_limit_microusd),
 			cost_monthly_period_start = VALUES(cost_monthly_period_start),
 			allowed_models = VALUES(allowed_models),
+			model_restriction_mode = VALUES(model_restriction_mode),
 			allowed_channel_ids = VALUES(allowed_channel_ids),
 			channel_restriction_mode = VALUES(channel_restriction_mode),
 			max_concurrency = VALUES(max_concurrency),
@@ -426,6 +465,7 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			token.CostMonthlyLimitMicroUSD,
 			token.CostMonthlyPeriodStart,
 			allowedModelsJSON,
+			modelRestrictionMode,
 			allowedChannelIDsJSON,
 			channelRestrictionMode,
 			token.MaxConcurrency,
@@ -443,20 +483,25 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 // Auth Tokens Management - API访问令牌管理
 // ============================================================================
 
-// authTokenInsertCommonCols / authTokenInsertCommonValues 描述了 INSERT auth_tokens 时
-// 的公共字段集合（除自增主键 id）。统计/成本字段以零值初始化，由后续 UpdateTokenStats 累计。
+/**
+ * @brief 创建令牌行的公共字段与默认值，累计统计由 UpdateTokenStats 写入。
+ */
 const (
 	authTokenInsertCommonCols = `token, description, created_at, expires_at, last_used_at, is_active,
 		success_count, failure_count, stream_avg_ttfb, avg_duration, stream_count, duration_count,
-		prompt_tokens_total, completion_tokens_total, total_cost_usd, effective_cost_usd, allowed_models, allowed_channel_ids,
+		prompt_tokens_total, completion_tokens_total, total_cost_usd, effective_cost_usd, allowed_models, model_restriction_mode, allowed_channel_ids,
 		channel_restriction_mode, cost_used_microusd, cost_limit_microusd,
-		cost_daily_limit_microusd, cost_monthly_limit_microusd, max_concurrency, rpm_limit`
+		cost_daily_limit_microusd, cost_monthly_limit_microusd, max_concurrency, rpm_limit` ///< 除自增主键外的列。
 
-	authTokenInsertCommonValues = `?, ?, ?, ?, ?, ?, 0, 0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, ?, ?, ?, 0, ?, ?, ?, ?, ?`
+	authTokenInsertCommonValues = `?, ?, ?, ?, ?, ?, 0, 0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?` ///< 与列顺序对应的表达式。
 )
 
-// authTokenInsertCommonArgs builds auth_tokens INSERT arguments.
-// It returns nil args with an error; callers must check err before using args.
+/**
+ * @brief 校验新令牌并生成创建所需的 SQL 参数。
+ * @param token 新建令牌，不含已累计的用量。
+ * @return 参数，校验或编码失败时为 nil。
+ * @return 令牌无效或编码失败时返回错误，否则为 nil。
+ */
 func authTokenInsertCommonArgs(token *model.AuthToken) ([]any, error) {
 	if token == nil {
 		return nil, errors.New("token cannot be nil")
@@ -486,6 +531,10 @@ func authTokenInsertCommonArgs(token *model.AuthToken) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	modelRestrictionMode, err := normalizeAuthTokenModelRestrictionMode(token)
+	if err != nil {
+		return nil, err
+	}
 	allowedChannelIDsJSON, err := marshalAllowedChannelIDs(token.AllowedChannelIDs)
 	if err != nil {
 		return nil, err
@@ -498,7 +547,7 @@ func authTokenInsertCommonArgs(token *model.AuthToken) ([]any, error) {
 	return []any{
 		token.Token, token.Description, token.CreatedAt.UnixMilli(),
 		expiresAt, lastUsedAt, token.IsActive,
-		allowedModelsJSON, allowedChannelIDsJSON,
+		allowedModelsJSON, modelRestrictionMode, allowedChannelIDsJSON,
 		channelRestrictionMode,
 		token.CostLimitMicroUSD, token.CostDailyLimitMicroUSD, token.CostMonthlyLimitMicroUSD, token.MaxConcurrency, token.RPMLimit,
 	}, nil
@@ -752,7 +801,12 @@ func (s *SQLStore) ListActiveAuthTokens(ctx context.Context) ([]*model.AuthToken
 	return tokens, rows.Err()
 }
 
-// UpdateAuthToken 更新令牌信息
+/**
+ * @brief 更新令牌配置和访问策略，保留累计用量。
+ * @param ctx 数据库操作上下文。
+ * @param token 将要持久化的完整配置及其 ID。
+ * @return 校验或写入失败、令牌不存在时返回错误，否则为 nil。
+ */
 func (s *SQLStore) UpdateAuthToken(ctx context.Context, token *model.AuthToken) error {
 	if token == nil {
 		return errors.New("token cannot be nil")
@@ -775,6 +829,10 @@ func (s *SQLStore) UpdateAuthToken(ctx context.Context, token *model.AuthToken) 
 	if err != nil {
 		return err
 	}
+	modelRestrictionMode, err := normalizeAuthTokenModelRestrictionMode(token)
+	if err != nil {
+		return err
+	}
 	allowedChannelIDsJSON, err := marshalAllowedChannelIDs(token.AllowedChannelIDs)
 	if err != nil {
 		return err
@@ -794,12 +852,13 @@ func (s *SQLStore) UpdateAuthToken(ctx context.Context, token *model.AuthToken) 
 		    cost_daily_limit_microusd = ?,
 		    cost_monthly_limit_microusd = ?,
 		    allowed_models = ?,
+		    model_restriction_mode = ?,
 		    allowed_channel_ids = ?,
 		    channel_restriction_mode = ?,
 		    max_concurrency = ?,
 		    rpm_limit = ?
 		WHERE id = ?
-	`, token.Description, expiresAt, lastUsedAt, token.IsActive, token.CostLimitMicroUSD, token.CostDailyLimitMicroUSD, token.CostMonthlyLimitMicroUSD, allowedModelsJSON, allowedChannelIDsJSON, channelRestrictionMode, token.MaxConcurrency, token.RPMLimit, token.ID)
+	`, token.Description, expiresAt, lastUsedAt, token.IsActive, token.CostLimitMicroUSD, token.CostDailyLimitMicroUSD, token.CostMonthlyLimitMicroUSD, allowedModelsJSON, modelRestrictionMode, allowedChannelIDsJSON, channelRestrictionMode, token.MaxConcurrency, token.RPMLimit, token.ID)
 
 	if err != nil {
 		return fmt.Errorf("update auth token: %w", err)

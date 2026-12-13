@@ -45,9 +45,9 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 	otherTokenHash := model.HashToken("other-codex-manifest-token")
 	restriction := mustChannelRestriction(t, model.ChannelRestrictionModeAllow, allowed.ID)
 	server.authService.authTokensMux.Lock()
-	server.authService.authTokenModels[tokenHash] = []string{"gpt-5.5", "gpt-6-sol", "gpt-6.3-astra", "gpt-6-chat-thinking", "claude-opus-5", "gpt-secret"}
+	server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeDeny, "GPT-4O")
 	server.authService.authTokenChannels[tokenHash] = restriction
-	server.authService.authTokenModels[otherTokenHash] = []string{"gpt-4o"}
+	server.authService.authTokenModels[otherTokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, "gpt-4o")
 	server.authService.authTokensMux.Unlock()
 
 	requestModels := func(hash, ifNoneMatch string) *httptest.ResponseRecorder {
@@ -468,7 +468,7 @@ func TestProxyGemini_CodexModelsAstraServiceTiers(t *testing.T) {
 			server.authService = newTestAuthService(t)
 			tokenHash := model.HashToken("astra-models")
 			server.authService.authTokensMux.Lock()
-			server.authService.authTokenModels[tokenHash] = []string{modelID}
+			server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, modelID)
 			if scenario.denyExtra {
 				server.authService.authTokenChannels[tokenHash] = mustChannelRestriction(t, model.ChannelRestrictionModeAllow, primary.ID)
 			}
@@ -764,7 +764,7 @@ func TestProxyGemini_ListModelsHandlers(t *testing.T) {
 		server.authService = newTestAuthService(t)
 		tokenHash := model.HashToken("restricted-openai-token")
 		server.authService.authTokensMux.Lock()
-		server.authService.authTokenModels[tokenHash] = []string{"gpt-4o"}
+		server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, "gpt-4o")
 		server.authService.authTokensMux.Unlock()
 
 		_, err := store.CreateConfig(ctx, &model.Config{
@@ -1031,7 +1031,7 @@ func TestProxyGemini_ListModelsHandlers(t *testing.T) {
 		server.authService = newTestAuthService(t)
 		tokenHash := model.HashToken("restricted-gemini-token")
 		server.authService.authTokensMux.Lock()
-		server.authService.authTokenModels[tokenHash] = []string{"gemini-1.5-pro"}
+		server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, "gemini-1.5-pro")
 		server.authService.authTokensMux.Unlock()
 
 		c, w := newTestContext(t, newRequest(http.MethodGet, "/v1beta/models", nil))

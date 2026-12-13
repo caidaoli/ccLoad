@@ -95,6 +95,85 @@ func TestAdminAPI_CreateAuthToken_InvalidChannelRestrictionMode(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证令牌模型模式的管理 API、持久化与热更新契约。
+ * @param t Go 测试上下文。
+ */
+func TestAdminAPI_AuthTokenModelRestriction(t *testing.T) {
+	server := newInMemoryServer(t)
+	path := "/admin/auth-tokens"
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{name: "legacy whitelist", body: map[string]any{"description": "legacy", "allowed_models": []string{"GPT-4"}}, want: "allow"},
+		{name: "blacklist", body: map[string]any{"description": "blocked", "allowed_models": []string{"GPT-4"}, "model_restriction_mode": "deny"}, want: "deny"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, path, tc.body))
+			server.HandleCreateAuthToken(c)
+			if w.Code != http.StatusOK {
+				t.Fatalf("create status=%d, want 200: %s", w.Code, w.Body.String())
+			}
+			var created struct {
+				Data struct {
+					ID    int64  `json:"id"`
+					Token string `json:"token"`
+					Mode  string `json:"model_restriction_mode"`
+				} `json:"data"`
+			}
+			mustUnmarshalJSON(t, w.Body.Bytes(), &created)
+			if created.Data.Mode != tc.want {
+				t.Fatalf("create mode=%q, want %q", created.Data.Mode, tc.want)
+			}
+			tokenHash := model.HashToken(created.Data.Token)
+			if listed, unlisted := server.authService.IsModelAllowed(tokenHash, "gpt-4"), server.authService.IsModelAllowed(tokenHash, "other"); listed != (tc.want == "allow") || listed == unlisted {
+				t.Fatalf("mode=%q allows listed=%v, unlisted=%v", tc.want, listed, unlisted)
+			}
+
+			id := strconv.FormatInt(created.Data.ID, 10)
+			for _, update := range []struct {
+				body map[string]any
+				code int
+				mode string
+			}{
+				{body: map[string]any{"description": "preserve the model scope"}, code: http.StatusOK, mode: tc.want},
+				{body: map[string]any{"model_restriction_mode": "invalid"}, code: http.StatusBadRequest},
+				{body: map[string]any{"allowed_models": []string{}, "model_restriction_mode": "deny"}, code: http.StatusOK, mode: "deny"},
+			} {
+				c, w := newTestContext(t, newJSONRequest(t, http.MethodPut, path+"/"+id, update.body))
+				c.AddParam("id", id)
+				server.HandleUpdateAuthToken(c)
+				if w.Code != update.code {
+					t.Fatalf("update %v status=%d, want %d: %s", update.body, w.Code, update.code, w.Body.String())
+				}
+				if update.code != http.StatusOK {
+					continue
+				}
+				var updated struct {
+					Data struct {
+						Mode string `json:"model_restriction_mode"`
+					} `json:"data"`
+				}
+				mustUnmarshalJSON(t, w.Body.Bytes(), &updated)
+				if updated.Data.Mode != update.mode {
+					t.Fatalf("update mode=%q, want %q", updated.Data.Mode, update.mode)
+				}
+			}
+			if !server.authService.IsModelAllowed(tokenHash, "gpt-4") || !server.authService.IsModelAllowed(tokenHash, "other") {
+				t.Fatal("empty deny list should allow all models")
+			}
+		})
+	}
+
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, path, map[string]any{"description": "invalid", "model_restriction_mode": "invalid"}))
+	server.HandleCreateAuthToken(c)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid mode create status=%d, want 400: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAdminAPI_CreateAuthToken_NegativeMaxConcurrency(t *testing.T) {
 	server := newInMemoryServer(t)
 

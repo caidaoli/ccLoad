@@ -107,8 +107,8 @@ func TestAuthService_IsModelAllowed(t *testing.T) {
 	t.Parallel()
 
 	s := &AuthService{
-		authTokenModels: map[string][]string{
-			"t1": {"GPT-4", "claude"},
+		authTokenModels: map[string]model.ModelRestriction{
+			"t1": mustModelRestriction(t, model.ModelRestrictionModeAllow, "GPT-4", "claude"),
 		},
 	}
 

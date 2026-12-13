@@ -575,6 +575,19 @@ func ensureAuthTokensChannelRestrictionMode(ctx context.Context, db *sql.DB, dia
 		"TEXT NOT NULL DEFAULT 'allow'")
 }
 
+/**
+ * @brief 为旧库补齐模型限制模式，保留现有令牌的白名单语义。
+ * @param ctx 迁移上下文。
+ * @param db 待迁移的数据库。
+ * @param dialect 数据库方言。
+ * @return 检查或添加列失败时返回错误。
+ */
+func ensureAuthTokensModelRestrictionMode(ctx context.Context, db *sql.DB, dialect Dialect) error {
+	return ensureColumn(ctx, db, dialect, "auth_tokens", "model_restriction_mode",
+		"VARCHAR(10) NOT NULL DEFAULT 'allow'",
+		"TEXT NOT NULL DEFAULT 'allow'")
+}
+
 // ensureAuthTokensCostLimit 确保auth_tokens表有费用限额字段（2026-01新增）
 func ensureAuthTokensCostLimit(ctx context.Context, db *sql.DB, dialect Dialect) error {
 	switch dialect {
@@ -741,6 +754,22 @@ func ensureChannelsScheduledCheckModel(ctx context.Context, db *sql.DB, dialect 
 	return ensureColumn(ctx, db, dialect, "channels", "scheduled_check_model",
 		"VARCHAR(191) NOT NULL DEFAULT ''",
 		"TEXT NOT NULL DEFAULT ''")
+}
+
+/**
+ * @brief 为旧渠道补齐默认关闭的连通性检测配置。
+ * @param ctx 迁移上下文。
+ * @param db 待迁移的数据库。
+ * @param dialect 数据库方言。
+ * @return 检查或添加任一列失败时返回错误。
+ */
+func ensureChannelsReachabilitySettings(ctx context.Context, db *sql.DB, dialect Dialect) error {
+	if err := ensureColumn(ctx, db, dialect, "channels", "reachability_enabled",
+		"TINYINT NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	return ensureColumn(ctx, db, dialect, "channels", "reachability_interval_minutes",
+		"INT NOT NULL DEFAULT 300", "INTEGER NOT NULL DEFAULT 300")
 }
 
 func ensureChannelsCustomRequestRules(ctx context.Context, db *sql.DB, dialect Dialect) error {

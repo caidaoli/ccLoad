@@ -1747,6 +1747,18 @@
               </div>
             </div>
             <p id="channelScheduledCheckScheduleHint" class="advanced-settings-inline-help" data-i18n="channels.scheduledCheckScheduleHint">按服务端时间，每天从开始时间按间隔执行至当天结束；错过的检测不补跑。</p>
+            <div id="channelReachabilityGroup" class="advanced-settings-scheduled-row" hidden>
+              <label class="form-label channel-editor-checkbox-label">
+                <input type="checkbox" id="channelReachabilityEnabled" aria-describedby="channelReachabilityHelp">
+                <span data-i18n="channels.reachability.enable">连通性检测</span>
+              </label>
+              <div class="advanced-settings-scheduled-field">
+                <label class="form-label" for="channelReachabilityIntervalMinutes" data-i18n="channels.scheduledCheckIntervalMinutes">检测间隔（分钟）</label>
+                <input id="channelReachabilityIntervalMinutes" class="form-input" type="number" min="1" max="1440" step="1" value="300" disabled aria-describedby="channelReachabilityIntervalMinutesError">
+                <small id="channelReachabilityIntervalMinutesError" class="advanced-settings-field-help" role="status" hidden></small>
+              </div>
+            </div>
+            <p id="channelReachabilityHelp" class="advanced-settings-inline-help" data-i18n="channels.reachability.help" hidden>检测接口能否连接，不调用模型。</p>
           </div>
           </section>
           <fieldset id="channelManagementGroup" class="channel-editor-section advanced-settings-management" data-editor-section="management" hidden>
@@ -1839,6 +1851,11 @@
                 <small id="channelManagementUserIDHint" class="advanced-settings-field-help" data-i18n="channels.management.userIDConfiguredHint" hidden>已配置用户 ID；更改管理凭据或面板地址后必须重新输入。</small>
                 <small id="channelManagementUserIDError" class="advanced-settings-management-error" role="status" hidden></small>
               </div>
+            </div>
+            <div id="channelManagementBalancePreviewField" class="advanced-settings-other-field" hidden>
+              <button type="button" id="channelManagementBalancePreviewBtn" class="btn btn-secondary btn-sm"
+                data-action="preview-channel-management-balance" data-i18n="channels.management.previewBalance">查询余额</button>
+              <small id="channelManagementBalancePreviewResult" class="advanced-settings-field-help" role="status" hidden></small>
             </div>
             <div id="channelManagementCheckinField" class="advanced-settings-management-checkin" hidden>
               <label class="form-label channel-editor-checkbox-label" for="channelManagementDailyCheckinEnabled">
@@ -2670,6 +2687,7 @@
                 <div class="ch-name-main"><strong title="{{name}}">{{name}}</strong>{{{nameMultiplierBadge}}}{{{oauthPlanBadge}}}</div>
               </div>
               <div class="ch-url-line"><span class="ch-url-text" title="{{url}}">{{url}}</span>{{{modelsHtml}}}</div>
+              <div data-reachability-channel-id="{{id}}" aria-live="polite">{{{reachabilityHtml}}}</div>
             </div>
           </div>
           <div class="ch-refresh-result-slot">{{{batchRefreshStatusHtml}}}</div>

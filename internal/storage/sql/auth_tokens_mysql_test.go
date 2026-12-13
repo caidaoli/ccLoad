@@ -100,7 +100,7 @@ func (r *foundRowsRows) Columns() []string {
 		"cost_used_microusd", "cost_limit_microusd",
 		"cost_daily_used_microusd", "cost_daily_limit_microusd", "cost_daily_period_start",
 		"cost_monthly_used_microusd", "cost_monthly_limit_microusd", "cost_monthly_period_start",
-		"allowed_models", "allowed_channel_ids", "channel_restriction_mode", "max_concurrency", "rpm_limit",
+		"allowed_models", "model_restriction_mode", "allowed_channel_ids", "channel_restriction_mode", "max_concurrency", "rpm_limit",
 	}
 }
 
@@ -153,6 +153,7 @@ func authTokenDriverValues(token *model.AuthToken) []driver.Value {
 		token.CostMonthlyLimitMicroUSD,
 		token.CostMonthlyPeriodStart,
 		`["gpt-4o"]`,
+		token.ModelRestrictionMode,
 		`[42]`,
 		mode,
 		token.MaxConcurrency,
@@ -189,17 +190,18 @@ func TestEnsureAuthToken_MySQLClientFoundRowsBackfillsExistingToken(t *testing.T
 	ctx := context.Background()
 	tokenHash := model.HashToken("client-found-rows-token")
 	existing := &model.AuthToken{
-		ID:                77,
-		Token:             tokenHash,
-		Description:       "existing restricted token",
-		CreatedAt:         time.Unix(1700000000, 0),
-		IsActive:          true,
-		SuccessCount:      3,
-		CostLimitMicroUSD: 5000,
-		AllowedModels:     []string{"gpt-4o"},
-		AllowedChannelIDs: []int64{42},
-		MaxConcurrency:    2,
-		RPMLimit:          12,
+		ID:                   77,
+		Token:                tokenHash,
+		Description:          "existing restricted token",
+		CreatedAt:            time.Unix(1700000000, 0),
+		IsActive:             true,
+		SuccessCount:         3,
+		CostLimitMicroUSD:    5000,
+		AllowedModels:        []string{"gpt-4o"},
+		ModelRestrictionMode: model.ModelRestrictionModeDeny,
+		AllowedChannelIDs:    []int64{42},
+		MaxConcurrency:       2,
+		RPMLimit:             12,
 	}
 	store := newFoundRowsTestStore(t, &foundRowsState{
 		tokenHash: tokenHash,
@@ -225,6 +227,7 @@ func TestEnsureAuthToken_MySQLClientFoundRowsBackfillsExistingToken(t *testing.T
 		token.CostLimitMicroUSD != existing.CostLimitMicroUSD ||
 		token.MaxConcurrency != existing.MaxConcurrency ||
 		token.RPMLimit != existing.RPMLimit ||
+		token.ModelRestrictionMode != model.ModelRestrictionModeDeny ||
 		len(token.AllowedModels) != 1 || token.AllowedModels[0] != "gpt-4o" ||
 		len(token.AllowedChannelIDs) != 1 || token.AllowedChannelIDs[0] != 42 {
 		t.Fatalf("token was not backfilled from existing row: %+v", token)

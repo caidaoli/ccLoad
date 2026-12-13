@@ -8,6 +8,7 @@ const {
   buildOAuthUsageStatusHtml,
   toggleOAuthUsageWindows,
   buildChannelHealthHtml,
+  buildChannelReachabilityHtml,
   buildChannelModelListHtml,
   buildChannelModelPopoverHtml,
   copyChannelModelName,
@@ -790,6 +791,110 @@ test('点击额度文字先确认，确认后才刷新对应渠道', async () =>
       if (descriptor) Object.defineProperty(global, name, descriptor);
       else delete global[name];
     }
+  }
+});
+
+test('点击连通性状态按渠道 ID 手动检测，并更新列表快照', async () => {
+  const handlers = {};
+  const requests = [];
+  const errors = [];
+  const reachability = { urls: [{
+    url: 'https://example.test', status: 'reachable', latency_ms: 156,
+    checked_at: '2026-12-13T04:11:00Z', consecutive_failures: 0
+  }] };
+  const channel = { id: 7, auth_type: 'api_key', reachability_enabled: true };
+  let readOnly = true;
+  let response = { success: true, data: reachability };
+  const globals = {
+    channels: [channel],
+    document: {
+      getElementById: () => ({ dataset: {}, addEventListener: (type, handler) => { handlers[type] = handler; } }),
+      querySelector: () => null,
+      addEventListener() {}
+    },
+    window: { t: key => key, showError: message => errors.push(message) },
+    isTokenChannelsReadOnly: () => readOnly,
+    fetchAPIWithAuth: async (url, options) => {
+      requests.push({ url, options });
+      return response;
+    }
+  };
+  const previous = new Map(Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(global, name)]));
+  Object.assign(global, globals);
+  try {
+    initChannelEventDelegation();
+    const button = { dataset: { action: 'check-channel-reachability', channelId: '7' } };
+    const click = async () => {
+      handlers.click({ target: { closest: selector => selector === '.channel-action-btn' ? button : null } });
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await click();
+    assert.deepEqual(requests, []);
+
+    readOnly = false;
+    await click();
+    assert.deepEqual(requests, [{ url: '/admin/channels/7/reachability', options: { method: 'POST' } }]);
+    assert.deepEqual(channel.reachability, reachability);
+
+    response = { success: false, error: 'upstream check failed' };
+    await click();
+    assert.deepEqual(errors, ['upstream check failed']);
+    assert.deepEqual(channel.reachability, reachability);
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(global, name, descriptor);
+      else delete global[name];
+    }
+  }
+});
+
+test('连通性状态区分部分可达和服务异常，且转义各 URL 的悬停详情', t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-13T04:13:00Z'));
+  const previousWindow = global.window;
+  const previousReadOnly = global.isTokenChannelsReadOnly;
+  let readOnly = false;
+  global.isTokenChannelsReadOnly = () => readOnly;
+  global.window = {
+    t: (key, { count, total, ms, status } = {}) => ({
+      pending: '待检测',
+      reachable: '可达',
+      partial: `${count}/${total} 可达`,
+      unavailable: '不可达',
+      service_error: '服务异常',
+      latency: `${ms} ms`,
+      failures: `连续失败 ${count} 次`,
+      longTerm: '持续不可达至少 3 天',
+      secondsAgo: `${count} 秒前`,
+      minutesAgo: `${count} 分钟前`,
+      checkStatus: `${status}。立即检测`,
+      checkNow: '立即检测'
+    })[key.split('.').at(-1)]
+  };
+  const channel = { id: 7, auth_type: 'api_key', reachability_enabled: true };
+  const latest = '2026-12-13T04:11:00Z';
+  const reachable = { url: 'https://reachable.test', status: 'reachable', latency_ms: 156, checked_at: latest };
+  const unavailable = {
+    url: 'https://unavailable.test/<url>', status: 'unavailable', latency_ms: 20, checked_at: latest,
+    consecutive_failures: 3, unavailable_since: '2026-12-10T04:13:00Z', error: 'Timeout "<reason>"'
+  };
+  const serviceError = { url: 'https://service.test', status: 'service_error', latency_ms: 100, checked_at: latest };
+
+  try {
+    assert.equal(buildChannelReachabilityHtml({ ...channel, reachability_enabled: false }), '');
+    assert.match(buildChannelReachabilityHtml(channel), /待检测/);
+    const render = (...urls) => buildChannelReachabilityHtml({ ...channel, reachability: { urls } });
+    assert.match(render(reachable), /可达 · 156 ms · 2 分钟前/);
+    assert.match(render(serviceError), /服务异常 · 2 分钟前/);
+    assert.match(render(unavailable), /不可达 · 连续失败 3 次 · 2 分钟前 · 持续不可达至少 3 天/);
+    const partial = render(reachable, { ...reachable, url: 'https://another.test' }, unavailable);
+    assert.match(partial, /aria-label="2\/3 可达 · 2 分钟前 · 持续不可达至少 3 天。立即检测"/);
+    assert.match(partial, /title="[^"]*https:\/\/unavailable.test\/&lt;url&gt;[^"]*Timeout &quot;&lt;reason&gt;&quot;/);
+    assert.doesNotMatch(partial, /<url>|<reason>/);
+    readOnly = true;
+    assert.doesNotMatch(render(reachable), /<button|立即检测/);
+  } finally {
+    global.window = previousWindow;
+    global.isTokenChannelsReadOnly = previousReadOnly;
   }
 });
 

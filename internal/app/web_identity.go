@@ -29,7 +29,10 @@ func WebIdentityFromContext(c *gin.Context) (WebIdentity, bool) {
 	return identity, ok
 }
 
-// HandleWebSession returns non-sensitive information about the current session.
+/**
+ * @brief 返回当前网页身份和令牌访问策略，供仪表盘展示与模型测试使用。
+ * @param c 已经过网页认证的会话请求。
+ */
 func (s *AuthService) HandleWebSession(c *gin.Context) {
 	identity, ok := WebIdentityFromContext(c)
 	if !ok {
@@ -59,13 +62,14 @@ func (s *AuthService) HandleWebSession(c *gin.Context) {
 		allowedModels = make([]string, 0)
 	}
 	RespondJSON(c, http.StatusOK, gin.H{
-		"show_channels":   !identity.HideChannels,
-		"role":            model.WebRoleAPIToken,
-		"auth_token_id":   token.ID,
-		"description":     token.Description,
-		"allowed_models":  allowedModels,
-		"cost_used_usd":   token.CostUsedUSD(),
-		"cost_limit_usd":  token.CostLimitUSD(),
-		"max_concurrency": token.MaxConcurrency,
+		"show_channels":          !identity.HideChannels,
+		"role":                   model.WebRoleAPIToken,
+		"auth_token_id":          token.ID,
+		"description":            token.Description,
+		"allowed_models":         allowedModels,
+		"model_restriction_mode": token.ModelRestrictionMode,
+		"cost_used_usd":          token.CostUsedUSD(),
+		"cost_limit_usd":         token.CostLimitUSD(),
+		"max_concurrency":        token.MaxConcurrency,
 	})
 }

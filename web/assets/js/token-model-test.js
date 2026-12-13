@@ -4,6 +4,7 @@
   if (root) root.TokenModelTest = api;
 })(typeof window !== 'undefined' ? window : null, function (root) {
   let allowedModels = [];
+  let modelRestrictionMode = 'allow';
 
   function normalizeProtocol(protocol) {
     return ['anthropic', 'openai', 'codex', 'gemini'].includes(protocol) ? protocol : 'openai';
@@ -32,10 +33,18 @@
     }
   }
 
-  function isModelAllowed(model, models) {
+  /**
+   * @brief 按会话的模型限制模式校验模型输入
+   * @param model 用户输入的模型名
+   * @param models 会话限制名单
+   * @param mode 白名单或黑名单模式
+   * @return 空名单或模型符合访问策略时为 true
+   */
+  function isModelAllowed(model, models, mode) {
     if (!Array.isArray(models) || models.length === 0) return true;
     const normalized = String(model || '').toLowerCase();
-    return models.some((item) => String(item || '').toLowerCase() === normalized);
+    const listed = models.some((item) => String(item || '').toLowerCase() === normalized);
+    return mode === 'deny' ? !listed : listed;
   }
 
   function setRunning(running) {
@@ -45,6 +54,10 @@
     button.textContent = running ? root.t('modelTest.testing') : root.t('modelTest.startTest');
   }
 
+  /**
+   * @brief 校验测试参数并通过会话代理发送请求
+   * @return 测试结束的 Promise
+   */
   async function runTest() {
     const protocol = document.getElementById('tokenModelTestProtocol').value;
     const model = document.getElementById('tokenModelTestModel').value.trim();
@@ -55,10 +68,10 @@
       root.showError(root.t('error.invalidInput'));
       return;
     }
-	if (!isModelAllowed(model, allowedModels)) {
-	  root.showError(root.t('modelTest.modelNotAllowed'));
-	  return;
-	}
+    if (!isModelAllowed(model, allowedModels, modelRestrictionMode)) {
+      root.showError(root.t('modelTest.modelNotAllowed'));
+      return;
+    }
 
     setRunning(true);
     output.textContent = root.t('common.loading');
@@ -83,6 +96,10 @@
     }
   }
 
+  /**
+   * @brief 初始化令牌测试表单，黑名单使用令牌可见的模型目录
+   * @return 表单初始化完成的 Promise
+   */
   async function init() {
     document.getElementById('modelTestCard').hidden = true;
     const card = document.getElementById('tokenModelTestCard');
@@ -90,13 +107,19 @@
 
     const session = await root.fetchDataWithAuth('/dashboard/session');
     const models = Array.isArray(session.allowed_models) ? session.allowed_models : [];
-	allowedModels = models;
+    allowedModels = models;
+    modelRestrictionMode = session.model_restriction_mode;
     const input = document.getElementById('tokenModelTestModel');
     const datalist = document.getElementById('tokenModelTestModels');
     let choices = models;
     if (choices.length === 0) {
       const modelData = await root.fetchDataWithAuth('/dashboard/models?range=this_month');
       choices = Array.isArray(modelData.models) ? modelData.models : [];
+    } else if (modelRestrictionMode === 'deny') {
+      const response = await root.fetchWithAuth('/dashboard/v1/models');
+      if (!response.ok) throw new Error(`${root.t('error.requestFailed')} (HTTP ${response.status})`);
+      const { data } = await response.json();
+      choices = data.map(({ id }) => id);
     }
     datalist.innerHTML = '';
     choices.forEach((model) => {

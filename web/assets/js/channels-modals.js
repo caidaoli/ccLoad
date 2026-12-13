@@ -471,6 +471,7 @@ function initChannelEditorActions() {
         'channel-editor-nav': (actionTarget) => revealChannelEditorSection(actionTarget?.dataset?.editorSectionTarget || ''),
         'probe-channel-websocket': (actionTarget) => detectChannelWebsocketSupport(actionTarget),
         'login-channel-management': () => invokeChannelEditorAction('loginManagementAccount'),
+        'preview-channel-management-balance': () => invokeChannelEditorAction('previewManagementBalance'),
         'add-custom-rule': (actionTarget) => invokeChannelEditorAction('addCustomRule', actionTarget?.dataset?.customRulesTarget || ''),
         'remove-custom-rule': (actionTarget) => invokeChannelEditorAction('removeCustomRule', actionTarget?.dataset?.customRulesTarget || '', Number(actionTarget?.dataset?.customRulesIndex || '-1')),
         'close-custom-rules-help': () => invokeChannelEditorAction('closeCustomRulesHelp'),
@@ -666,6 +667,7 @@ async function showAddModal(authType = 'api_key', channelPreset = '', apiKey = '
   document.getElementById('channelScheduledCheckModel').value = '';
   document.getElementById('channelScheduledCheckIntervalMinutes').value = '300';
   document.getElementById('channelScheduledCheckStartTime').value = '00:00';
+  setChannelReachabilityFields();
 	await ensureProtocolTransformModeCombobox('auto');
 
   redirectTableData = editingChannelAuthType === 'system_one' && preset ? [{ model: 'decision-auto', redirect_model: preset.model }] : [];
@@ -802,6 +804,7 @@ async function editChannel(id, { copy = false } = {}) {
   document.getElementById('channelScheduledCheckModel').value = channel.scheduled_check_model || '';
   document.getElementById('channelScheduledCheckIntervalMinutes').value = channel.scheduled_check_interval_minutes ?? 300;
   document.getElementById('channelScheduledCheckStartTime').value = channel.scheduled_check_start_time ?? '00:00';
+  setChannelReachabilityFields(channel);
   const retryOtherKeysCheckbox = document.getElementById('channelRetryOtherKeysOnFailure');
   if (retryOtherKeysCheckbox) retryOtherKeysCheckbox.checked = !!channel.retry_other_keys_on_failure;
   const sameChannelRetriesInput = document.getElementById('channelSameChannelRetries');
@@ -928,6 +931,7 @@ async function closeModal() {
   document.getElementById('channelModal').classList.remove('show');
   clearChannelRequiredFieldMarks();
   invokeChannelEditorAction('discardAdvancedSettingsDraft');
+  invokeChannelEditorAction('clearManagementBalancePreview');
   editingChannelId = null;
   channelEditorETag = null;
   copyingChannelId = null;
@@ -1116,6 +1120,48 @@ function validateChannelScheduledCheckSchedule() {
   return true;
 }
 
+/**
+ * @brief 回填当前渠道的连通性检测设置，旧渠道采用新建默认值。
+ * @param channel 编辑或复制时的源渠道，新建时为空。
+ */
+function setChannelReachabilityFields(channel) {
+  const supported = editingChannelAuthType === 'api_key';
+  document.getElementById('channelReachabilityGroup').hidden = !supported;
+  document.getElementById('channelReachabilityHelp').hidden = !supported;
+  document.getElementById('channelReachabilityEnabled').checked = supported && channel?.reachability_enabled === true;
+  const interval = document.getElementById('channelReachabilityIntervalMinutes');
+  interval.disabled = !supported;
+  interval.value = channel?.reachability_interval_minutes ?? 300;
+  interval.removeAttribute('aria-invalid');
+  document.getElementById('channelReachabilityIntervalMinutesError').hidden = true;
+}
+
+/**
+ * @brief 读取并校验 API Key 渠道的连通性检测字段。
+ * @return 保存字段对象。其他认证类型省略字段，校验失败时返回 null 并显示错误。
+ */
+function collectChannelReachabilitySettings() {
+  if (editingChannelAuthType !== 'api_key') return {};
+
+  const interval = document.getElementById('channelReachabilityIntervalMinutes');
+  const minutes = Number(interval.value);
+  const valid = Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440;
+  const error = document.getElementById('channelReachabilityIntervalMinutesError');
+  error.hidden = valid;
+  if (!valid) {
+    error.textContent = window.t('channels.scheduledCheckIntervalInvalid');
+    revealChannelEditorSection('schedule');
+    interval.setAttribute('aria-invalid', 'true');
+    interval.focus();
+    return null;
+  }
+  interval.removeAttribute('aria-invalid');
+  return {
+    reachability_enabled: document.getElementById('channelReachabilityEnabled').checked,
+    reachability_interval_minutes: minutes
+  };
+}
+
 // 必填项按编辑器分区顺序排列；标签复用分区可见文案（去掉末尾的必填星号）
 const CHANNEL_REQUIRED_FIELDS = [
   { field: 'name', section: 'basic', labelKey: 'channels.channelName', element: () => document.getElementById('channelName') },
@@ -1193,6 +1239,8 @@ async function saveChannel(event) {
     return;
   }
   if (!validateChannelScheduledCheckSchedule()) return;
+  const reachability = collectChannelReachabilitySettings();
+  if (!reachability) return;
   if (invokeChannelEditorAction('commitAdvancedSettingsDraft') === false) return;
 
   const cooldownRuleErrors = invokeChannelEditorAction('validateCooldownDetectionRulesForSubmit');
@@ -1258,6 +1306,7 @@ async function saveChannel(event) {
     scheduled_check_model: document.getElementById('channelScheduledCheckModel').value.trim(),
     scheduled_check_interval_minutes: Number(document.getElementById('channelScheduledCheckIntervalMinutes').value),
     scheduled_check_start_time: document.getElementById('channelScheduledCheckStartTime').value.trim(),
+    ...reachability,
     custom_request_rules: invokeChannelEditorAction('collectCustomRulesForSubmit') || null,
     cooldown_detection_rules: invokeChannelEditorAction('collectCooldownDetectionRulesForSubmit') || null,
     proxy_url: (document.getElementById('channelProxyURL')?.value || '').trim(),
@@ -2385,6 +2434,7 @@ async function copyChannel(id, name) {
   document.getElementById('channelScheduledCheckModel').value = channel.scheduled_check_model || '';
   document.getElementById('channelScheduledCheckIntervalMinutes').value = channel.scheduled_check_interval_minutes ?? 300;
   document.getElementById('channelScheduledCheckStartTime').value = channel.scheduled_check_start_time ?? '00:00';
+  setChannelReachabilityFields(channel);
   const proxyUrlInput = document.getElementById('channelProxyURL');
   if (proxyUrlInput) proxyUrlInput.value = channel.proxy_url || '';
   const availableTimeStart = document.getElementById('channelAvailableTimeStart');

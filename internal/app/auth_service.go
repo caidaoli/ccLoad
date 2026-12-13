@@ -23,14 +23,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// AuthService 认证和授权服务
-// 职责：处理所有认证和授权相关的业务逻辑
-// - Token 认证（管理界面动态令牌）
-// - API 认证（数据库驱动的访问令牌）
-// - 登录/登出处理
-// - 速率限制（防暴力破解）
-//
-// 遵循 SRP 原则：仅负责认证授权，不涉及代理、日志、管理 API
+/**
+ * @brief 管理 Web 会话和 API 令牌的认证、访问策略与使用限额。
+ */
 type AuthService struct {
 	apiTokenLoginEnabled bool
 	apiTokenShowChannels bool
@@ -48,7 +43,7 @@ type AuthService struct {
 	authTokens          map[string]int64                    // Token哈希 → 过期时间(Unix毫秒，0=永不过期)
 	authTokenIDs        map[string]int64                    // Token哈希 → Token ID 映射（用于日志记录，2025-12新增）
 	authTokenHashes     map[int64]string                    // Token ID → Token哈希（Web会话绑定代理身份）
-	authTokenModels     map[string][]string                 // Token哈希 → 允许的模型列表（2026-01新增）
+	authTokenModels     map[string]model.ModelRestriction   ///< 按令牌哈希保存模型访问策略，仅记录有限制的令牌。
 	authTokenChannels   map[string]model.ChannelRestriction // Token哈希 → 已校验的渠道限制策略
 	authTokenCostLimits map[string]tokenCostLimit           // Token哈希 → 费用限额状态（仅限额>0的令牌）
 	authTokenMaxConns   map[string]int                      // Token哈希 → 最大并发请求数（0=无限制）
@@ -152,8 +147,15 @@ var authPasswordHashCost = bcrypt.DefaultCost
 
 const authTokenReloadInterval = 30 * time.Second
 
-// NewAuthService 创建认证服务实例
-// 初始化时自动从数据库加载 API 访问令牌和 Web 会话。
+/**
+ * @brief 创建认证服务并从存储加载 API 令牌和 Web 会话。
+ * @param password 管理员密码，初始化后以哈希保存。
+ * @param loginRateLimiter 管理员登录速率限制器。
+ * @param store 持久化 API 令牌与 Web 会话的存储。
+ * @param webConfig 可选的 Web 登录与展示设置。
+ * @return 已初始化的认证服务。
+ * @note 密码哈希失败时退出进程。
+ */
 func NewAuthService(
 	password string,
 	loginRateLimiter *util.LoginRateLimiter,
@@ -172,7 +174,7 @@ func NewAuthService(
 		authTokens:             make(map[string]int64),
 		authTokenIDs:           make(map[string]int64),
 		authTokenHashes:        make(map[int64]string),
-		authTokenModels:        make(map[string][]string),
+		authTokenModels:        make(map[string]model.ModelRestriction),
 		authTokenChannels:      make(map[string]model.ChannelRestriction),
 		authTokenCostLimits:    make(map[string]tokenCostLimit),
 		authTokenMaxConns:      make(map[string]int),
@@ -875,6 +877,11 @@ func (s *AuthService) reloadAuthTokensAndRecordStateLocked() error {
 	return nil
 }
 
+/**
+ * @brief 读取活动令牌并原子替换访问策略和使用限额快照。
+ * @return 读取、校验或撤销会话失败时返回错误，否则为 nil。
+ * @note 调用方持有 authTokensRefreshMu。
+ */
 func (s *AuthService) reloadAuthTokensLocked() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -889,7 +896,7 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 	newTokens := make(map[string]int64, len(tokens))
 	newTokenIDs := make(map[string]int64, len(tokens))
 	newTokenHashes := make(map[int64]string, len(tokens))
-	newTokenModels := make(map[string][]string, len(tokens))
+	newTokenModels := make(map[string]model.ModelRestriction, len(tokens))
 	newTokenChannels := make(map[string]model.ChannelRestriction, len(tokens))
 	newTokenCostLimits := make(map[string]tokenCostLimit, len(tokens))
 	newTokenMaxConns := make(map[string]int, len(tokens))
@@ -906,9 +913,12 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 		newTokens[t.Token] = expiresAt
 		newTokenIDs[t.Token] = t.ID
 		newTokenHashes[t.ID] = t.Token
-		// 只有有限制时才存储（节省内存）
-		if len(t.AllowedModels) > 0 {
-			newTokenModels[t.Token] = t.AllowedModels
+		modelRestriction, err := model.NewModelRestriction(t.ModelRestrictionMode, t.AllowedModels)
+		if err != nil {
+			return fmt.Errorf("invalid auth token %d: %w", t.ID, err)
+		}
+		if modelRestriction.Restricted() {
+			newTokenModels[t.Token] = modelRestriction
 		}
 		channelRestriction, err := t.ChannelRestriction()
 		if err != nil {
@@ -1036,48 +1046,47 @@ func (s *AuthService) revokeWebSessions(tokenIDs []int64) error {
 	return nil
 }
 
-func (s *AuthService) getAllowedModelSet(tokenHash string) (map[string]struct{}, bool) {
+/**
+ * @brief 取得当前令牌的模型限制快照。
+ * @param tokenHash 认证令牌哈希。
+ * @return 可并发读取的不可变策略，令牌未配置列表时返回零值。
+ */
+func (s *AuthService) getModelRestriction(tokenHash string) model.ModelRestriction {
 	s.authTokensMux.RLock()
-	allowedModels, hasRestriction := s.authTokenModels[tokenHash]
+	restriction := s.authTokenModels[tokenHash]
 	s.authTokensMux.RUnlock()
-
-	if !hasRestriction || len(allowedModels) == 0 {
-		return nil, false
-	}
-
-	allowedSet := make(map[string]struct{}, len(allowedModels))
-	for _, model := range allowedModels {
-		allowedSet[strings.ToLower(model)] = struct{}{}
-	}
-	return allowedSet, true
+	return restriction
 }
 
-// FilterAllowedModels 按 token 的模型限制过滤候选模型列表。
-// 无限制时原样返回，保持“模型列表可见性”和“实际请求可用性”使用同一套规则。
+/**
+ * @brief 以令牌模型访问策略过滤目录，保留候选模型顺序。
+ * @param tokenHash 认证令牌哈希。
+ * @param models 候选公开模型名。
+ * @return 允许访问的模型，无限制时原样返回 models。
+ */
 func (s *AuthService) FilterAllowedModels(tokenHash string, models []string) []string {
-	allowedSet, hasRestriction := s.getAllowedModelSet(tokenHash)
-	if !hasRestriction || len(models) == 0 {
+	restriction := s.getModelRestriction(tokenHash)
+	if !restriction.Restricted() || len(models) == 0 {
 		return models
 	}
 
 	filtered := make([]string, 0, len(models))
-	for _, model := range models {
-		if _, ok := allowedSet[strings.ToLower(model)]; ok {
-			filtered = append(filtered, model)
+	for _, name := range models {
+		if restriction.Allows(name) {
+			filtered = append(filtered, name)
 		}
 	}
 	return filtered
 }
 
-// IsModelAllowed 检查令牌是否允许访问指定模型
-// 如果令牌没有模型限制，返回 true
-func (s *AuthService) IsModelAllowed(tokenHash, model string) bool {
-	allowedSet, hasRestriction := s.getAllowedModelSet(tokenHash)
-	if !hasRestriction {
-		return true // 无限制
-	}
-	_, ok := allowedSet[strings.ToLower(model)]
-	return ok
+/**
+ * @brief 按照令牌的模型访问策略检查实际请求。
+ * @param tokenHash 认证令牌哈希。
+ * @param name 已解析的公开模型名。
+ * @return 模型符合策略或令牌未配置限制时为 true。
+ */
+func (s *AuthService) IsModelAllowed(tokenHash, name string) bool {
+	return s.getModelRestriction(tokenHash).Allows(name)
 }
 
 func (s *AuthService) getChannelRestriction(tokenHash string) (model.ChannelRestriction, bool) {

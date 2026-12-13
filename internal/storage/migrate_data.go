@@ -690,30 +690,42 @@ func validateJSONColumn(ctx context.Context, db *sql.DB, table, col string, pars
 	return nil
 }
 
-func validateAuthTokensChannelRestrictionMode(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT id, channel_restriction_mode FROM auth_tokens`)
+/**
+ * @brief 确保数据库中的令牌渠道限制和模型限制可解释为白名单或黑名单。
+ * @param ctx 迁移上下文。
+ * @param db 待迁移的数据库。
+ * @return 读取失败或遇到无效限制模式时返回错误，并标明无效令牌和列。
+ */
+func validateAuthTokensRestrictionModes(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT id, channel_restriction_mode, model_restriction_mode FROM auth_tokens`)
 	if err != nil {
-		return fmt.Errorf("query auth_tokens.channel_restriction_mode: %w", err)
+		return fmt.Errorf("query auth token restriction modes: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
 		var id int64
-		var mode string
-		if err := rows.Scan(&id, &mode); err != nil {
-			return fmt.Errorf("scan auth_tokens.channel_restriction_mode: %w", err)
+		var channelMode, modelMode string
+		if err := rows.Scan(&id, &channelMode, &modelMode); err != nil {
+			return fmt.Errorf("scan auth token restriction modes: %w", err)
 		}
-		if _, err := model.NormalizeChannelRestrictionMode(mode); err != nil {
+		if _, err := model.NormalizeChannelRestrictionMode(channelMode); err != nil {
 			return fmt.Errorf(
 				"auth_tokens.channel_restriction_mode invalid: id=%d value=%q: %w (fix: set channel_restriction_mode to 'allow' or 'deny')",
 				id,
-				mode,
+				channelMode,
 				err,
+			)
+		}
+		if _, err := model.NormalizeModelRestrictionMode(modelMode); err != nil {
+			return fmt.Errorf(
+				"auth_tokens.model_restriction_mode invalid: id=%d value=%q: %w (fix: set model_restriction_mode to 'allow' or 'deny')",
+				id, modelMode, err,
 			)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate auth_tokens.channel_restriction_mode: %w", err)
+		return fmt.Errorf("iterate auth token restriction modes: %w", err)
 	}
 	return nil
 }

@@ -3375,8 +3375,8 @@ func TestProxy_AnthropicCountTokensTokenRestrictionsUseLocalEstimate(t *testing.
 		name     string
 		restrict func(t *testing.T, env *proxyTestEnv, tokenHash string, channelID int64)
 	}{
-		{name: "model whitelist", restrict: func(_ *testing.T, env *proxyTestEnv, tokenHash string, _ int64) {
-			env.server.authService.authTokenModels[tokenHash] = []string{"claude-opus-4-6"}
+		{name: "model whitelist", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, _ int64) {
+			env.server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, "claude-opus-4-6")
 		}},
 		{name: "channel restriction", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, channelID int64) {
 			env.server.authService.authTokenChannels[tokenHash] = mustChannelRestriction(t, model.ChannelRestrictionModeDeny, channelID)
@@ -12137,12 +12137,12 @@ func TestDashboardProxy_UsesBoundTokenAndStreams(t *testing.T) {
 
 func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 	t.Parallel()
-	t.Run("model", func(t *testing.T) {
+	t.Run("model blacklist", func(t *testing.T) {
 		var hits atomic.Int64
 		upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			hits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"must-not-run"}`))
+			_, _ = w.Write([]byte(`{"id":"allowed-model","choices":[{"message":{"content":"ok"}}]}`))
 		}))
 		defer upstream.Close()
 
@@ -12150,12 +12150,57 @@ func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 			{name: "model-restricted", models: "allowed-model,blocked-model"},
 		}, map[int]string{0: upstream.URL})
 		webSession := createDashboardSession(t, env, "sk-dashboard-model-owner", &model.AuthToken{
-			Description:   "model restricted",
-			AllowedModels: []string{"allowed-model"},
+			Description:          "model restricted",
+			AllowedModels:        []string{"BLOCKED-MODEL"},
+			ModelRestrictionMode: model.ModelRestrictionModeDeny,
 		})
 
+		for _, tc := range []struct {
+			path             string
+			anthropicVersion string
+			want             string
+		}{
+			{path: "/dashboard/v1/models", want: "allowed-model"},
+			{path: "/v1/models", anthropicVersion: "2023-06-01", want: "allowed-model"},
+			{path: "/v1beta/models", want: "models/allowed-model"},
+		} {
+			catalogRequest := newRequest(http.MethodGet, tc.path, nil)
+			if tc.path == "/dashboard/v1/models" {
+				catalogRequest.Header.Set("Authorization", "Bearer "+webSession)
+			} else {
+				catalogRequest.Header.Set("Authorization", "Bearer sk-dashboard-model-owner")
+			}
+			if tc.anthropicVersion != "" {
+				catalogRequest.Header.Set("anthropic-version", tc.anthropicVersion)
+			}
+			catalogResponse := httptest.NewRecorder()
+			env.engine.ServeHTTP(catalogResponse, catalogRequest)
+			if catalogResponse.Code != http.StatusOK {
+				t.Fatalf("%s status=%d, want 200: %s", tc.path, catalogResponse.Code, catalogResponse.Body.String())
+			}
+			var catalog struct {
+				Data []struct {
+					ID string `json:"id"`
+				} `json:"data"`
+				Models []struct {
+					Name string `json:"name"`
+				} `json:"models"`
+			}
+			mustUnmarshalJSON(t, catalogResponse.Body.Bytes(), &catalog)
+			var names []string
+			for _, entry := range catalog.Data {
+				names = append(names, entry.ID)
+			}
+			for _, entry := range catalog.Models {
+				names = append(names, entry.Name)
+			}
+			if len(names) != 1 || names[0] != tc.want {
+				t.Fatalf("%s models=%v, want only %q", tc.path, names, tc.want)
+			}
+		}
+
 		w := doProxyRequest(t, env.engine, "/dashboard/v1/chat/completions", map[string]any{
-			"model":    "blocked-model",
+			"model":    "blocked-model(high)",
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		}, map[string]string{"Authorization": "Bearer " + webSession})
 		if w.Code != http.StatusForbidden {
@@ -12163,6 +12208,13 @@ func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 		}
 		if hits.Load() != 0 {
 			t.Fatalf("disallowed model reached upstream %d times", hits.Load())
+		}
+		w = doProxyRequest(t, env.engine, "/dashboard/v1/chat/completions", map[string]any{
+			"model":    "allowed-model",
+			"messages": []map[string]string{{"role": "user", "content": "hi"}},
+		}, map[string]string{"Authorization": "Bearer " + webSession})
+		if w.Code != http.StatusOK || hits.Load() != 1 {
+			t.Fatalf("allowed model status=%d hits=%d, want 200 and one upstream request: %s", w.Code, hits.Load(), w.Body.String())
 		}
 	})
 
@@ -20707,7 +20759,7 @@ func TestProxy_ModelNotAllowed_Returns403(t *testing.T) {
 	// 限制 token 只能使用 gpt-3.5-turbo
 	tokenHash := model.HashToken("test-api-key")
 	env.server.authService.authTokensMux.Lock()
-	env.server.authService.authTokenModels[tokenHash] = []string{"gpt-3.5-turbo"}
+	env.server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, "gpt-3.5-turbo")
 	env.server.authService.authTokensMux.Unlock()
 
 	w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{

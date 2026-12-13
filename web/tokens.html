@@ -351,6 +351,10 @@
 
           <div id="tokenRestrictionPaneModels" class="token-restriction-pane" role="tabpanel" aria-labelledby="tokenRestrictionTabModels">
             <div class="token-restriction-toolbar">
+              <div class="token-segmented" role="group" data-i18n-aria-label="tokens.modelModeTitle" aria-label="模型限制模式">
+                <button type="button" class="token-segmented__btn active" aria-pressed="true" data-action="set-model-restriction-mode" data-mode="allow" data-i18n="tokens.channelModeAllow">白名单</button>
+                <button type="button" class="token-segmented__btn" aria-pressed="false" data-action="set-model-restriction-mode" data-mode="deny" data-i18n="tokens.channelModeDeny">黑名单</button>
+              </div>
               <input type="search" id="allowedModelFilterInput" class="form-input token-restriction-search"
                 data-i18n-placeholder="tokens.searchSelectedModels" placeholder="搜索已选模型..."
                 data-input-action="filter-allowed-models">
@@ -413,7 +417,7 @@
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <input type="text" id="modelSearchInput" class="form-input" data-i18n-placeholder="tokens.searchModelPlaceholder" placeholder="搜索模型..." data-input-action="filter-available-models">
+          <input type="search" id="modelSearchInput" class="form-input" data-i18n-placeholder="tokens.searchModelPlaceholder" placeholder="搜索模型..." data-input-action="filter-available-models">
         </div>
         <div id="selectAllContainer">
           <label class="model-select-all-label">
@@ -422,12 +426,14 @@
             <span id="visibleModelsCount"></span>
           </label>
         </div>
-        <div id="availableModelsContainer" class="scroll-pane scroll-pane--sm">
+        <div id="availableModelsContainer" class="scroll-pane scroll-pane--sm" role="group"
+          aria-labelledby="modelSelectModalTitle" aria-describedby="modelSelectRangeHint">
           <!-- 动态渲染可选模型列表 -->
         </div>
-        <div class="model-select-summary">
+        <div class="model-select-summary" aria-live="polite">
           <span data-i18n="tokens.selectedPrefix">已选择</span> <span id="selectedModelsCount">0</span> <span data-i18n="tokens.selectedSuffix">个模型</span>
         </div>
+        <p id="modelSelectRangeHint" class="token-form-hint" data-i18n="tokens.selectModelRangeHint">按住 Shift 点击，可批量选中或取消当前列表中的一段模型。</p>
       </div>
       <div class="modal-footer">
         <button type="button" data-action="close-model-select-modal" class="btn btn-secondary" data-i18n="common.cancel">取消</button>

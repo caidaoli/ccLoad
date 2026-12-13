@@ -698,8 +698,8 @@ func (s *Server) executeResponsesWebsocketTurn(
 	// 仅非 auto 后缀跳过判断，请求体中本轮或继承的等级都允许自动改写。
 	reasoningModel := requestedModel
 	// 多模态回退：按完整 transcript 检测。一旦某轮带图，历史里会一直留着这张图，
-	// 用完整体检测才能让后续每一轮的判定保持稳定。改写必须在 Token 白名单
-	// （:431 modelName）与候选选择之前，与 HTTP 入口同契约。
+	// 用完整体检测才能让后续每一轮的判定保持稳定。改写必须在令牌模型权限校验
+	// 和候选选择之前，与 HTTP 入口同契约。
 	if fallback := s.multimodalFallbackModel(requestedModel, requestHasNonTextContent(protocol.Codex, requestBody)); fallback != "" {
 		requestedModel = fallback
 	}

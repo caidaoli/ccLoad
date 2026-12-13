@@ -25,6 +25,28 @@ var ErrChannelNotFound = errors.New("not found")
 var ErrChannelEditConflict = errors.New("channel edit conflict")
 
 /**
+ * @brief 新建渠道未指定检测间隔时使用的分钟数。
+ */
+const DefaultReachabilityIntervalMinutes = 300
+
+/**
+ * @brief 校验渠道连通性检测的开关和间隔。
+ * @param authType 已归一化的渠道认证类型。
+ * @param enabled 是否启用检测。
+ * @param minutes 两次计划检测间隔的分钟数。
+ * @return 启用时认证类型不受支持或分钟数不在 1–1440 内则返回错误。
+ */
+func ValidateReachabilitySettings(authType string, enabled bool, minutes int) error {
+	if enabled && authType != AuthTypeAPIKey {
+		return errors.New("reachability_enabled is only supported for api_key channels")
+	}
+	if minutes < 1 || minutes > 1440 {
+		return errors.New("reachability_interval_minutes must be an integer between 1 and 1440")
+	}
+	return nil
+}
+
+/**
  * @brief Accio 账号额度窗口在模型冷却表中的保留键；普通模型名禁止换行。
  */
 const AccioQuotaWindowModel = "\n"
@@ -718,7 +740,9 @@ const MaxRoutingWeight = 10000
 // MaxSameChannelRetries 是渠道级同渠道原地重试次数上限。
 const MaxSameChannelRetries = 10
 
-// Config 渠道配置
+/**
+ * @brief 渠道配置及选路快照。
+ */
 type Config struct {
 	// AntigravityCredits is request-local; never accepted or persisted by admin APIs.
 	AntigravityCredits            bool        `json:"-"`
@@ -738,6 +762,8 @@ type Config struct {
 	ScheduledCheckModel           string      `json:"scheduled_check_model"`
 	ScheduledCheckIntervalMinutes int         `json:"scheduled_check_interval_minutes"`
 	ScheduledCheckStartTime       string      `json:"scheduled_check_start_time"`
+	ReachabilityEnabled           bool        `json:"reachability_enabled"`          ///< 是否检测普通 API Key 渠道的连通性。
+	ReachabilityIntervalMinutes   int         `json:"reachability_interval_minutes"` ///< 连通性检查的间隔，单位为分钟。
 
 	// 模型配置（统一管理模型和重定向）
 	ModelEntries []ModelEntry `json:"models"`
@@ -801,9 +827,23 @@ type Config struct {
 	indexMu    sync.RWMutex             `json:"-"` // 保护索引的并发访问
 }
 
-// Clone 返回 Config 的深拷贝。
-// 拷贝所有可变字段，
-// 重置懒加载索引（modelIndex + indexMu），避免共享 sync.RWMutex 与指向旧 slice 的 map。
+/**
+ * @brief 为程序内部新构建的渠道填充连通性检测间隔并校验。
+ * @param authType 已确认且归一化的实际认证类型。
+ * @return 启用时认证类型不受支持或分钟数超出范围则返回错误。
+ * @note 修改接收者中的零值间隔；管理入口在此之前校验用户显式提交的零值。
+ */
+func (c *Config) NormalizeReachabilitySettings(authType string) error {
+	if c.ReachabilityIntervalMinutes == 0 {
+		c.ReachabilityIntervalMinutes = DefaultReachabilityIntervalMinutes
+	}
+	return ValidateReachabilitySettings(authType, c.ReachabilityEnabled, c.ReachabilityIntervalMinutes)
+}
+
+/**
+ * @brief 复制渠道配置并在副本中重新建立懒加载索引。
+ * @return 独立的配置副本；接收者为空时返回 nil。
+ */
 func (c *Config) Clone() *Config {
 	if c == nil {
 		return nil
@@ -826,6 +866,8 @@ func (c *Config) Clone() *Config {
 		ScheduledCheckModel:           c.ScheduledCheckModel,
 		ScheduledCheckIntervalMinutes: c.ScheduledCheckIntervalMinutes,
 		ScheduledCheckStartTime:       c.ScheduledCheckStartTime,
+		ReachabilityEnabled:           c.ReachabilityEnabled,
+		ReachabilityIntervalMinutes:   c.ReachabilityIntervalMinutes,
 		CooldownUntil:                 c.CooldownUntil,
 		CooldownDurationMs:            c.CooldownDurationMs,
 		DailyCostLimit:                c.DailyCostLimit,

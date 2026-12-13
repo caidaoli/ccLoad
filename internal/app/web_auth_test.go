@@ -31,11 +31,12 @@ func TestAPITokenLoginCreatesScopedWebSession(t *testing.T) {
 
 	plainToken := "sk-dashboard-owner"
 	authToken := &model.AuthToken{
-		Token:         model.HashToken(plainToken),
-		Description:   "dashboard owner",
-		CreatedAt:     time.Now(),
-		IsActive:      true,
-		AllowedModels: []string{"gpt-5.6"},
+		Token:                model.HashToken(plainToken),
+		Description:          "dashboard owner",
+		CreatedAt:            time.Now(),
+		IsActive:             true,
+		AllowedModels:        []string{"gpt-5.6"},
+		ModelRestrictionMode: model.ModelRestrictionModeDeny,
 	}
 	if err := store.CreateAuthToken(context.Background(), authToken); err != nil {
 		t.Fatalf("create auth token: %v", err)
@@ -96,6 +97,7 @@ func TestAPITokenLoginCreatesScopedWebSession(t *testing.T) {
 		Role          model.WebRole `json:"role"`
 		Description   string        `json:"description"`
 		AllowedModels []string      `json:"allowed_models"`
+		Mode          string        `json:"model_restriction_mode"`
 		Token         string        `json:"token"`
 	}
 	mustUnmarshalAPIResponseData(t, sessionW.Body.Bytes(), &sessionData)
@@ -104,6 +106,9 @@ func TestAPITokenLoginCreatesScopedWebSession(t *testing.T) {
 	}
 	if len(sessionData.AllowedModels) != 1 || sessionData.AllowedModels[0] != "gpt-5.6" {
 		t.Fatalf("allowed models=%v, want [gpt-5.6]", sessionData.AllowedModels)
+	}
+	if sessionData.Mode != "deny" {
+		t.Fatalf("model restriction mode=%q, want deny", sessionData.Mode)
 	}
 	if sessionData.Token != "" {
 		t.Fatal("session endpoint exposed token material")

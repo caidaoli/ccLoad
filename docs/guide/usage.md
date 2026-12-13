@@ -345,7 +345,15 @@ In channel management, click **Add → Vertex** and upload or paste a Google Clo
 
 In channel management, click **Add → OpenCode** and choose Zen or Zen Go. The URL is prefilled (`https://opencode.ai/zen` or `https://opencode.ai/zen/go`); enter an OpenCode API key, then fetch or configure models. OpenCode serves different protocols per model, so ccLoad probes them and remembers which protocol works for each model. Zen Go channel cards can refresh quota windows.
 
+### Endpoint reachability
+
+Enable **Endpoint reachability check** on an API-key channel to see status below its name and URL. Hover for details or click to check now. Checks are off by default and run every 1–1440 minutes (default 300), independently of scheduled model tests. Each HEAD request uses the channel proxy, omits credentials and query parameters, and makes no inference call.
+
+Any HTTP response, including 403 or 404, confirms connectivity. A 5xx response indicates a service error. Three consecutive network failures temporarily remove the address from normal routing. If every enabled address fails, the channel enters cooldown and the existing all-cooled fallback setting applies. Recovery clears only the connectivity cooldown. Three days offline triggers a warning without disabling the channel. Probe history resets on restart.
+
 ### Management Account (API-Key Channels)
+
+Click **Check balance** before saving to query a draft account without a model or inference key. Use the panel URL and management credentials, including the New API user ID if required. Sub2API accepts an active login session or account credentials. This preview does not save the draft.
 
 API-key channels can optionally bind an upstream management account for balance queries and daily check-ins. In the channel editor, open **Advanced → Management Account**, choose a profile, and enter the upstream credentials:
 

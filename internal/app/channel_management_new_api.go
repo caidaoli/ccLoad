@@ -29,9 +29,12 @@ type newAPIResponse[T any] struct {
 	Data    T      `json:"data"`
 }
 
+/**
+ * @brief New API 自助账户接口的余额字段。
+ */
 type newAPIUserSelf struct {
 	ID        int64  `json:"id"`
-	Quota     int64  `json:"quota"`
+	Quota     *int64 `json:"quota"` ///< nil 表示上游遗漏余额，不能当成零余额。
 	UsedQuota *int64 `json:"used_quota"`
 }
 type newAPIStatus struct {
@@ -55,6 +58,15 @@ type newAPIRawResponse struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+/**
+ * @brief 使用管理令牌查询 New API 账户的剩余配额。
+ * @param ctx 上游请求上下文。
+ * @param cfg 渠道 HTTP 传输设置。
+ * @param envelope New API 管理账户配置。
+ * @return 配额快照，失败时为 nil。
+ * @return 提供商 HTTP 状态码，未取得响应时为零。
+ * @return 账户类型错误可匹配 errInvalidManagementRequest，上游错误可匹配 errManagementRequestFailed 或 errInvalidManagementResponse。
+ */
 func (s *channelManagementService) refreshNewAPIBalance(
 	ctx context.Context,
 	cfg *model.Config,
@@ -90,11 +102,11 @@ func (s *channelManagementService) refreshNewAPIBalance(
 			errInvalidManagementResponse, result, envelope.Settings.AccessToken,
 		)
 	}
-	if response.Data.Quota < 0 || response.Data.UsedQuota != nil && *response.Data.UsedQuota < 0 {
+	if response.Data.Quota == nil || *response.Data.Quota < 0 || response.Data.UsedQuota != nil && *response.Data.UsedQuota < 0 {
 		return nil, result.StatusCode, errInvalidManagementResponse
 	}
 
-	remaining := response.Data.Quota
+	remaining := *response.Data.Quota
 	snapshot := &model.ChannelManagementBalanceSnapshot{
 		RemainingRaw: &remaining,
 		Divisor:      newAPIQuotaDivisor,

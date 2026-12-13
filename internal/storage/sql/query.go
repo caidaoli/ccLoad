@@ -120,7 +120,12 @@ func NewConfigScanner() *ConfigScanner {
 	return &ConfigScanner{}
 }
 
-// ScanConfig 扫描单行配置数据（不含模型数据，需要单独查询channel_models表）
+/**
+ * @brief 解码单行渠道配置和已计算的 Key 数量。
+ * @param scanner 渠道查询返回的行扫描器。
+ * @return 渠道配置，模型条目由调用方批量加载；扫描失败时返回 nil。
+ * @return 缺行时返回 sql.ErrNoRows，扫描失败时返回底层错误。
+ */
 func (cs *ConfigScanner) ScanConfig(scanner interface {
 	Scan(...any) error
 }) (*model.Config, error) {
@@ -129,6 +134,7 @@ func (cs *ConfigScanner) ScanConfig(scanner interface {
 	var websocketsInt int
 	var oauthQuotaPassthroughInt int
 	var scheduledCheckEnabledInt int
+	var reachabilityEnabledInt int
 	var scheduledCheckModel string
 	var customRequestRules sql.NullString
 	var cooldownDetectionRules sql.NullString
@@ -139,7 +145,7 @@ func (cs *ConfigScanner) ScanConfig(scanner interface {
 	// 扫描key_count字段（从JOIN查询获取）
 	// 注意：不再包含 models 和 model_redirects 字段
 	if err := scanner.Scan(&c.ID, &c.Name, &c.URLs, &c.Priority,
-		&c.RPMLimit, &c.MaxConcurrency, &c.AuthType, &c.OAuthCredential, &websocketsInt, &oauthQuotaPassthroughInt, &c.ProtocolTransformMode, &enabledInt, &scheduledCheckEnabledInt, &c.ScheduledCheckIntervalMinutes, &c.ScheduledCheckStartTime, &scheduledCheckModel,
+		&c.RPMLimit, &c.MaxConcurrency, &c.AuthType, &c.OAuthCredential, &websocketsInt, &oauthQuotaPassthroughInt, &c.ProtocolTransformMode, &enabledInt, &scheduledCheckEnabledInt, &c.ScheduledCheckIntervalMinutes, &c.ScheduledCheckStartTime, &scheduledCheckModel, &reachabilityEnabledInt, &c.ReachabilityIntervalMinutes,
 		&c.CooldownUntil, &c.CooldownDurationMs, &c.DailyCostLimit, &c.CostMultiplier, &customRequestRules, &cooldownDetectionRules, &c.ProxyURL, &availableTimeStart, &availableTimeEnd, &retryOtherKeysOnFailureInt, &c.SameChannelRetries, &c.Weight, &c.KeyCount,
 		&createdAtRaw, &updatedAtRaw); err != nil {
 		return nil, err
@@ -152,6 +158,7 @@ func (cs *ConfigScanner) ScanConfig(scanner interface {
 	c.ProtocolTransformMode = c.GetProtocolTransformMode()
 	c.ScheduledCheckEnabled = scheduledCheckEnabledInt != 0
 	c.ScheduledCheckModel = scheduledCheckModel
+	c.ReachabilityEnabled = reachabilityEnabledInt != 0
 	c.CustomRequestRules = parseCustomRequestRules(c.ID, customRequestRules)
 	c.CooldownDetectionRules = parseCooldownDetectionRules(c.ID, cooldownDetectionRules)
 	c.RetryOtherKeysOnFailure = retryOtherKeysOnFailureInt != 0

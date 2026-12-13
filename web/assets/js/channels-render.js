@@ -1927,6 +1927,7 @@ function createChannelCard(channel) {
 		nameMultiplierBadge: buildCornerMultiplierBadge(channel.cost_multiplier_min, channel.cost_multiplier_max),
     oauthPlanBadge: buildOAuthPlanBadge(channel),
     url: configuredURLs.join('\n'),
+    reachabilityHtml: buildChannelReachabilityHtml(channel),
     batchRefreshStatusHtml: buildBatchRefreshStatusHtml(batchRefreshResult),
     modelsHtml,
     effectivePriorityHtml: buildEffectivePriorityHtml(channel),
@@ -1946,6 +1947,89 @@ function createChannelCard(channel) {
   };
 
   return TemplateEngine.render('tpl-channel-card', cardData);
+}
+
+/**
+ * @brief 为接口地址显示最近一次检测，并保留各 URL 的失败原因。
+ * @param channel 当前渠道快照。
+ * @return 紧凑状态行的安全 HTML；关闭检测时为空。
+ */
+function buildChannelReachabilityHtml(channel) {
+  if (!channel.reachability_enabled || channel.auth_type !== 'api_key') return '';
+
+  const urls = channel.reachability?.urls || [];
+  const reachable = urls.filter(entry => entry.status === 'reachable');
+  const unavailable = urls.filter(entry => entry.status === 'unavailable');
+  const now = Date.now();
+  const isLongTerm = entry => now - Date.parse(entry.unavailable_since) >= 3 * 86400000;
+  const t = (key, values) => window.t(`channels.reachability.${key}`, values);
+  let status = 'pending';
+  if (urls.length > 0) {
+    if (reachable.length === urls.length) status = 'reachable';
+    else if (reachable.length > 0) status = 'partial';
+    else if (unavailable.length === urls.length) status = 'unavailable';
+    else status = 'service_error';
+  }
+
+  const summary = [t(status, { count: reachable.length, total: urls.length })];
+  if (status === 'reachable') summary.push(t('latency', { ms: Math.max(...reachable.map(entry => entry.latency_ms)) }));
+  if (status === 'unavailable') summary.push(t('failures', { count: Math.min(...unavailable.map(entry => entry.consecutive_failures)) }));
+  if (urls.length > 0) summary.push(formatChannelRelativeTime(Math.max(...urls.map(entry => Date.parse(entry.checked_at))), now));
+  if (unavailable.some(isLongTerm)) summary.push(t('longTerm'));
+
+  const details = urls.map(entry => [
+    entry.url,
+    t(entry.status),
+    t('latency', { ms: entry.latency_ms }),
+    formatChannelRelativeTime(Date.parse(entry.checked_at), now),
+    entry.consecutive_failures > 0 ? t('failures', { count: entry.consecutive_failures }) : '',
+    isLongTerm(entry) ? t('longTerm') : '',
+    entry.error
+  ].filter(Boolean).join(' · '));
+  const readonly = isTokenChannelsReadOnly();
+  if (!readonly) details.push(t('checkNow'));
+  const title = escapeChannelRefreshText(details.join('\n'));
+  const className = `ch-reachability ch-reachability--${status}`;
+  const busy = checkingChannelReachability.has(channel.id);
+  const statusText = busy ? t('checking') : summary.filter(Boolean).join(' · ');
+  const label = escapeChannelRefreshText(statusText);
+  if (readonly) return `<span class="${className}" title="${title}">${label}</span>`;
+  const actionLabel = escapeChannelRefreshText(t('checkStatus', { status: statusText }));
+  return `<button type="button" class="${className} channel-action-btn" data-action="check-channel-reachability" data-channel-id="${channel.id}" title="${title}" aria-label="${actionLabel}"${busy ? ' disabled aria-busy="true"' : ''}>${label}</button>`;
+}
+
+/**
+ * @brief 当前正在通过渠道状态行手动检测的渠道 ID。
+ */
+const checkingChannelReachability = new Set();
+
+/**
+ * @brief 手动检测已配置的接口并更新列表中的状态行。
+ * @param channelId 要检测的渠道 ID。
+ * @return 检测结束后 resolve，接口失败时保留上次状态并显示错误。
+ * @note 同一渠道的检测请求结束前禁用按钮。
+ */
+async function checkChannelReachability(channelId) {
+  const channel = channels.find(entry => entry.id === channelId);
+  if (!channel?.reachability_enabled || checkingChannelReachability.has(channelId)) return;
+
+  const updateStatus = () => {
+    const current = channels.find(entry => entry.id === channelId);
+    const slot = document.querySelector(`[data-reachability-channel-id="${channelId}"]`);
+    if (slot && current) slot.innerHTML = buildChannelReachabilityHtml(current);
+  };
+  checkingChannelReachability.add(channelId);
+  updateStatus();
+  try {
+    const response = await fetchAPIWithAuth(`/admin/channels/${channelId}/reachability`, { method: 'POST' });
+    if (!response.success) throw new Error(response.error || window.t('channels.reachability.checkFailed'));
+    channel.reachability = response.data;
+  } catch (error) {
+    window.showError(error.message);
+  } finally {
+    checkingChannelReachability.delete(channelId);
+    updateStatus();
+  }
 }
 
 async function editChannelCoolingKeys(channelId) {
@@ -2076,7 +2160,7 @@ function initChannelEventDelegation() {
     if (!btn) return;
 
     const action = btn.dataset.action;
-    if (isTokenChannelsReadOnly() && ['edit', 'edit-cooling-keys', 'refresh-oauth-usage', 'reset-anthropic-quota', 'checkin-codebuddy', 'checkin-loomy', 'checkin-qoder', 'install-qoder-umid', 'reset-codex-quota', 'refresh-management-balance', 'run-management-checkin', 'test', 'copy', 'delete', 'toggle'].includes(action)) {
+    if (isTokenChannelsReadOnly() && ['edit', 'edit-cooling-keys', 'refresh-oauth-usage', 'reset-anthropic-quota', 'checkin-codebuddy', 'checkin-loomy', 'checkin-qoder', 'install-qoder-umid', 'reset-codex-quota', 'refresh-management-balance', 'run-management-checkin', 'check-channel-reachability', 'test', 'copy', 'delete', 'toggle'].includes(action)) {
       return;
     }
     const channelId = parseInt(btn.dataset.channelId);
@@ -2092,6 +2176,9 @@ function initChannelEventDelegation() {
         break;
       case 'edit-cooling-keys':
         editChannelCoolingKeys(channelId);
+        break;
+      case 'check-channel-reachability':
+        void checkChannelReachability(channelId);
         break;
       case 'refresh-oauth-usage':
         if (typeof refreshOAuthUsage === 'function') {
@@ -2278,6 +2365,7 @@ if (typeof module !== 'undefined' && module.exports) {
     copyChannelModelName,
     buildChannelMetricsHtml,
     buildChannelHealthHtml,
+    buildChannelReachabilityHtml,
     buildOAuthUsageStatusHtml,
     toggleOAuthUsageWindows,
     buildManagementAccountStatusHtml,

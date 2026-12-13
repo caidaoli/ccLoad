@@ -161,14 +161,17 @@ func (s *Server) HandleListAuthTokens(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, resp)
 }
 
-// HandleCreateAuthToken 创建新的API访问令牌
-// POST /admin/auth-tokens
+/**
+ * @brief 创建令牌及其访问策略，并仅在本次响应返回明文凭据。
+ * @param c POST /admin/auth-tokens 请求。
+ */
 func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 	var req struct {
 		Description            string   `json:"description" binding:"required"`
 		ExpiresAt              *int64   `json:"expires_at"`               // Unix毫秒时间戳，nil表示永不过期
 		IsActive               *bool    `json:"is_active"`                // nil表示默认启用
-		AllowedModels          []string `json:"allowed_models"`           // 允许的模型列表，空表示无限制
+		AllowedModels          []string `json:"allowed_models"`           ///< 模型限制列表，空表示无限制。
+		ModelRestrictionMode   string   `json:"model_restriction_mode"`   ///< allow 或 deny，默认 allow。
 		AllowedChannelIDs      []int64  `json:"allowed_channel_ids"`      // 渠道限制列表，空表示无限制
 		ChannelRestrictionMode string   `json:"channel_restriction_mode"` // allow|deny，默认 allow
 		CostLimitUSD           *float64 `json:"cost_limit_usd"`           // 总限额（0=无限制）
@@ -202,6 +205,11 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 		RespondErrorMsg(c, http.StatusBadRequest, "max_concurrency must be >= 0")
 		return
 	}
+	modelRestrictionMode, err := model.NormalizeModelRestrictionMode(req.ModelRestrictionMode)
+	if err != nil {
+		RespondErrorMsg(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	channelRestrictionMode, err := model.NormalizeChannelRestrictionMode(req.ChannelRestrictionMode)
 	if err != nil {
 		RespondErrorMsg(c, http.StatusBadRequest, err.Error())
@@ -231,6 +239,7 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 		ExpiresAt:              req.ExpiresAt,
 		IsActive:               isActive,
 		AllowedModels:          req.AllowedModels,
+		ModelRestrictionMode:   modelRestrictionMode,
 		AllowedChannelIDs:      req.AllowedChannelIDs,
 		ChannelRestrictionMode: channelRestrictionMode,
 	}
@@ -279,6 +288,7 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 		"expires_at":               authToken.ExpiresAt,
 		"is_active":                authToken.IsActive,
 		"allowed_models":           authToken.AllowedModels,
+		"model_restriction_mode":   authToken.ModelRestrictionMode,
 		"allowed_channel_ids":      authToken.AllowedChannelIDs,
 		"channel_restriction_mode": authToken.ChannelRestrictionMode,
 		"max_concurrency":          authToken.MaxConcurrency,
@@ -286,8 +296,10 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 	})
 }
 
-// HandleUpdateAuthToken 更新令牌信息
-// PUT /admin/auth-tokens/:id
+/**
+ * @brief 更新令牌中显式提交的字段，并刷新运行时访问策略。
+ * @param c PUT /admin/auth-tokens/:id 请求。
+ */
 func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 	id, err := ParseInt64Param(c, "id")
 	if err != nil {
@@ -299,7 +311,8 @@ func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 		Description            *string           `json:"description"`
 		IsActive               *bool             `json:"is_active"`
 		ExpiresAt              optionalInt64JSON `json:"expires_at"`
-		AllowedModels          *[]string         `json:"allowed_models"`           // nil=不更新，空数组=清除限制
+		AllowedModels          *[]string         `json:"allowed_models"`           ///< nil 保留现值，空数组清除模型限制。
+		ModelRestrictionMode   *string           `json:"model_restriction_mode"`   ///< nil 保留当前模式。
 		AllowedChannelIDs      *[]int64          `json:"allowed_channel_ids"`      // nil=不更新，空数组=清除限制
 		ChannelRestrictionMode *string           `json:"channel_restriction_mode"` // nil=不更新
 		CostLimitUSD           *float64          `json:"cost_limit_usd"`           // 总限额（0=无限制）
@@ -333,6 +346,14 @@ func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 		RespondErrorMsg(c, http.StatusBadRequest, "max_concurrency must be >= 0")
 		return
 	}
+	var modelRestrictionMode string
+	if req.ModelRestrictionMode != nil {
+		modelRestrictionMode, err = model.NormalizeModelRestrictionMode(*req.ModelRestrictionMode)
+		if err != nil {
+			RespondErrorMsg(c, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	var channelRestrictionMode string
 	if req.ChannelRestrictionMode != nil {
 		channelRestrictionMode, err = model.NormalizeChannelRestrictionMode(*req.ChannelRestrictionMode)
@@ -364,6 +385,9 @@ func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 	}
 	if req.AllowedModels != nil {
 		token.AllowedModels = *req.AllowedModels
+	}
+	if req.ModelRestrictionMode != nil {
+		token.ModelRestrictionMode = modelRestrictionMode
 	}
 	if req.AllowedChannelIDs != nil {
 		token.AllowedChannelIDs = *req.AllowedChannelIDs

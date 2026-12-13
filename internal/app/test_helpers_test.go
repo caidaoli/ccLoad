@@ -572,7 +572,7 @@ func newTestAuthService(t testing.TB) *AuthService {
 		store:               store,
 		authTokens:          make(map[string]int64),
 		authTokenIDs:        make(map[string]int64),
-		authTokenModels:     make(map[string][]string),
+		authTokenModels:     make(map[string]model.ModelRestriction),
 		authTokenChannels:   make(map[string]model.ChannelRestriction),
 		authTokenCostLimits: make(map[string]tokenCostLimit),
 		authTokenMaxConns:   make(map[string]int),
@@ -592,6 +592,22 @@ func mustChannelRestriction(t testing.TB, mode string, channelIDs ...int64) mode
 	restriction, err := model.NewChannelRestriction(mode, channelIDs)
 	if err != nil {
 		t.Fatalf("NewChannelRestriction failed: %v", err)
+	}
+	return restriction
+}
+
+/**
+ * @brief 为测试构建令牌的模型访问策略。
+ * @param t 测试上下文，策略无效时终止用例。
+ * @param mode 白名单或黑名单模式。
+ * @param names 列表中的公开模型名。
+ * @return 校验后的策略。
+ */
+func mustModelRestriction(t testing.TB, mode string, names ...string) model.ModelRestriction {
+	t.Helper()
+	restriction, err := model.NewModelRestriction(mode, names)
+	if err != nil {
+		t.Fatalf("NewModelRestriction failed: %v", err)
 	}
 	return restriction
 }

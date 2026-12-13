@@ -3307,6 +3307,51 @@
       min-width: 0;
     }
 
+    .ch-reachability {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      margin: 3px 0 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--neutral-500);
+      font: inherit;
+      font-size: 11px;
+      line-height: 1.4;
+      text-align: start;
+    }
+
+    .ch-reachability::before {
+      content: "";
+      flex: 0 0 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .ch-reachability--reachable {
+      color: var(--success-600);
+    }
+
+    .ch-reachability--partial,
+    .ch-reachability--service_error {
+      color: var(--warning-600);
+    }
+
+    .ch-reachability--unavailable {
+      color: var(--error-600);
+    }
+
+    button.ch-reachability:not(:disabled) {
+      cursor: pointer;
+    }
+
+    button.ch-reachability:not(:disabled):is(:hover, :focus-visible) {
+      text-decoration: underline;
+    }
+
     .ch-name-avatar {
       flex: 0 0 auto;
       display: inline-flex;
@@ -7064,6 +7109,10 @@
       align-items: center;
       gap: 12px 16px;
       min-width: 0;
+    }
+
+    .advanced-settings-scheduled-row[hidden] {
+      display: none;
     }
 
     #channelScheduledCheckModelWrapper {

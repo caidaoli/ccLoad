@@ -254,6 +254,45 @@ func TestMigrateDailyChannelChecks(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证旧库迁移保留令牌白名单语义并默认关闭渠道连通性检测。
+ * @param t 测试上下文。
+ */
+func TestMigrateSQLiteReachabilityAndModelRestrictionDefaults(t *testing.T) {
+	t.Parallel()
+	db, ctx := openTestDB(t), context.Background()
+	_, err := db.ExecContext(ctx, `CREATE TABLE channels (
+		id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, url TEXT NOT NULL,
+		priority INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+		cooldown_until INTEGER NOT NULL DEFAULT 0, cooldown_duration_ms INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+		INSERT INTO channels (id,name,url,created_at,updated_at) VALUES(1,'legacy','https://example.com',1,1);
+		CREATE TABLE auth_tokens (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE,
+		created_at INTEGER NOT NULL, expires_at INTEGER, is_active INTEGER NOT NULL DEFAULT 1,
+		allowed_models TEXT NOT NULL DEFAULT '');
+		INSERT INTO auth_tokens (id,token,created_at,allowed_models) VALUES(1,'legacy-token',1,'["model-1"]');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, DialectSQLite); err != nil {
+		t.Fatal(err)
+	}
+	var enabled, interval int
+	if err := db.QueryRowContext(ctx, `SELECT reachability_enabled, reachability_interval_minutes FROM channels WHERE id = 1`).Scan(&enabled, &interval); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 0 || interval != 300 {
+		t.Fatalf("legacy reachability = %d/%d, want 0/300", enabled, interval)
+	}
+	var mode, models string
+	if err := db.QueryRowContext(ctx, `SELECT model_restriction_mode, allowed_models FROM auth_tokens WHERE id = 1`).Scan(&mode, &models); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "allow" || models != `["model-1"]` {
+		t.Fatalf("legacy model restriction = %q/%q, want allow/[model-1]", mode, models)
+	}
+}
+
 func TestMigrate_SQLite_AddsProtocolTransformModeWithAutoDefault(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()

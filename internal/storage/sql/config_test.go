@@ -2135,6 +2135,42 @@ func TestConfigOAuthQuotaPassthroughPersistence(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证渠道连通性配置可同步到新副本，并可覆盖副本已有设置。
+ * @param t 测试上下文。
+ */
+func TestConfigReachabilityReplica(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	replica := store.(*sqlstore.SQLStore)
+	ctx := context.Background()
+	channel := &model.Config{
+		ID: 42, Name: "replica-reachability", URLs: model.ChannelURLs{{URL: "https://example.com"}},
+		ReachabilityEnabled: true, ReachabilityIntervalMinutes: 29,
+	}
+	if err := replica.SyncConfigReplica(ctx, channel); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetConfig(ctx, channel.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ReachabilityEnabled || got.ReachabilityIntervalMinutes != 29 {
+		t.Fatalf("replica reachability = %v/%d, want true/29", got.ReachabilityEnabled, got.ReachabilityIntervalMinutes)
+	}
+	channel.ReachabilityEnabled, channel.ReachabilityIntervalMinutes = false, 75
+	if err := replica.SyncConfigReplica(ctx, channel); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.GetConfig(ctx, channel.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReachabilityEnabled || got.ReachabilityIntervalMinutes != 75 {
+		t.Fatalf("updated replica reachability = %v/%d, want false/75", got.ReachabilityEnabled, got.ReachabilityIntervalMinutes)
+	}
+}
+
 func TestSystemOneConfigExcludedFromChatCandidates(t *testing.T) {
 	t.Parallel()
 	store := newTestStore(t)

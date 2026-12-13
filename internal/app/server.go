@@ -1994,6 +1994,8 @@ func (s *Server) SetupRoutes(r *gin.Engine) {
 		admin.GET("/channels/:id/editor", s.HandleChannelEditor)
 		admin.GET("/channels/:id/keys", s.HandleChannelKeys)
 		admin.POST("/channel-management/sub2api-login", s.HandleChannelManagementSub2APILogin)
+		admin.POST("/channel-management/balance-preview", s.HandleChannelManagementBalancePreview)
+		admin.POST("/channels/:id/reachability", s.HandleChannelReachability)
 		admin.POST("/channels/:id/management-account/balance", s.HandleChannelManagementBalance)
 		admin.POST("/channels/:id/management-account/checkin", s.HandleChannelManagementCheckin)
 		admin.POST("/channels/:id/url-disable", s.HandleURLDisable)

@@ -566,7 +566,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 	}
 
 	// count_tokens is an auxiliary, non-billable endpoint: an exhausted budget
-	// still gets an estimate. A model outside the token's whitelist must not
+	// still gets an estimate. A model denied by the token's policy must not
 	// reach a first-party account either, so it gets the local estimate too.
 	if countTokensRequest {
 		if !s.tokenModelAllowed(tokenHashStr, incoming.authorizationModel()) {
@@ -957,7 +957,12 @@ func shouldStopTryingChannels(result *proxyResult) bool {
 	return result.nextAction == cooldown.ActionReturnClient
 }
 
-// tokenModelAllowed 报告令牌模型白名单是否放行该模型；无令牌或无模型时不受限。
+/**
+ * @brief 判断模型是否符合令牌的模型访问策略。
+ * @param tokenHash 认证令牌哈希。
+ * @param modelName 从请求解析的公开模型名。
+ * @return 策略放行、无令牌或无模型时为 true。
+ */
 func (s *Server) tokenModelAllowed(tokenHash, modelName string) bool {
 	return tokenHash == "" || modelName == "" || s.authService.IsModelAllowed(tokenHash, modelName)
 }

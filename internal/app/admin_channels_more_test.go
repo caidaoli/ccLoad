@@ -25,6 +25,90 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+/**
+ * @brief 验证连通性设置的默认值、编辑保存和列表投影。
+ * @param t 测试上下文。
+ */
+func TestAdminChannelReachabilityConfig(t *testing.T) {
+	server := newInMemoryServer(t)
+	payload := map[string]any{
+		"name": "reachability", "urls": []map[string]string{{"url": "https://example.com"}},
+		"api_key": "sk-test", "models": []map[string]string{{"model": "test-model"}}, "enabled": true,
+	}
+	type settings struct {
+		ID       int64 `json:"id"`
+		Enabled  bool  `json:"reachability_enabled"`
+		Interval int   `json:"reachability_interval_minutes"`
+	}
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels", payload))
+	server.handleCreateChannel(c)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", w.Code, w.Body)
+	}
+	created := mustParseAPIResponse[settings](t, w.Body.Bytes()).Data
+	if created.Enabled || created.Interval != 300 {
+		t.Fatalf("default reachability settings = %+v", created)
+	}
+	path := fmt.Sprintf("/admin/channels/%d", created.ID)
+	payload["reachability_enabled"] = true
+	payload["reachability_interval_minutes"] = 37
+	c, w = newTestContext(t, newJSONRequest(t, http.MethodPut, path, payload))
+	server.handleUpdateChannel(c, created.ID)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update status=%d body=%s", w.Code, w.Body)
+	}
+	delete(payload, "reachability_enabled")
+	delete(payload, "reachability_interval_minutes")
+	c, w = newTestContext(t, newJSONRequest(t, http.MethodPut, path, payload))
+	server.handleUpdateChannel(c, created.ID)
+	if w.Code != http.StatusOK {
+		t.Fatalf("update with omitted fields status=%d body=%s", w.Code, w.Body)
+	}
+	c, w = newTestContext(t, newRequest(http.MethodGet, path+"/editor", nil))
+	c.AddParam("id", fmt.Sprint(created.ID))
+	server.HandleChannelEditor(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("editor status=%d body=%s", w.Code, w.Body)
+	}
+	editor := mustParseAPIResponse[struct {
+		Channel settings `json:"channel"`
+	}](t, w.Body.Bytes()).Data
+	if !editor.Channel.Enabled || editor.Channel.Interval != 37 {
+		t.Fatalf("editor reachability settings = %+v", editor.Channel)
+	}
+	c, w = newTestContext(t, newRequest(http.MethodGet, "/admin/channels", nil))
+	server.handleListChannels(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", w.Code, w.Body)
+	}
+	listed := mustParseAPIResponse[[]settings](t, w.Body.Bytes()).Data
+	if len(listed) != 1 || listed[0] != editor.Channel {
+		t.Fatalf("list reachability settings = %+v", listed)
+	}
+	for _, tc := range []struct {
+		name     string
+		authType string
+		minutes  int
+		field    string
+	}{
+		{name: "zero interval", minutes: 0, field: "reachability_interval_minutes"},
+		{name: "long interval", minutes: 1441, field: "reachability_interval_minutes"},
+		{name: "oauth", authType: model.AuthTypeXAIOAuth, minutes: 37, field: "reachability_enabled"},
+		{name: "system one", authType: model.AuthTypeSystemOne, minutes: 37, field: "reachability_enabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload["auth_type"] = tc.authType
+			payload["reachability_enabled"] = true
+			payload["reachability_interval_minutes"] = tc.minutes
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels", payload))
+			server.handleCreateChannel(c)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), tc.field) {
+				t.Fatalf("invalid reachability settings status=%d body=%s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 type failChannelDeleteStore struct {
 	storage.Store
 	failID int64

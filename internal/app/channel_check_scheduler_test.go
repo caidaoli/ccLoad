@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -51,6 +52,141 @@ func createScheduledCheckChannel(t *testing.T, srv *Server, cfg *model.Config, k
 	}
 
 	return created
+}
+
+/**
+ * @brief 管理员可逐个检查启用的接口，不泄漏认证信息，不跟随重定向或触发推理。
+ * @param t 测试上下文。
+ */
+func TestChannelReachability(t *testing.T) {
+	srv := newInMemoryServer(t)
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-API-Key") != "" {
+			t.Errorf("unexpected probe: %s %s, headers %v", r.Method, r.URL, r.Header)
+		}
+		switch r.URL.Path {
+		case "/restricted":
+			w.WriteHeader(http.StatusForbidden)
+		case "/moved":
+			http.Redirect(w, r, "/must-not-follow", http.StatusFound)
+		case "/busy":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer upstream.Close()
+	cfg := createScheduledCheckChannel(t, srv, &model.Config{
+		Name: "probe", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 10,
+		URLs:         model.ChannelURLs{{URL: upstream.URL + "/restricted?key=secret", Exact: true}, {URL: upstream.URL + "/moved"}, {URL: upstream.URL + "/busy"}, {URL: upstream.URL + "/disabled"}},
+		ModelEntries: []model.ModelEntry{{Model: "test-model"}},
+	}, &model.APIKey{APIKey: "sk-test"})
+	srv.urlSelector.DisableURL(cfg.ID, cfg.URLs[3].RuntimeURL())
+	id := strconv.FormatInt(cfg.ID, 10)
+	c, w := newTestContext(t, newRequest(http.MethodPost, "/admin/channels/"+id+"/reachability", nil))
+	c.Params = gin.Params{{Key: "id", Value: id}}
+	srv.HandleChannelReachability(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	result := mustParseAPIResponse[channelReachabilityView](t, w.Body.Bytes()).Data
+	if len(result.URLs) != 3 || result.URLs[0].Status != "reachable" || result.URLs[1].Status != "reachable" ||
+		result.URLs[2].Status != "service_error" || result.URLs[2].Error != "503 Service Unavailable" || result.URLs[0].URL != upstream.URL+"/restricted" {
+		t.Fatalf("unexpected results %+v", result)
+	}
+}
+
+/**
+ * @brief 验证三次网络失败后选路跳过渠道，恢复时仍尊重其他冷却。
+ * @param t 测试上下文。
+ */
+func TestReachabilityCooldownRecovery(t *testing.T) {
+	srv := newInMemoryServerWithSettings(t, map[string]string{"cooldown_fallback_enabled": "false"})
+	ctx := t.Context()
+	cfg := createScheduledCheckChannel(t, srv, &model.Config{
+		Name: "offline", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 5,
+		URLs: model.ChannelURLs{{URL: "https://api.test"}}, ModelEntries: []model.ModelEntry{{Model: "test-model"}},
+	}, &model.APIKey{APIKey: "sk-test"})
+	var online atomic.Bool
+	srv.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if !online.Load() {
+			return nil, errors.New("connection failed")
+		}
+		return &http.Response{StatusCode: 404, Body: http.NoBody}, nil
+	})}
+	check := func(failures int) {
+		t.Helper()
+		c, w := newTestContext(t, newRequest(http.MethodPost, "/", nil))
+		c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(cfg.ID, 10)}}
+		srv.HandleChannelReachability(c)
+		result := mustParseAPIResponse[channelReachabilityView](t, w.Body.Bytes()).Data
+		if len(result.URLs) != 1 || result.URLs[0].ConsecutiveFailures != failures || (result.URLs[0].UnavailableSince != nil) != (failures != 0) {
+			t.Fatalf("want %d failures, got %s", failures, w.Body)
+		}
+	}
+	assertCandidates := func(want int) {
+		t.Helper()
+		got, err := srv.selectCandidatesByModelAndClientProtocol(ctx, "test-model", "openai")
+		if err != nil || len(got) != want {
+			t.Fatalf("want %d channels, got %v err %v", want, got, err)
+		}
+	}
+	check(1)
+	check(2)
+	assertCandidates(1)
+	check(3)
+	assertCandidates(0)
+	online.Store(true)
+	check(0)
+	assertCandidates(1)
+	if err := srv.store.SetChannelCooldown(ctx, cfg.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	srv.invalidateCooldownCache()
+	check(0)
+	assertCandidates(0)
+}
+
+/**
+ * @brief 定时探活无需启用模型检测，按独立周期运行，部分地址不可达时继续使用正常地址。
+ * @param t 测试上下文。
+ */
+func TestScheduledReachability(t *testing.T) {
+	srv := newInMemoryServer(t)
+	var probes atomic.Int32
+	srv.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodHead {
+			probes.Add(1)
+			if r.URL.Host == "bad.test" {
+				return nil, errors.New("network failure")
+			}
+		} else if r.URL.Host != "good.test" {
+			t.Errorf("inference used failed URL %s", r.URL)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"ok","choices":[{"message":{"content":"ok"}}]}`))}, nil
+	})}
+	cfg := createScheduledCheckChannel(t, srv, &model.Config{
+		Name: "two endpoints", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 5,
+		URLs:         model.ChannelURLs{{URL: "https://bad.test"}, {URL: "https://good.test", Protocols: []string{"openai"}}},
+		ModelEntries: []model.ModelEntry{{Model: "test-model"}},
+	}, &model.APIKey{APIKey: "sk-test"})
+	start := time.Now().Truncate(time.Minute).Add(time.Minute)
+	for _, minutes := range []int{0, 1, 5, 10} {
+		if err := srv.runScheduledChannelChecks(t.Context(), start.Add(time.Duration(minutes)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if probes.Load() != 6 {
+		t.Fatalf("HEAD calls = %d, want 6", probes.Load())
+	}
+	if logs, err := srv.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, nil); err != nil || len(logs) != 0 {
+		t.Fatalf("unexpected logs %v, %v", logs, err)
+	}
+	c, w := newTestContext(t, newJSONRequestBytes(http.MethodPost, "/v1/chat/completions", []byte(`{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`)))
+	srv.HandleProxyRequest(c)
+	if w.Code != 200 {
+		t.Fatalf("channel %d: %d %s", cfg.ID, w.Code, w.Body)
+	}
 }
 
 func TestConfiguredChannelTestContentUsesFirstPipeSeparatedValue(t *testing.T) {

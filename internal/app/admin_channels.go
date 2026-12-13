@@ -251,6 +251,7 @@ func (s *Server) handleListChannels(c *gin.Context) {
 			return
 		}
 		channel.ManagementAccount = s.managementAccountView(cfg)
+		channel.Reachability = s.channelReachability(cfg)
 		out = append(out, channel)
 	}
 
@@ -1387,6 +1388,12 @@ func respondChannelEditError(c *gin.Context, err error) {
 }
 
 // 更新渠道
+/**
+ * @brief 更新渠道开关、单个模型状态或完整编辑表单。
+ * @param c 管理请求、编辑版本和响应上下文。
+ * @param id 目标渠道 ID。
+ * @note 完整编辑省略连通性检测字段时保留原值，并通过编辑版本检查并发修改。
+ */
 func (s *Server) handleUpdateChannel(c *gin.Context, id int64) {
 	// 解析请求为通用map以支持部分更新
 	var rawReq map[string]any
@@ -1515,6 +1522,12 @@ func (s *Server) handleUpdateChannel(c *gin.Context, id int64) {
 	if req.Weight == nil {
 		weight := existing.Weight
 		req.Weight = &weight
+	}
+	if req.ReachabilityEnabled == nil {
+		req.ReachabilityEnabled = &existing.ReachabilityEnabled
+	}
+	if req.ReachabilityIntervalMinutes == nil {
+		req.ReachabilityIntervalMinutes = &existing.ReachabilityIntervalMinutes
 	}
 	if !existing.UsesOAuth() {
 		preserveOmittedAPIKeyMetadata(req.APIKeys, oldKeys)

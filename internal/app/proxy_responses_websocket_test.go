@@ -160,6 +160,57 @@ func TestResponsesWebsocketUnavailableModel(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证黑名单拦截带思考后缀的下游 WebSocket 模型请求。
+ * @param t Go 测试上下文。
+ */
+func TestResponsesWebsocketDeniesListedModel(t *testing.T) {
+	t.Parallel()
+	var upstreamCalls atomic.Int32
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	env := setupProxyTestEnv(t, []testChannel{{name: "restricted", upstreamProtocol: "codex", models: "gpt-5.5"}}, map[int]string{0: upstream.URL})
+	plainToken := "model-restricted-websocket-token"
+	if err := env.store.CreateAuthToken(context.Background(), &model.AuthToken{
+		Token:                model.HashToken(plainToken),
+		IsActive:             true,
+		AllowedModels:        []string{"GPT-5.5"},
+		ModelRestrictionMode: model.ModelRestrictionModeDeny,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.authService.ReloadAuthTokens(); err != nil {
+		t.Fatal(err)
+	}
+	conn := dialResponsesWebsocketWithToken(t, env.engine, plainToken)
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(map[string]any{
+		"type": "response.create", "model": "gpt-5.5(high)",
+		"input": []any{map[string]string{"role": "user", "content": "hi"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var event struct {
+		Type  string `json:"type"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := conn.ReadJSON(&event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Type != "error" || event.Error.Message != `model "gpt-5.5" is not allowed for this token` {
+		t.Fatalf("unexpected WebSocket event: %+v", event)
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("deny-listed model reached upstream %d times", upstreamCalls.Load())
+	}
+}
+
 func readResponsesWebsocketRetryAndClose(t testing.TB, conn *websocket.Conn) {
 	t.Helper()
 	seenRetry := false

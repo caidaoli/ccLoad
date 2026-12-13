@@ -23,7 +23,10 @@ func DefineOAuthQuotaCostLedgerTable() *TableBuilder {
 		Index("idx_oauth_quota_cost_ledger_bucket", "bucket_at")
 }
 
-// DefineChannelsTable 定义channels表结构
+/**
+ * @brief 定义渠道表及检测配置默认值。
+ * @return 供各存储方言生成 DDL 的渠道表定义。
+ */
 func DefineChannelsTable() *TableBuilder {
 	return NewTable("channels").
 		Column("id INT PRIMARY KEY AUTO_INCREMENT").
@@ -43,6 +46,8 @@ func DefineChannelsTable() *TableBuilder {
 		Column("scheduled_check_model VARCHAR(191) NOT NULL DEFAULT ''").
 		Column("scheduled_check_interval_minutes INT NOT NULL DEFAULT 300").
 		Column("scheduled_check_start_time VARCHAR(5) NOT NULL DEFAULT '00:00'").
+		Column("reachability_enabled TINYINT NOT NULL DEFAULT 0").
+		Column("reachability_interval_minutes INT NOT NULL DEFAULT 300").
 		Column("cooldown_until BIGINT NOT NULL DEFAULT 0").
 		Column("cooldown_duration_ms BIGINT NOT NULL DEFAULT 0").
 		Column("daily_cost_limit DOUBLE NOT NULL DEFAULT 0").
@@ -132,7 +137,10 @@ func DefineChannelURLStatesTable() *TableBuilder {
 		Column("FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE")
 }
 
-// DefineAuthTokensTable 定义auth_tokens表结构
+/**
+ * @brief 定义 API 令牌表及渠道、模型限制配置。
+ * @return 供各存储方言生成 DDL 的令牌表定义。
+ */
 func DefineAuthTokensTable() *TableBuilder {
 	return NewTable("auth_tokens").
 		Column("id INT PRIMARY KEY AUTO_INCREMENT").
@@ -168,6 +176,7 @@ func DefineAuthTokensTable() *TableBuilder {
 		Column("cost_monthly_period_start BIGINT NOT NULL DEFAULT 0").
 		Column("allowed_models VARCHAR(2000) NOT NULL DEFAULT ''").
 		Column("allowed_channel_ids VARCHAR(2000) NOT NULL DEFAULT ''").
+		Column("model_restriction_mode VARCHAR(10) NOT NULL DEFAULT 'allow'").
 		Column("channel_restriction_mode VARCHAR(16) NOT NULL DEFAULT 'allow'").
 		Column("max_concurrency INT NOT NULL DEFAULT 0").
 		Column("rpm_limit INT NOT NULL DEFAULT 0").

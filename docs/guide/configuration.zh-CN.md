@@ -207,7 +207,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 
 **令牌高级功能**：
 - **费用限额**：通过 `cost_limit_usd`、`cost_daily_limit_usd`、`cost_monthly_limit_usd` 分别设置总、日、月费用上限（美元）；`0` 表示不限制。任一已启用限额达到上限即返回 429；设置费用限额时还必须将 `max_concurrency` 设为正数。
-- **模型限制**：限制令牌可访问的模型列表，增强访问控制
+- **模型限制**使用 `allowed_models` 保存选中项。`model_restriction_mode` 默认为 `allow`（白名单），可切换为 `deny`（黑名单）。空名单均不限制。模型列表和实际调用同时受模型与渠道权限限制。黑名单以外的新模型自动放行，非空白名单需要手动添加新模型。更新时省略模式会保留原值。
 - **渠道限制**：`allowed_channel_ids` 配合 `channel_restriction_mode`——`allow` 为白名单，`deny` 为黑名单；两种模式下空列表均表示不限制
 - **并发限制**：`max_concurrency` 限制单令牌同时在飞的请求数（`0`=不限制）
 - **首字节时间**：记录流式请求的 TTFB（毫秒），便于诊断上游延迟

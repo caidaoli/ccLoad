@@ -44,6 +44,8 @@ type URLSelector struct {
 	mu           sync.RWMutex
 	latencies    map[urlKey]*ewmaValue
 	cooldowns    map[urlKey]urlCooldownState
+	reachability map[int64]*channelReachabilityView ///< 独立于实际请求退避的只读探活快照。
+	probing      sync.Map                           ///< 正在检测的渠道 ID，防止手动与定时探活重叠。
 	requests     map[urlKey]*urlRequestCount
 	disabled     map[urlKey]bool // 手动禁用的URL（启动时从 channel_url_states 回填）
 	alpha        float64         // EWMA权重因子
@@ -78,6 +80,7 @@ func NewURLSelector() *URLSelector {
 	return &URLSelector{
 		latencies:       make(map[urlKey]*ewmaValue),
 		cooldowns:       make(map[urlKey]urlCooldownState),
+		reachability:    make(map[int64]*channelReachabilityView),
 		requests:        make(map[urlKey]*urlRequestCount),
 		disabled:        make(map[urlKey]bool),
 		alpha:           0.3,
@@ -136,6 +139,7 @@ func (s *URLSelector) PruneChannel(channelID int64, keepURLs []string) {
 	defer s.mu.Unlock()
 
 	keep := make(map[string]struct{}, len(keepURLs))
+	delete(s.reachability, channelID)
 	for _, u := range keepURLs {
 		keep[u] = struct{}{}
 	}
@@ -486,6 +490,7 @@ func (s *URLSelector) DisableURL(channelID int64, url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.disabled[key] = true
+	delete(s.reachability, channelID)
 }
 
 // EnableURL 重新启用手动禁用的URL
@@ -494,6 +499,7 @@ func (s *URLSelector) EnableURL(channelID int64, url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.disabled, key)
+	delete(s.reachability, channelID)
 }
 
 // LoadDisabled 用持久化快照替换手动禁用URL集合。
