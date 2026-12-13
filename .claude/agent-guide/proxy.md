@@ -4,6 +4,8 @@
 
 ## 动态思考等级
 
+- Codex 在后缀处理后按完整会话识别 Persistent。存在 `reasoning.experimental.persistent` 对象，或最新有效更新（缺失时取基线）为 `disabled` 且存在支持该模式的原生目标时，跳过判断和复用，保留待确认降级。切回普通档后恢复判档，只修改基线。显式更新优先，原生 WebSocket 续接按连接继承更新，日志和判档状态按实际发送的有效值提交。
+
 - Responses input 中的 `compaction_trigger` 与 `/responses/compact` 一样不调用动态思考判断、不推进业务轮状态。跨协议压缩摘要成功后，HTTP/WS 执行会话用 ccLoad 摘要条目替换旧 input；通过 `previous_response_id` 续聊只回放摘要与新输入，不能再回放旧 trigger。摘要计费复用真实上游 usage，摘要生成失败或截断不提交成功压缩结果。
 
 - 等级作用于业务模型，与协议无关：OpenAI Chat、Responses（HTTP/WS）、Anthropic Messages、Gemini generateContent/streamGenerateContent 入口都参与，仅生成端点本身是业务轮；`/responses/compact`、`/responses/input_tokens`、`count_tokens`、`:countTokens` 等子资源不调用判断模型也不推进状态。等级按实际模型目录档位钳制后，像思考后缀一样写入客户端协议请求体（Chat `reasoning_effort`、Responses `reasoning.effort`、Anthropic `output_config.effort`（`thinking.type=enabled` 改为 adaptive）、Gemini `thinkingLevel`），由协议转换带到任意上游；发送边界按实际 wire 等级（小写归一后）与判断结果逐字比较判定是否生效（`max` 与 `xhigh` 是不同档位，不视为同级）。任意协议 user 消息中以 `<system-reminder>` 开头的内容块计入指令而非任务，Claude Code 本地命令块（`<local-command-caveat>`/`<local-command-stdout>`/`<local-command-stderr>` 及无参数的 `<command-name>`）既非任务也非指令，直接从判断上下文剔除；只含提醒或本地命令块的 user 消息不算本轮输入；Anthropic 投影跳过 thinking 块，无 `thinking` 字段时与后缀一致写为 adaptive（转换器只在 adaptive 下读取 `output_config.effort`）；Claude Code 会话身份取 `X-Claude-Code-Session-Id`，缺失时取 `metadata.user_id`。客户端是否指定非 `auto` 思考后缀在历史继承和自动注入之前记录；仅该后缀豁免判断，请求体中的显式等级可由判断结果覆盖。同一轮只执行一次判断，Key/URL/协议/渠道重试与 WS 完整回放、原生增量发送共用结果；目标模型能力不明确时跳过注入。

@@ -69,6 +69,8 @@ supports_websockets = true
 
 `requires_openai_auth = true` makes the provider use the API key stored by `codex login --with-api-key`. Custom providers do not use WebSocket unless `supports_websockets = true` is set. They also omit the `version` header, so the Codex backend does not apply per-model `minimal_client_version` gating to these requests.
 
+Select a mode in Codex with `/model`. Ultra requires Codex 0.144.0 or later. Persistent on GPT-6.3 Astra requires 0.177.0 or later. A mode appears only when every available route for the model name supports it. Use an eligible Codex OAuth account or set the upstream protocol of a compatible relay to `codex`. Direct API key routes to `api.openai.com` use a different Persistent request format, so the catalog omits that mode.
+
 **Codex Responses WebSocket**:
 
 The downstream and upstream WebSockets are independent. Authenticated clients can always upgrade `GET /v1/responses` or the Codex direct-route aliases `GET /v1/codex/responses` and `GET /backend-api/codex/responses`; a channel's `websockets` field only controls whether ccLoad tries a native Codex upstream WebSocket. Channels without that field still participate through the HTTP/SSE bridge and remain eligible for failover.
@@ -186,7 +188,8 @@ Configure the same decision model on multiple System One channels to enable fail
 
 For covered models:
 
-- Requests with no thinking suffix or with `(auto)` are judged, and the result overrides any effort already in the body. Explicit levels, `(none)` and numeric budgets skip the judge.
+- Requests with no thinking suffix or with `(auto)` normally go to the judge, whose result overrides the baseline effort. Explicit levels, `(none)` and numeric budgets skip the judge.
+- Codex Persistent skips judging and reuse of previous decisions. Select it directly, since `(auto)` clears the baseline effort. The latest effort update in a session takes precedence over the baseline. Codex resolves Ultra to a fixed effort that remains subject to dynamic adjustment.
 - Candidate levels come from the requested model's catalog (low–xhigh when unknown), so `max` is a candidate only when the catalog lists it; each attempt is then clamped to the actual upstream model, as with suffixes.
 - A timeout, error or low-confidence answer keeps the session's previous level; when there is none, the request is sent as is and `(auto)` falls back to the model default.
 - The decision never changes the model name or routing; channel custom request rules still run last and can override it.

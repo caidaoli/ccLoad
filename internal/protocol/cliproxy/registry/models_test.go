@@ -42,6 +42,34 @@ func TestCatalogModelIDsCodexChatThinking(t *testing.T) {
 	}
 }
 
+func TestLookupCodexModes(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  []string
+	}{
+		{"gpt-6.3-astra", []string{"ultra", "persistent"}},
+		{"gpt-5.6-terra", []string{"ultra"}},
+		{"gpt-6-chat-thinking", nil},
+		{"no-such-model", nil},
+		{"", nil},
+	} {
+		got := LookupCodexModes(tc.model)
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("LookupCodexModes(%q) = %v, want %v", tc.model, got, tc.want)
+		}
+		clear(got)
+		if again := LookupCodexModes(tc.model); !slices.Equal(again, tc.want) {
+			t.Fatalf("mutating the modes changed the catalog for %q: %v", tc.model, again)
+		}
+	}
+
+	astra := LookupModelInfo("gpt-6.3-astra", "codex")
+	clear(astra.Thinking.Modes)
+	if again := LookupModelInfo("gpt-6.3-astra", "codex"); !slices.Equal(again.Thinking.Modes, []string{"ultra", "persistent"}) {
+		t.Fatalf("mutating the model changed the catalog modes: %v", again.Thinking.Modes)
+	}
+}
+
 func TestLookupModelInfoGeminiVariants(t *testing.T) {
 	const imageModel = "gemini-nano-banana-3"
 	for _, catalog := range []string{"gemini", "vertex", "aistudio"} {

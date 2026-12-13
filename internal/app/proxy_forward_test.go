@@ -811,6 +811,10 @@ func TestCodexOAuthRequestNormalizesReasoningEffort(t *testing.T) {
 			want: `"reasoning":{"effort":"low","summary":"auto","other":7},"input":[]`,
 		},
 		{
+			name: "Persistent baseline and update", models: []string{"gpt-6.3-astra"},
+			body: `"reasoning":{"effort":"disabled","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled","other":7}}]`,
+		},
+		{
 			name: "every update preserves timeline", models: nativeModels,
 			body: `"reasoning":{"effort":"xhigh","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"none","other":7}},{"role":"user","content":"first"},{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"assistant","content":"reply"},{"type":"configuration_update","reasoning":{"effort":"minimal"}}]`,
 			want: `"reasoning":{"effort":"xhigh","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"low","other":7}},{"role":"user","content":"first"},{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"assistant","content":"reply"},{"type":"configuration_update","reasoning":{"effort":"low"}}]`,

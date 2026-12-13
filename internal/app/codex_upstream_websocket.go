@@ -750,14 +750,22 @@ func (s *codexUpstreamWebsocketSession) dial(
 
 /**
  * @brief 记录本轮的发送等级，再向选中的连接写入 response.create。
+ * @param ctx 业务请求上下文，用于按当前连接实际生效的等级提交自动判档。
  * @param conn 实际写入的 WebSocket 连接。
  * @param body 已准备的上游正文。
  * @param usage 本轮日志及继承状态。
  * @return 发送失败时返回连接错误。
  * @note 调用方持有回合锁；写入与心跳、中断共用 writeMu。
  */
-func (s *codexUpstreamWebsocketSession) writeRequest(conn *websocket.Conn, body []byte, usage *codexWebsocketUsageEffort) error {
+func (s *codexUpstreamWebsocketSession) writeRequest(ctx context.Context, conn *websocket.Conn, body []byte, usage *codexWebsocketUsageEffort) error {
 	s.resolveUsageEffort(conn, body, usage)
+	if r, _ := ctx.Value(reasoningRequestContextKey{}).(*proxyRequestContext); r != nil && ctx.Err() == nil {
+		reason := "channel_rules_override"
+		if usage.update != "" {
+			reason = "configuration_update"
+		}
+		r.commitSentReasoning(usage.get(), reason)
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_ = conn.SetWriteDeadline(time.Now().Add(config.HTTPDialTimeout))
@@ -1248,14 +1256,12 @@ func (e *codexWebsocketUsageEffort) get() string {
 }
 
 /**
- * @brief 从实际发送的正文解析当前回合、续接响应和请求基线的思考等级。
- * @param conn 本轮选中的物理连接。
- * @param body 最终上游 WebSocket 请求正文。
- * @param usage 要写入的本轮日志及继承状态。
- * @note 调用方持有回合锁；连接续接信息由 mu 保护。
+ * @brief 读取 Codex Responses 输入中最后一次显式等级更新。
+ * @param request 已解析的当前轮请求或完整会话。
+ * @return 最后一个非空字符串等级，缺失时为空。
+ * @note 返回值可能引用请求缓冲区，需在请求有效期内使用或复制。
  */
-func (s *codexUpstreamWebsocketSession) resolveUsageEffort(conn *websocket.Conn, body []byte, usage *codexWebsocketUsageEffort) {
-	request := parseJSONBytesNoCopy(body)
+func lastCodexConfigurationUpdateEffort(request gjson.Result) string {
 	var update string
 	if input := request.Get("input"); input.IsArray() {
 		input.ForEach(func(_, item gjson.Result) bool {
@@ -1267,6 +1273,19 @@ func (s *codexUpstreamWebsocketSession) resolveUsageEffort(conn *websocket.Conn,
 			return true
 		})
 	}
+	return update
+}
+
+/**
+ * @brief 从实际发送的正文解析当前回合、续接响应和请求基线的思考等级。
+ * @param conn 本轮选中的物理连接。
+ * @param body 最终上游 WebSocket 请求正文。
+ * @param usage 要写入的本轮日志及继承状态。
+ * @note 调用方持有回合锁；连接续接信息由 mu 保护。
+ */
+func (s *codexUpstreamWebsocketSession) resolveUsageEffort(conn *websocket.Conn, body []byte, usage *codexWebsocketUsageEffort) {
+	request := parseJSONBytesNoCopy(body)
+	update := lastCodexConfigurationUpdateEffort(request)
 	if parentID := strings.TrimSpace(request.Get("previous_response_id").Str); update == "" && parentID != "" {
 		s.mu.Lock()
 		if s.conn == conn && parentID == s.effortResponseID {
@@ -1416,8 +1435,7 @@ func (s *codexUpstreamWebsocketSession) reconnectWithReplay(
 		}
 		return nil, nil, err
 	}
-	reasoningBusinessSending(ctx, prepared)
-	if err = s.writeRequest(conn, prepared, usage); err != nil {
+	if err = s.writeRequest(ctx, conn, prepared, usage); err != nil {
 		s.invalidate(conn)
 		return nil, nil, err
 	}
@@ -1732,8 +1750,7 @@ func (s *codexUpstreamWebsocketSession) roundTrip(
 		s.mu.Unlock()
 	}
 
-	reasoningBusinessSending(ctx, preparedBody)
-	err = s.writeRequest(conn, preparedBody, usage)
+	err = s.writeRequest(ctx, conn, preparedBody, usage)
 	if err != nil {
 		s.invalidate(conn)
 		s.recordReconnect("write: " + err.Error())
@@ -1748,7 +1765,7 @@ func (s *codexUpstreamWebsocketSession) roundTrip(
 						_ = respRetry.Body.Close()
 					}
 				}
-				if errWrite := s.writeRequest(connRetry, preparedReplay, usage); errWrite == nil {
+				if errWrite := s.writeRequest(ctx, connRetry, preparedReplay, usage); errWrite == nil {
 					response := s.streamResponse(
 						ctx, connRetry, replayReq, dialer, target, replayReq, replayBody, timeouts, retryHeaders,
 						turnStateNamespace, usage, onReconnectHandshake,

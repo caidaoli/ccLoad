@@ -2,10 +2,10 @@
 
 - Repository: `https://github.com/caidaoli/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `f54522960e1330dbc1f7431bc9c68d0f2ad31972` (official `v8.1.22`)
+- Last synchronized commit: `60c4f9a7395c20c140d244740a766158137efbae` (official `v8.1.23`)
 - Snapshot target repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Stable fork tag series: `fork/v` (no new fork release is claimed)
-- Synchronized at: `2026-12-12`
+- Synchronized at: `2026-12-13`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -100,65 +100,32 @@ Antigravity is the first eligible provider adapter:
 - Upstream sources: `internal/translator/antigravity/{claude,gemini,openai/chat-completions,openai/responses}`
 - Local destination: `internal/protocol/cliproxy/providers/antigravity`
 - Snapshot status: synchronized at shared commit
-- Delta: Gemini request and Claude tool ID pairing with tests, plus Chat
-  image request and response conversion. The manifest records all five files.
+- Delta: no changes to the Antigravity adapter in this interval.
 - Excluded: dynamic `init.go` registration, noop/allocation tests, runtime cache/logging services, executors, auth, Interactions, and the two Claude request/response suites coupled to those runtime services
 - The provider manifest lists the imported tests for each protocol. HTTP wire contracts cover requests, non-stream responses and streams from Claude, Responses, Gemini and Chat clients.
 
 ## Runtime review
 
-The official `v8.1.18..v8.1.22` interval contains 26 non-merge commits.
-Two example-only fixes and two snapshot-only changes leave 22 runtime
-commits. Seven were ported, four were covered, two were rejected and nine
-were inapplicable. There are no deferred ports.
+The official `v8.1.22..v8.1.23` interval contains three non-merge commits.
+One runtime change was ported, one was covered and one was inapplicable.
+There are no rejected or deferred ports.
 
-### Ported
-
-| Commit | Local entry point and behavior |
-| --- | --- |
-| `f54522960` | `internal/app/codex_upstream_websocket.go` uses the last explicit reasoning update for usage records on a matching continuation. The actual response takes precedence. Reconnects recompute from the replayed request. |
-| `30828f57b` | `internal/app/anthropic_wire.go` removes a global cache scope after a narrower breakpoint, once cloaking and the four-breakpoint limit have fixed the final order. |
-| `4dfba2f57` | `internal/app/vertex_wire.go` uses the global Vertex endpoint for Nano Banana 3. The static catalog and the Gemini Chat and Responses converters handle image configuration, edits and multiple candidates. Antigravity Chat shares the configuration mapper and image indexing. |
-| `b7a6ad147` | `internal/antigravityauth/service.go` pairs the Hub fallback 2.39.0 with changelist 1038497264. Older versions resolve to this floor. |
-| `0037714d1` | `internal/app/antigravity_wire.go` and `antigravity_aicode.go` use the provider's Claude tool ID pairing on Cloud Code and AICode requests. Existing explicit IDs take precedence. |
-| `44c9b4e06` | `internal/app/proxy_sse_parser.go` and `proxy_forward.go` extract Google RPC errors from Gemini and Vertex streams, route using the embedded status before output and deliver a protocol error after output. Management tests share the parser. Vertex honors in-band retry hints in `proxy_error.go`. |
-| `eb589ad97` | `internal/app/anthropic_request.go` uses the shared `signature/claude_messages_sanitize.go` fast path. Clean tool blocks skip root lookups and retain their original bytes. |
-
-The image port uses the request families registered in
-`internal/protocol/types.go`. The separate upstream SDK Images handler,
-its image-generation policy switch and image-detail telemetry have no
-Gemini counterpart here. The existing Images bridges target Codex and xAI.
-
-### Covered
-
-- `ffe3be244` and `e6a095940` add and then remove a duplicate Astra entry.
-  The local Team, Plus and Pro lists each contain one `gpt-6.3-astra` with
-  the local web-search capability. Codex discovery uses client 0.177.1.
-- `a5f818fb6` is covered by `internal/app/antigravity_wire.go`. Search
-  selection applies to thinking variants independently of catalog lookup.
-- `2d4b635df` is covered by the Antigravity-specific replay checks in
-  `internal/app/antigravity_replay.go`. Other providers use ordinary failover.
-
-### Rejected
-
-- `96fcbaa9b` relaxes upstream's signature-owner guard for scrub-safe history.
-  ccLoad scopes replay by caller and account in `antigravity_replay.go`,
-  validates signatures at the wire boundary and pins Cloud Code continuations
-  to the original account. Cross-account signature ownership has no local index.
-- `0fa60fe5f` adds an optional caller-system reminder mode. The Claude Code
-  profile in `anthropic_wire.go` encodes caller instructions in a user turn
-  with an assistant acknowledgement. Changing it would alter the replay prefix.
-
-### Inapplicable
-
-- Google AI Ultra OAuth and Interactions replay (2), `8aaf875c8`, `67303b044`.
-- Meta executor transport and model registration (3), `3816fc97d`,
-  `d8981c87e`, `13e1e0182`. The static Muse Ember entry remains available to
-  the generic thinking-level lookup.
-- Plugin interception and OAuth discovery (2), `fbd0bc92f`, `9e3ef93d1`.
-- Home dispatch lifecycle (1), `50c994ce1`.
-- OpenCode child-session date pins (1), `9a48d9549`. Local dateline
-  normalization in `anthropic_dateline.go` keeps no session date pins.
+- Ported `d059100f2`. The embedded registry separates Codex modes from
+  ordered levels. `internal/app/proxy_codex_models.go` intersects route
+  capabilities, applies client version limits and supplies the GPT-6.3 Astra
+  budget and instructions. Native Responses already preserves `disabled` in
+  both baseline and configuration updates. `reasoning_state.go` skips
+  automatic effort decisions for active Persistent requests. Local unknown
+  effort passthrough and the existing web-search capability remain intact.
+- Covered `60c4f9a73`. Vertex argument streaming is opt-in via native
+  requests or explicit channel body rules, verified in `vertex_wire_test.go`.
+  The upstream credential switch and its protocol-specific filtering have
+  no equivalent configuration here. The conversion snapshot now handles
+  array appends and parallel argument fragments. An interrupted call still
+  fails explicitly. Late signatures that cannot be attached to an adjacent
+  call use the existing standalone carrier to prevent incorrect replay.
+- Inapplicable `4cadbf1e4`. ccLoad has no per-model Vertex API key YAML
+  context-length setting. Model windows continue to use the app catalog.
 
 ## Synchronized tests
 

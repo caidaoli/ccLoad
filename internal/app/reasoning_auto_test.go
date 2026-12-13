@@ -227,7 +227,7 @@ func setupReasoningAutoTestEnv(t testing.TB, judgeURL string, channels []testCha
 	}
 	policy, err := json.Marshal(model.ReasoningAutoConfig{
 		Enabled: true, DecisionModel: "judge",
-		BusinessModels: []string{"gpt-5.6-sol", "gpt-5.6-luna", "gpt-6-chat-thinking", "kimi-k3", "grok-4.7", "Moonshotai/Kimi-K3", "private-chat"}, TimeoutMS: 2000,
+		BusinessModels: []string{"gpt-5.6-sol", "gpt-5.6-luna", "gpt-6-chat-thinking", "gpt-6.3-astra", "kimi-k3", "grok-4.7", "Moonshotai/Kimi-K3", "private-chat"}, TimeoutMS: 2000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -712,6 +712,116 @@ func TestReasoningAutoCodexMetadataItems(t *testing.T) {
 	if strings.Contains(decisions[0].Conversation, "orchestrate tool calls") || !strings.Contains(decisions[0].Conversation, "Review the uncommitted changes.") {
 		t.Fatalf("decision context mishandled Codex metadata items: %s", decisions[0].Conversation)
 	}
+}
+
+/**
+ * @brief 验证 HTTP Responses 识别实际模型支持的 Persistent、续接配置更新及主动切回普通档位。
+ * @param t 测试生命周期。
+ */
+func TestReasoningAutoCodexPersistentHTTP(t *testing.T) {
+	t.Parallel()
+	judge := newReasoningAutoJudge(t, "xhigh", "high", "low")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+		name: "codex", upstreamProtocol: "codex", modelEntries: []model.ModelEntry{
+			{Model: "gpt-6.3-astra"}, {Model: "gpt-5.6-sol", RedirectModel: "gpt-6.3-astra"}, {Model: "gpt-5.6-luna"},
+		},
+	}}, []string{business.server.URL})
+	const disabled = `{"effort":"disabled"}`
+	const persistent = `{"experimental":{"persistent":{"deadline":"24h"}}}`
+	const enable = `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`
+	const invalid = `{"type":"configuration_update","reasoning":{"effort":42}}`
+	const ordinary = `{"type":"configuration_update","reasoning":{"effort":"medium"}}`
+	steps := []struct {
+		name, model, reasoning, previousID string
+		updates                            []string
+		wantEffort                         string
+		wantCalls                          int
+	}{
+		{name: "baseline", model: "gpt-6.3-astra", reasoning: disabled, wantEffort: "disabled"},
+		{name: "experimental", model: "gpt-6.3-astra", reasoning: persistent},
+		{name: "alias update", model: "gpt-5.6-sol", updates: []string{enable, invalid}},
+		{name: "inherits update", model: "gpt-5.6-sol", previousID: "resp-auto-3"},
+		{name: "ordinary update cancels Persistent", model: "gpt-5.6-sol", previousID: "resp-auto-4", updates: []string{ordinary}, wantEffort: "xhigh", wantCalls: 1},
+		{name: "unsupported model", model: "gpt-5.6-luna", reasoning: disabled, wantEffort: "high", wantCalls: 2},
+		{name: "auto suffix clears baseline", model: "gpt-6.3-astra(auto)", reasoning: disabled, wantEffort: "low", wantCalls: 3},
+	}
+	for i, step := range steps {
+		input := []any{map[string]any{"type": "message", "role": "user", "content": fmt.Sprintf("Continue the migration, step %d.", i+1)}}
+		for _, update := range step.updates {
+			input = append(input, json.RawMessage(update))
+		}
+		body := map[string]any{"model": step.model, "stream": true, "input": input}
+		if step.reasoning != "" {
+			body["reasoning"] = json.RawMessage(step.reasoning)
+		}
+		if step.reasoning == persistent {
+			body["tools"] = []any{map[string]any{"type": "clock"}}
+		}
+		if step.previousID != "" {
+			body["previous_response_id"] = step.previousID
+		}
+		reasoningAutoRequest(t, env, "/v1/responses", body, map[string]string{"Session-Id": "persistent-http"})
+		if got := len(judge.snapshot()); got != step.wantCalls {
+			t.Fatalf("%s: decisions=%d, want %d", step.name, got, step.wantCalls)
+		}
+		sent := business.snapshot()
+		if len(sent) != i+1 {
+			t.Fatalf("%s: business requests=%d, want %d", step.name, len(sent), i+1)
+		}
+		actual := gjson.ParseBytes(sent[i])
+		if got := actual.Get("reasoning.effort").Str; got != step.wantEffort {
+			t.Fatalf("%s: sent effort=%q, want %q; body=%s", step.name, got, step.wantEffort, sent[i])
+		}
+		if step.reasoning == persistent && (actual.Get("reasoning.experimental.persistent.deadline").Str != "24h" || actual.Get("tools.0.type").Str != "clock") {
+			t.Fatalf("experimental Persistent object or clock tool changed: %s", sent[i])
+		}
+		if step.model == "gpt-5.6-sol" && actual.Get("model").Str != "gpt-6.3-astra" {
+			t.Fatalf("alias did not route to the Persistent-capable model: %s", sent[i])
+		}
+		if len(step.updates) > 0 {
+			for j, update := range step.updates {
+				field := fmt.Sprintf("input.%d.reasoning.effort", j+1)
+				if got, want := actual.Get(field).Value(), gjson.Get(update, "reasoning.effort").Value(); got != want {
+					t.Fatalf("%s: %s=%v, want %v; body=%s", step.name, field, got, want, sent[i])
+				}
+			}
+		}
+	}
+	entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+		return entry.ReasoningDecision != nil && entry.ReasoningDecision.Reason == "configuration_update"
+	})
+	if entry == nil || entry.ThinkingEffort != "medium" || entry.ReasoningDecision.AppliedEffort != "medium" {
+		t.Fatalf("ordinary update did not take precedence over the automatic baseline: %+v", entry)
+	}
+}
+
+/**
+ * @brief 手动禁用原生 URL 后，仅剩的 Chat 路由应继续正常判档。
+ * @param t 测试生命周期。
+ */
+func TestReasoningAutoCodexPersistentDisabledURL(t *testing.T) {
+	t.Parallel()
+	judge := newReasoningAutoJudge(t, "high")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+		name: "mixed", upstreamProtocol: "openai", models: "gpt-6.3-astra",
+	}}, []string{business.server.URL})
+	ctx := context.Background()
+	cfg, err := env.store.GetConfig(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const native = "https://disabled.example.com"
+	cfg.URLs = append(cfg.URLs, model.ChannelURL{URL: native, Protocols: []string{"codex"}})
+	env.server.urlSelector.DisableURL(cfg.ID, native)
+	if _, err := env.store.UpdateConfig(ctx, cfg.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reasoningAutoRequest(t, env, "/v1/responses", map[string]any{
+		"model": "gpt-6.3-astra", "input": "Review the migration.", "reasoning": map[string]string{"effort": "disabled"},
+	}, nil)
+	assertReasoningAutoEfforts(t, business.snapshot(), "high")
 }
 
 // Codex multi-agent v2 delivers tasks and reports as agent_message items whose
@@ -2086,6 +2196,115 @@ func TestReasoningAutoWebsocketIncrementalAndReplayShareDecision(t *testing.T) {
 		if !strings.Contains(decisions[1].Conversation, retained) {
 			t.Fatalf("incremental WS decision lost %q: %q", retained, decisions[1].Conversation)
 		}
+	}
+}
+
+/**
+ * @brief 验证 Persistent 更新在原生 WebSocket 增量及重连时生效，并保留先前待确认的自动降级。
+ * @param t 测试生命周期。
+ */
+func TestReasoningAutoWebsocketPersistentUpdateSurvivesReplay(t *testing.T) {
+	t.Parallel()
+	judge := newReasoningAutoJudge(t, "high", "low:0.4", "low:0.4")
+	const attempts = 6
+	requests := make(chan []byte, attempts)
+	var sent atomic.Int32
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade Persistent websocket: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for {
+			_, request, err := conn.ReadMessage()
+			if err != nil {
+				t.Errorf("read Persistent websocket request: %v", err)
+				return
+			}
+			requestNumber := sent.Add(1)
+			requests <- request
+			if requestNumber == 4 {
+				err = conn.WriteJSON(map[string]any{
+					"type": "error", "status": http.StatusBadRequest,
+					"error": map[string]any{"code": "previous_response_not_found", "message": "No response found for previous_response_id resp-persistent-3"},
+				})
+			} else {
+				turn := requestNumber
+				if requestNumber > 4 {
+					turn--
+				}
+				err = conn.WriteJSON(reasoningAutoCompletedEvent(fmt.Sprintf("resp-persistent-%d", turn), "business answer"))
+			}
+			if err != nil {
+				t.Errorf("write Persistent websocket response: %v", err)
+				return
+			}
+			if requestNumber == 4 || requestNumber == attempts {
+				return
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+		name: "native", upstreamProtocol: "codex", websockets: true, models: "gpt-6.3-astra",
+	}}, []string{upstream.URL})
+	conn := dialResponsesWebsocketWithSessionID(t, env.engine, "persistent-ws")
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for i, update := range []string{"", "", "disabled", "", "medium"} {
+		input := []any{map[string]any{"role": "user", "content": fmt.Sprintf("Continue the migration, step %d.", i+1)}}
+		if i == 3 {
+			input = []any{
+				map[string]any{"type": "function_call", "name": "verify_migration", "call_id": "call-verify", "arguments": "{}"},
+				map[string]any{"type": "function_call_output", "call_id": "call-verify", "output": "Verification passed."},
+			}
+		}
+		if update != "" {
+			input = append(input, map[string]any{"type": "configuration_update", "reasoning": map[string]any{"effort": update}})
+		}
+		body := map[string]any{"type": "response.create", "input": input}
+		if i == 0 {
+			body["model"] = "gpt-6.3-astra"
+		} else {
+			body["previous_response_id"] = fmt.Sprintf("resp-persistent-%d", i)
+		}
+		if err := conn.WriteJSON(body); err != nil {
+			t.Fatal(err)
+		}
+		readWebsocketUntilType(t, conn, "response.completed")
+		if want := []int{1, 2, 2, 2, 3}[i]; len(judge.snapshot()) != want {
+			t.Fatalf("Persistent websocket turn %d: decisions=%d, want %d", i+1, len(judge.snapshot()), want)
+		}
+	}
+	if got := len(requests); got != attempts {
+		t.Fatalf("Persistent websocket requests=%d, want %d", got, attempts)
+	}
+	var bodies [][]byte
+	for range attempts {
+		bodies = append(bodies, <-requests)
+	}
+	assertReasoningAutoEfforts(t, bodies, "high", "high", "", "", "", "low")
+	const updateEffort = `input.#(type=="configuration_update").reasoning.effort`
+	if got := gjson.GetBytes(bodies[2], updateEffort).Str; got != "disabled" {
+		t.Fatalf("turn did not send the original Persistent update: %s", bodies[2])
+	}
+	if got := gjson.GetBytes(bodies[3], "previous_response_id").Str; got != "resp-persistent-3" {
+		t.Fatalf("expected incremental continuation before replay: %s", bodies[3])
+	}
+	if replay := gjson.ParseBytes(bodies[4]); replay.Get("previous_response_id").Exists() || replay.Get(updateEffort).Str != "disabled" {
+		t.Fatalf("replayed turn lost Persistent configuration: %s", bodies[4])
+	}
+	if got := gjson.GetBytes(bodies[5], updateEffort).Str; got != "medium" {
+		t.Fatalf("turn did not send the original ordinary update: %s", bodies[5])
+	}
+	entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+		return entry.ReasoningDecision != nil && entry.ReasoningDecision.Reason == "configuration_update"
+	})
+	if entry == nil || entry.ThinkingEffort != "medium" || entry.ReasoningDecision.AppliedEffort != "medium" {
+		t.Fatalf("ordinary websocket update and applied effort disagree: %+v", entry)
 	}
 }
 

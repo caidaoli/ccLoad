@@ -496,6 +496,82 @@ func TestProxy_VertexOAuthTranslatedResponsesStreamUsesSSEAndDropsCallIDs(t *tes
 }
 
 /**
+ * @brief 验证通过渠道请求体规则启用 Vertex 工具参数流式传输，Responses 客户端收到可拼合的参数片段。
+ * @param t 测试上下文。
+ */
+func TestProxy_VertexStreamsResponsesToolArgumentsWithBodyRule(t *testing.T) {
+	t.Parallel()
+	const field = "toolConfig.functionCallingConfig.streamFunctionCallArguments"
+	for _, authType := range []string{model.AuthTypeAPIKey, model.AuthTypeVertexOAuth} {
+		t.Run(authType, func(t *testing.T) {
+			t.Parallel()
+			upstream := newVertexTestUpstream(t)
+			upstream.respond = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","id":"call_vertex","partialArgs":[{"jsonPath":"$.cities[0]","stringValue":"New ","willContinue":true}],"willContinue":true}}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.cities[0]","stringValue":"York"}],"willContinue":true}}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.cities[]"}]}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}
+
+`)
+			}
+			channel := testChannel{
+				name: "vertex", upstreamProtocol: util.ProtocolGemini, models: vertexTestModel, authType: authType,
+				customRequestRules: &model.CustomRequestRules{Body: []model.CustomBodyRule{{
+					Action: model.RuleActionOverride, Path: field, Value: json.RawMessage(`true`),
+				}}},
+			}
+			baseURL := upstream.server.URL + "/v1/publishers/google"
+			if authType == model.AuthTypeVertexOAuth {
+				channel.oauthCredential = vertexTestCredential(t, upstream.tokenURI())
+				baseURL = upstream.server.URL + vertexTestRegionURL
+			}
+			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: baseURL})
+			response := doProxyRequest(t, env.engine, "/v1/responses", json.RawMessage(`{
+				"model":"`+vertexTestModel+`","input":"weather?","stream":true,
+				"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}],
+				"tool_choice":{"type":"function","name":"lookup"}
+			}`), nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			}
+			requests, bodies := upstream.calls()
+			if len(requests) != 1 {
+				t.Fatalf("publisher calls=%d, want 1", len(requests))
+			}
+			wire := gjson.ParseBytes(bodies[0])
+			if target := requests[0].URL; !strings.HasSuffix(target.Path, ":streamGenerateContent") ||
+				target.Query().Get("alt") != "sse" || wire.Get(field).Type != gjson.True ||
+				wire.Get("toolConfig.functionCallingConfig.allowedFunctionNames.0").Str != "lookup" {
+				t.Fatalf("unexpected Vertex request URL=%s body=%s", requests[0].URL, bodies[0])
+			}
+			var deltas []string
+			var done string
+			var completed bool
+			for _, event := range parseSSEJSONPayloads(response.Body.String()) {
+				switch event["type"] {
+				case "response.function_call_arguments.delta":
+					delta, _ := event["delta"].(string)
+					deltas = append(deltas, delta)
+				case "response.function_call_arguments.done":
+					done, _ = event["arguments"].(string)
+				case "response.completed":
+					completed = true
+				}
+			}
+			var args struct {
+				Cities []string `json:"cities"` ///< 从 Vertex 的 JSONPath 续片拼装得到的参数。
+			}
+			if joined := strings.Join(deltas, ""); len(deltas) < 2 || done != joined || !completed ||
+				json.Unmarshal([]byte(done), &args) != nil || !slices.Equal(args.Cities, []string{"New York"}) {
+				t.Fatalf("tool argument stream=%s", response.Body)
+			}
+		})
+	}
+}
+
+/**
  * @brief 验证 Chat 历史发往 Vertex 时去除工具调用和结果 ID，保留平行调用顺序及关联数据。
  * @param t 测试上下文。
  */

@@ -11,13 +11,14 @@ import (
 //go:embed models/models.json
 var modelsJSON []byte
 
-// ThinkingSupport describes a model's supported thinking budget or levels.
+// ThinkingSupport describes a model's supported thinking budget, levels, or modes.
 type ThinkingSupport struct {
 	Min            int      `json:"min,omitempty"`
 	Max            int      `json:"max,omitempty"`
 	ZeroAllowed    bool     `json:"zero_allowed,omitempty"`
 	DynamicAllowed bool     `json:"dynamic_allowed,omitempty"`
 	Levels         []string `json:"levels,omitempty"`
+	Modes          []string `json:"modes,omitempty"`
 }
 
 // NativeCapabilities describes static provider capabilities.
@@ -130,6 +131,23 @@ func LookupThinkingLevels(modelID string) []string {
 	return slices.Clone(levels)
 }
 
+// LookupCodexModes returns the first mode list declared for a model across the
+// Codex catalogs. A catalog that leaves out modes does not mask a declaration.
+func LookupCodexModes(modelID string) []string {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return nil
+	}
+	for _, models := range modelsForProvider("codex") {
+		for _, model := range models {
+			if model != nil && (model.ID == modelID || model.Name == modelID) && model.Thinking != nil && len(model.Thinking.Modes) > 0 {
+				return slices.Clone(model.Thinking.Modes)
+			}
+		}
+	}
+	return nil
+}
+
 func modelsForProvider(provider string) [][]*ModelInfo {
 	switch provider {
 	case "claude", "anthropic":
@@ -163,6 +181,7 @@ func cloneModelInfo(model *ModelInfo) *ModelInfo {
 	if model.Thinking != nil {
 		thinking := *model.Thinking
 		thinking.Levels = append([]string(nil), model.Thinking.Levels...)
+		thinking.Modes = slices.Clone(model.Thinking.Modes)
 		clone.Thinking = &thinking
 	}
 	return &clone

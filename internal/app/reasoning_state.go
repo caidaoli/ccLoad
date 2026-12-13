@@ -12,6 +12,7 @@ import (
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	modelregistry "ccLoad/internal/protocol/cliproxy/registry"
 	"ccLoad/internal/protocol/cliproxy/thinking"
 	"ccLoad/internal/util"
 
@@ -184,6 +185,12 @@ func reasoningBusinessSending(ctx context.Context, body []byte) {
 	}
 	actual := ""
 	if r.reasoningExpected != "" {
+		if r.clientProtocol == protocol.Codex {
+			if update := lastCodexConfigurationUpdateEffort(parseJSONBytesNoCopy(body)); update != "" {
+				r.commitSentReasoning(strings.Clone(update), "configuration_update")
+				return
+			}
+		}
 		actual = extractThinkingEffortFromJSON(body)
 	}
 	r.commitSentReasoning(actual, "channel_rules_override")
@@ -289,6 +296,43 @@ func (s *Server) reasoningTarget(r *proxyRequestContext) bool {
 }
 
 /**
+ * @brief 判断 Responses 的有效推理配置是否使用 Codex Persistent 模式。
+ * @param channels 本次请求可尝试的渠道。
+ * @param logical 请求的逻辑模型名。
+ * @param transcript 应用模型后缀后的完整会话正文，含继承或重放的更新项。
+ * @return 明确携带 persistent 对象，或有效档位为 disabled 且存在支持该模式的 Codex 上游时为 true。
+ * @details 最后一个非空字符串更新覆盖基线；按可尝试目标判断，避免在选定实际渠道前改写 Persistent 请求。
+ */
+func (s *Server) codexPersistentReasoning(channels []*model.Config, logical string, transcript []byte) bool {
+	request := parseJSONBytesNoCopy(transcript)
+	if request.Get("reasoning.experimental.persistent").IsObject() {
+		return true
+	}
+	effort := lastCodexConfigurationUpdateEffort(request)
+	if effort == "" {
+		effort = normalizeThinkingEffort(request.Get("reasoning.effort").Str)
+	}
+	if effort != "disabled" {
+		return false
+	}
+	for _, channel := range channels {
+		channel = s.withOAuthBaseURLOverride(channel)
+		if channel.UsesCursorOAuth() || !slices.ContainsFunc(s.codexResponsesRoutes(channel), func(route codexResponsesRoute) bool {
+			return route.upstream == protocol.Codex
+		}) {
+			continue
+		}
+		for _, row := range s.enumerateModelRows(channel, logical) {
+			actual := s.resolveFinalUpstreamModel(channel, row, string(protocol.Codex))
+			if slices.Contains(modelregistry.LookupCodexModes(actual), "persistent") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+/**
  * @brief 为一轮业务请求复用上次等级或执行新的动态判断。
  * @param ctx 请求上下文，取消时停止等待判断。
  * @param r 当前请求及思考状态。
@@ -322,6 +366,12 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 	// level Codex picked; the judge would rate the reviewed task instead.
 	if strings.EqualFold(r.header.Get("X-OpenAI-Subagent"), "guardian") {
 		r.reasoning = &reasoningTurn{state: &reasoningState{}, metadata: model.ReasoningDecision{Status: "skipped", Reason: "guardian"}}
+		return
+	}
+	if r.clientProtocol == protocol.Codex && s.codexPersistentReasoning(channels, r.originalModel, transcript) {
+		r.reasoning = &reasoningTurn{state: &reasoningState{}, metadata: model.ReasoningDecision{
+			Status: "skipped", Reason: "persistent_mode", ClientEffort: r.thinkingEffort,
+		}}
 		return
 	}
 	// Claude Code's background forks replay the session with its parameters to

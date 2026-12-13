@@ -73,6 +73,8 @@ supports_websockets = true
 
 `requires_openai_auth = true` 让该 provider 使用 `codex login --with-api-key` 保存的 Key。自定义 provider 默认不启用 WebSocket，必须显式设置 `supports_websockets = true`；它也不发送 `version` 头，Codex 后端因此不会按模型的 `minimal_client_version` 拦截这些请求。
 
+在 Codex 的 `/model` 中选择工作模式。Ultra 需要客户端 0.144.0 及以上，GPT-6.3 Astra 的 Persistent 需要 0.177.0 及以上。只有同一模型名下的所有可用路由都支持该模式时，目录才会显示它。可使用支持该模式的 Codex OAuth 账号，或把兼容中转的上游协议明确设为 `codex`。直连 `api.openai.com` 的 API Key 使用另一种 Persistent 请求格式，目录不显示该模式。
+
 **Codex Responses WebSocket**：
 
 下游 WebSocket 和上游 WebSocket 是两个独立开关：认证后的客户端始终可以升级 `GET /v1/responses`，也可以使用 Codex 直连别名 `GET /v1/codex/responses` 或 `GET /backend-api/codex/responses`；渠道的 `websockets` 只决定 ccLoad 是否尝试连接原生 Codex 上游 WebSocket。未启用该字段的渠道仍可通过 HTTP/SSE 桥接参与候选和故障切换。
@@ -188,7 +190,8 @@ curl http://localhost:8080/v1/systemone \
 
 对已启用的模型：
 
-- 无思考后缀或 `(auto)` 后缀的请求会先判断，结果覆盖请求体中已有的等级；显式等级、`(none)` 和数字预算跳过判断。
+- 无思考后缀或 `(auto)` 后缀的请求通常会先判断，结果覆盖请求体中的基线等级。显式等级、`(none)` 和数字预算跳过判断。
+- Codex Persistent 跳过判断和历史等级复用。请直接选择模式，`(auto)` 会清除顶层等级。会话内最新的等级更新优先于基线。Ultra 由客户端转换成固定等级，仍可被动态判档调整。
 - 候选等级取自请求模型的目录（目录未知时为 low–xhigh），目录列出 `max` 时它也是候选；每次实际发送再像后缀一样按上游模型收敛。
 - 判断超时、出错或低置信度时沿用该会话上一次的等级；没有时按原请求发送，`(auto)` 回到模型默认行为。
 - 判断结果不改变模型名和选路；渠道自定义请求规则仍最后生效，可以覆盖它。

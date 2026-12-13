@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -101,6 +102,48 @@ func imageOutputFormat(mimeType string) (string, bool) {
 	}
 }
 
+type geminiStreamingFunction struct {
+	*translatorcommon.VertexStreamingToolCall
+	patch         *translatorcommon.ApplyPatchCallState
+	partIndex     int
+	lateSignature string
+}
+
+// Prefer call IDs, then part indices. Anonymous parts follow start order within each frame.
+func (st *geminiToResponsesState) streamingFunctionIndex(fc ojson.Result, partIndex int, continued map[int]bool) int {
+	if len(st.StreamingFunctions) == 0 || !fc.IsObject() {
+		return -1
+	}
+	id := strings.TrimSpace(translatorcommon.VertexFunctionCallID(fc))
+	if id != "" {
+		for i, call := range st.StreamingFunctions {
+			if call.UpstreamID == id && call.CanContinueWith(fc) {
+				return i
+			}
+		}
+	}
+	if partIndex >= 0 {
+		for i, call := range st.StreamingFunctions {
+			if call.partIndex == partIndex && call.CanContinueWith(fc) {
+				return i
+			}
+		}
+	}
+	fallback := -1
+	for i, call := range st.StreamingFunctions {
+		if partIndex >= 0 && call.partIndex >= 0 || !call.CanContinueWith(fc) {
+			continue
+		}
+		if !continued[call.Index] {
+			return i
+		}
+		if fallback < 0 {
+			fallback = i
+		}
+	}
+	return fallback
+}
+
 type geminiToResponsesState struct {
 	translatorcommon.ApplyPatchErrorState
 	Seq          int
@@ -157,8 +200,7 @@ type geminiToResponsesState struct {
 	RequestResolved        bool
 	ToolMapsResolved       bool
 	FunctionEvidence       map[string]*geminiFunctionCallEvidence
-	ActiveStreamingFunc    *translatorcommon.VertexStreamingToolCall
-	ActiveStreamingPatch   *translatorcommon.ApplyPatchCallState
+	StreamingFunctions     []*geminiStreamingFunction
 	HasFailedStreamingFunc bool
 	UsedCallIDs            map[string]struct{}
 
@@ -630,7 +672,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 	}
 	done := bytes.Equal(rawJSON, []byte("[DONE]"))
 	if done {
-		if !st.Started || st.ActiveStreamingFunc != nil || st.HasFailedStreamingFunc {
+		if !st.Started || len(st.StreamingFunctions) != 0 || st.HasFailedStreamingFunc {
 			return [][]byte{}
 		}
 		if st.FinishReason == "" {
@@ -1026,6 +1068,19 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 			emitDetachedReasoning(signature, geminiResponsesCarrierStandalone, geminiResponsesCarrierAny)
 		}
 	}
+	emitStreamingFunctionSignature := func(call *geminiStreamingFunction) {
+		if call.lateSignature == "" {
+			return
+		}
+		for idx := call.Index + 1; idx < st.NextIndex; idx++ {
+			if _, detached := st.DetachedReasoning[idx]; !detached {
+				// The carrier can bind only to an adjacent semantic item.
+				emitDetachedReasoning(call.lateSignature, geminiResponsesCarrierStandalone, geminiResponsesCarrierAny)
+				return
+			}
+		}
+		emitDetachedReasoning(call.lateSignature, geminiResponsesCarrierPrevious, geminiResponsesCarrierFunction)
+	}
 
 	// Initialize per-response fields and emit created/in_progress once
 	if !st.Started {
@@ -1140,6 +1195,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 
 	// Handle primary candidate (index 0) parts (text/thought/functionCall/inlineData)
 	if parts := primaryParts; parts.Exists() && parts.IsArray() {
+		var continued map[int]bool
 		parts.ForEach(func(partIdxInChunk, part ojson.Result) bool {
 			explicitPartIndex := -1
 			if p := part.Get("partIndex"); p.Exists() {
@@ -1153,10 +1209,12 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 			text := part.Get("text")
 			isThought := part.Get("thought").Bool()
 
-			if active := st.ActiveStreamingFunc; active != nil && (text.String() != "" || (functionCall.Exists() && !active.CanContinueWith(functionCall))) {
+			streamIndex := st.streamingFunctionIndex(functionCall, explicitPartIndex, continued)
+			isStreamingFuncContinuation := streamIndex >= 0
+			if len(st.StreamingFunctions) != 0 && (text.String() != "" ||
+				(functionCall.Exists() && !isStreamingFuncContinuation && strings.TrimSpace(functionCall.Get("name").String()) == "")) {
 				st.HasFailedStreamingFunc = true
-				st.ActiveStreamingFunc = nil
-				st.ActiveStreamingPatch = nil
+				st.StreamingFunctions = nil
 				st.SetToolInputError(fmt.Errorf("upstream Gemini content or call identity interrupted incomplete tool arguments"))
 				out = append(out, st.failVertexToolInput())
 				return false
@@ -1212,7 +1270,6 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 				}
 			}
 			st.StreamPartIndex = currentPartIndex
-			isStreamingFuncContinuation := functionCall.Exists() && st.ActiveStreamingFunc != nil && st.ActiveStreamingFunc.CanContinueWith(functionCall)
 			if functionCall.Exists() && !isStreamingFuncContinuation && st.PendingReasoningSignature != "" {
 				if signature == "" {
 					emitDetachedReasoning(st.PendingReasoningSignature, geminiResponsesCarrierNext, geminiResponsesCarrierFunction)
@@ -1225,10 +1282,11 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 			if signature != "" && !isThought {
 				if isStreamingFuncContinuation {
 					if !st.SeenReasoningSignatures[signature] {
-						if st.PendingReasoningSignature != "" && st.PendingReasoningSignature != signature {
-							emitTrailingDetachedReasoning(st.PendingReasoningSignature)
+						active := st.StreamingFunctions[streamIndex]
+						if active.lateSignature != signature {
+							emitStreamingFunctionSignature(active)
+							active.lateSignature = signature
 						}
-						st.PendingReasoningSignature = signature
 					}
 				} else if reasoningActive {
 					switch st.ReasoningEnc {
@@ -1539,7 +1597,12 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 						st.FuncNamespaces[idx] = namespace
 						st.FuncCustom[idx] = isCustom
 						st.FuncToolSearch[idx] = isToolSearch
-						st.ActiveStreamingFunc = translatorcommon.NewVertexStreamingToolCall(rawName, name, upstreamID, callID, idx)
+						streamIndex = len(st.StreamingFunctions)
+						active := &geminiStreamingFunction{
+							VertexStreamingToolCall: translatorcommon.NewVertexStreamingToolCall(rawName, name, upstreamID, callID, idx),
+							partIndex:               explicitPartIndex,
+						}
+						st.StreamingFunctions = append(st.StreamingFunctions, active)
 
 						if isToolSearch {
 							itemID := openAIResponsesToolSearchCallItemID(callID)
@@ -1550,7 +1613,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 							out = append(out, emitEvent("response.output_item.added", itemDoc.Bytes()))
 						} else if isCustom {
 							if identity.ApplyPatch {
-								st.ActiveStreamingPatch = &translatorcommon.ApplyPatchCallState{ItemID: fmt.Sprintf("ctc_%s", callID), CallID: callID, Name: name, Namespace: namespace, OutputIndex: idx}
+								active.patch = &translatorcommon.ApplyPatchCallState{ItemID: fmt.Sprintf("ctc_%s", callID), CallID: callID, Name: name, Namespace: namespace, OutputIndex: idx}
 							}
 							itemDoc := ojson.NewDocString(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"custom_tool_call","status":"in_progress","input":"","call_id":"","name":""}}`)
 							_ = itemDoc.Set("sequence_number", nextSeq())
@@ -1570,22 +1633,32 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 						}
 					}
 
-					active := st.ActiveStreamingFunc
+					active := st.StreamingFunctions[streamIndex]
 					idx := active.Index
+					if active.partIndex < 0 {
+						active.partIndex = explicitPartIndex
+					}
+					if isStreamingFuncContinuation && len(st.StreamingFunctions) > 1 {
+						if continued == nil {
+							continued = make(map[int]bool)
+						}
+						continued[idx] = true
+					}
 					delta, fcDone := active.Assembler.PushFunctionCall(fc)
+					if fcDone || active.Assembler.Err() != nil {
+						st.StreamingFunctions = slices.Delete(st.StreamingFunctions, streamIndex, streamIndex+1)
+					}
 					if active.Assembler.Err() != nil {
 						st.HasFailedStreamingFunc = true
-						st.ActiveStreamingFunc = nil
 						st.SetToolInputError(active.Assembler.Err())
-						st.ActiveStreamingPatch = nil
 						out = append(out, st.failVertexToolInput())
 						return false
 					}
 					if delta != "" {
 						st.FuncArgsBuf[idx].WriteString(delta)
 						if st.FuncCustom[idx] {
-							if st.ActiveStreamingPatch != nil {
-								inputDelta, errPush := st.ActiveStreamingPatch.PushArguments(delta)
+							if active.patch != nil {
+								inputDelta, errPush := active.patch.PushArguments(delta)
 								if errPush != nil {
 									st.SetToolInputError(errPush)
 									st.Completed = true
@@ -1593,7 +1666,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 									return false
 								}
 								if inputDelta != "" {
-									out = append(out, emitEvent("response.custom_tool_call_input.delta", translatorcommon.ApplyPatchInputDelta(st.ActiveStreamingPatch, inputDelta, nextSeq())))
+									out = append(out, emitEvent("response.custom_tool_call_input.delta", translatorcommon.ApplyPatchInputDelta(active.patch, inputDelta, nextSeq())))
 								}
 							}
 						} else if !st.FuncToolSearch[idx] {
@@ -1608,7 +1681,6 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 
 					if fcDone {
 						fullArgs := active.Assembler.FullArguments()
-						st.ActiveStreamingFunc = nil
 						if st.FuncToolSearch[idx] {
 							_, itemStatus, _ := geminiResponsesTerminalState(cmp.Or(finishReason, st.FinishReason))
 							itemID := openAIResponsesToolSearchCallItemID(st.FuncCallIDs[idx])
@@ -1619,8 +1691,8 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 							out = append(out, emitEvent("response.output_item.done", itemDoneDoc.Bytes()))
 						} else if st.FuncCustom[idx] {
 							var inputStr string
-							if st.ActiveStreamingPatch != nil {
-								tail, fullInput, errFinishArguments := st.ActiveStreamingPatch.FinishArguments("")
+							if active.patch != nil {
+								tail, fullInput, errFinishArguments := active.patch.FinishArguments("")
 								if errFinishArguments != nil {
 									st.SetToolInputError(errFinishArguments)
 									st.Completed = true
@@ -1628,7 +1700,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 									return false
 								}
 								if tail != "" {
-									out = append(out, emitEvent("response.custom_tool_call_input.delta", translatorcommon.ApplyPatchInputDelta(st.ActiveStreamingPatch, tail, nextSeq())))
+									out = append(out, emitEvent("response.custom_tool_call_input.delta", translatorcommon.ApplyPatchInputDelta(active.patch, tail, nextSeq())))
 								}
 								inputStr = fullInput
 							} else {
@@ -1636,9 +1708,8 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 							}
 							st.FuncInputBuf[idx] = strings.Clone(inputStr)
 							var inputDone []byte
-							if st.ActiveStreamingPatch != nil {
-								inputDone = translatorcommon.ApplyPatchInputDone(st.ActiveStreamingPatch, inputStr, nextSeq())
-								st.ActiveStreamingPatch = nil
+							if active.patch != nil {
+								inputDone = translatorcommon.ApplyPatchInputDone(active.patch, inputStr, nextSeq())
 							} else {
 								inputDoneDoc := ojson.NewDocString(`{"type":"response.custom_tool_call_input.done","sequence_number":0,"item_id":"","output_index":0,"input":""}`)
 								_ = inputDoneDoc.Set("sequence_number", nextSeq())
@@ -1675,6 +1746,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 							out = append(out, emitEvent("response.output_item.done", itemDoneDoc.Bytes()))
 						}
 						st.FuncDone[idx] = true
+						emitStreamingFunctionSignature(active)
 						if st.PendingReasoningSignature != "" {
 							emitTrailingDetachedReasoning(st.PendingReasoningSignature)
 							st.PendingReasoningSignature = ""
@@ -1944,7 +2016,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 
 	// Resolve finish reason deterministically (prefer primary candidate 0 to match non-stream).
 	finishReason = resolveGeminiCandidateFinishReason(st.CandidateFinishReasons, st.FinishReason)
-	if finishReason != "" && st.ActiveStreamingFunc == nil && !st.HasFailedStreamingFunc {
+	if finishReason != "" && len(st.StreamingFunctions) == 0 && !st.HasFailedStreamingFunc {
 		if errIdentity := geminiPendingIdentityError(st); errIdentity != nil {
 			st.SetToolInputError(errIdentity)
 			st.Completed = true
@@ -2853,7 +2925,7 @@ func geminiPendingIdentityError(st *geminiToResponsesState) error {
 
 // FinalizeToolInput rejects incomplete Vertex arguments and patch streams without a source terminator.
 func (st *geminiToResponsesState) FinalizeToolInput() [][]byte {
-	if !st.Completed && (st.ActiveStreamingFunc != nil || st.HasFailedStreamingFunc) {
+	if !st.Completed && (len(st.StreamingFunctions) != 0 || st.HasFailedStreamingFunc) {
 		if st.ToolInputError() == nil {
 			st.SetToolInputError(fmt.Errorf("upstream Gemini function call ended with invalid or incomplete arguments"))
 		}

@@ -13,6 +13,8 @@ import (
 	"ccLoad/internal/codexauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/util"
+
+	"github.com/gin-gonic/gin"
 )
 
 /**
@@ -153,6 +155,202 @@ func TestProxyGemini_CodexModelsManifest(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证原生 Codex 路由共同支持的模式、客户端版本门槛和目录缓存。
+ * @param t 测试生命周期。
+ */
+func TestProxyGemini_CodexModelsReasoningModes(t *testing.T) {
+	server := newInMemoryServer(t)
+	ctx := context.Background()
+	credential := func(plan string) string {
+		t.Helper()
+		raw, err := (&codexauth.Credential{
+			Type: codexauth.ChannelType, AccountID: plan + "-account", PlanType: plan,
+			AccessToken: "access", RefreshToken: "refresh", Expired: time.Now().Add(time.Hour).Format(time.RFC3339),
+		}).JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for _, channel := range []*model.Config{
+		{
+			Name: "native", Enabled: true,
+			URLs: model.ChannelURLs{{URL: "https://relay.example.com", Protocols: []string{"codex"}}},
+			ModelEntries: []model.ModelEntry{
+				{Model: "gpt-6.3-astra"}, {Model: "gpt-6.2-astra"}, {Model: "gpt-5.6-terra"}, {Model: "gpt-4o"},
+				{Model: "native-alias", RedirectModel: "gpt-6.3-astra"},
+				{Model: "mixed-target-alias", RedirectModel: "gpt-6.3-astra"},
+				{Model: "mixed-protocol-alias", RedirectModel: "gpt-6.3-astra"},
+			},
+		},
+		{
+			Name: "native-fallback", Enabled: true,
+			URLs:         model.ChannelURLs{{URL: "https://fallback.example.com", Protocols: []string{"codex"}}},
+			ModelEntries: []model.ModelEntry{{Model: "mixed-target-alias", RedirectModel: "gpt-6.2-astra"}},
+		},
+		{
+			Name: "translated", Enabled: true,
+			URLs:         model.ChannelURLs{{URL: "https://chat.example.com", Protocols: []string{"openai"}}},
+			ModelEntries: []model.ModelEntry{{Model: "mixed-protocol-alias", RedirectModel: "gpt-6.3-astra"}},
+		},
+		{
+			Name: "undeclared", Enabled: true,
+			URLs:         model.ChannelURLs{{URL: "https://auto.example.com"}},
+			ModelEntries: []model.ModelEntry{{Model: "undeclared-alias", RedirectModel: "gpt-6.3-astra"}},
+		},
+		{
+			Name: "public-api", Enabled: true,
+			URLs:         model.ChannelURLs{{URL: "https://api.openai.com", Protocols: []string{"codex"}}},
+			ModelEntries: []model.ModelEntry{{Model: "public-api-alias", RedirectModel: "gpt-6.3-astra"}},
+		},
+		{
+			Name: "pro-oauth", Enabled: true, AuthType: model.AuthTypeCodexOAuth, OAuthCredential: credential("pro"),
+			URLs:         model.ChannelURLs{{URL: codexUpstreamURL, Exact: true, Protocols: []string{"codex"}}},
+			ModelEntries: []model.ModelEntry{{Model: "pro-astra-alias", RedirectModel: "gpt-6.3-astra"}},
+		},
+		{
+			Name: "free-oauth", Enabled: true, AuthType: model.AuthTypeCodexOAuth, OAuthCredential: credential("free"),
+			URLs:         model.ChannelURLs{{URL: codexUpstreamURL, Exact: true, Protocols: []string{"codex"}}},
+			ModelEntries: []model.ModelEntry{{Model: "free-terra-alias", RedirectModel: "gpt-5.6-terra"}},
+		},
+	} {
+		if _, err := server.store.CreateConfig(ctx, channel); err != nil {
+			t.Fatalf("create channel %q: %v", channel.Name, err)
+		}
+	}
+	const token = "codex-reasoning-modes"
+	if err := server.store.CreateAuthToken(ctx, &model.AuthToken{Token: model.HashToken(token), Description: token, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.authService.ReloadAuthTokens(); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	server.SetupRoutes(router)
+	request := func(t *testing.T, version, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := newRequest(http.MethodGet, "/v1/models?client_version="+version, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("User-Agent", "codex-cli/0.177.3")
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		return serveHTTP(t, router, req)
+	}
+	t.Run("ETag", func(t *testing.T) {
+		before := request(t, "0.176.9", "")
+		etag := before.Header().Get("ETag")
+		if before.Code != http.StatusOK || etag == "" {
+			t.Fatalf("status=%d, ETag=%q, body=%s", before.Code, etag, before.Body.String())
+		}
+		after := request(t, "0.177.0", etag)
+		if nextETag := after.Header().Get("ETag"); after.Code != http.StatusOK || nextETag == "" || nextETag == etag {
+			t.Fatalf("conditional request: status=%d, ETag=%q, previous ETag=%q", after.Code, nextETag, etag)
+		}
+	})
+
+	expected := map[string]struct {
+		ultra, persistent bool
+		multiAgentEffort  string
+	}{
+		"gpt-6.3-astra":        {ultra: true, persistent: true, multiAgentEffort: "xhigh"},
+		"gpt-6.2-astra":        {ultra: true, multiAgentEffort: "xhigh"},
+		"gpt-5.6-terra":        {ultra: true},
+		"gpt-4o":               {},
+		"native-alias":         {ultra: true, persistent: true, multiAgentEffort: "xhigh"},
+		"mixed-target-alias":   {ultra: true, multiAgentEffort: "xhigh"},
+		"mixed-protocol-alias": {},
+		"undeclared-alias":     {},
+		"public-api-alias":     {ultra: true, multiAgentEffort: "xhigh"},
+		"pro-astra-alias":      {ultra: true, persistent: true, multiAgentEffort: "xhigh"},
+		"free-terra-alias":     {},
+	}
+	for _, version := range []struct {
+		name                 string
+		extended, persistent bool
+	}{
+		{name: "0.143.9"},
+		{name: "0.144.0", extended: true},
+		{name: "0.176.9", extended: true},
+		{name: "0.177.0", extended: true, persistent: true},
+	} {
+		t.Run(version.name, func(t *testing.T) {
+			response := request(t, version.name, "")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d, body=%s", response.Code, response.Body.String())
+			}
+
+			var payload struct {
+				Models []struct {
+					Slug                           string `json:"slug"`
+					DefaultReasoningLevel          string `json:"default_reasoning_level"`
+					MultiAgentReasoningEffort      string `json:"multi_agent_reasoning_effort"`
+					SupportsReasoningEffortUpdates bool   `json:"supports_reasoning_effort_updates"`
+					SupportedReasoningLevels       []struct {
+						Effort string `json:"effort"`
+					} `json:"supported_reasoning_levels"`
+					ModelMessages struct {
+						PersistentInstructions string `json:"persistent_instructions"`
+						PersistentTurnBudget   *struct {
+							Instructions           string `json:"instructions"`
+							DeadlineTemplate       string `json:"deadline_template"`
+							BudgetSeconds          int    `json:"budget_seconds"`
+							RefreshIntervalSeconds int    `json:"refresh_interval_seconds"`
+						} `json:"persistent_turn_budget"`
+					} `json:"model_messages"`
+				} `json:"models"`
+			}
+			mustUnmarshalJSON(t, response.Body.Bytes(), &payload)
+			seen := make(map[string]bool, len(payload.Models))
+			for _, entry := range payload.Models {
+				want, ok := expected[entry.Slug]
+				if !ok || seen[entry.Slug] {
+					t.Fatalf("unexpected or duplicate model slug %q", entry.Slug)
+				}
+				seen[entry.Slug] = true
+				efforts := make([]string, 0, len(entry.SupportedReasoningLevels))
+				for _, level := range entry.SupportedReasoningLevels {
+					efforts = append(efforts, level.Effort)
+				}
+				if slices.Contains(efforts, "ultra") != (want.ultra && version.extended) || slices.Contains(efforts, "persistent") != (want.persistent && version.persistent) {
+					t.Errorf("%s supported reasoning levels = %v", entry.Slug, efforts)
+				}
+				if version.extended && entry.MultiAgentReasoningEffort != want.multiAgentEffort {
+					t.Errorf("%s multi_agent_reasoning_effort = %q, want %q", entry.Slug, entry.MultiAgentReasoningEffort, want.multiAgentEffort)
+				}
+				if entry.Slug == "gpt-6.3-astra" {
+					wantEfforts := []string{"low", "medium", "high", "xhigh"}
+					if version.extended {
+						wantEfforts = append(wantEfforts, "max", "ultra")
+					}
+					if version.persistent {
+						wantEfforts = append(wantEfforts, "persistent")
+					}
+					if entry.DefaultReasoningLevel != "medium" || !slices.Equal(efforts, wantEfforts) {
+						t.Errorf("%s default reasoning level = %q, efforts = %v, want medium and %v", entry.Slug, entry.DefaultReasoningLevel, efforts, wantEfforts)
+					}
+				}
+				if want.persistent && version.persistent {
+					if !entry.SupportsReasoningEffortUpdates {
+						t.Errorf("%s persistent mode requires supports_reasoning_effort_updates", entry.Slug)
+					}
+					budget := entry.ModelMessages.PersistentTurnBudget
+					if strings.TrimSpace(entry.ModelMessages.PersistentInstructions) == "" || budget == nil || strings.TrimSpace(budget.Instructions) == "" ||
+						!strings.Contains(budget.DeadlineTemplate, "{{ deadline }}") || budget.BudgetSeconds != 86400 || budget.RefreshIntervalSeconds != 43200 {
+						t.Errorf("%s incomplete persistent mode instructions or budget: %+v", entry.Slug, budget)
+					}
+				}
+			}
+			for slug := range expected {
+				if !seen[slug] {
+					t.Errorf("missing model %s", slug)
+				}
+			}
+		})
+	}
+}
+
 func TestProxyGemini_CodexModelsAstraServiceTiers(t *testing.T) {
 	const declared = `[{"id":"ultrafast","name":"Ultrafast","description":"Lowest latency; 6x Standard token pricing."}]`
 	for _, scenario := range []struct {
@@ -177,26 +375,26 @@ func TestProxyGemini_CodexModelsAstraServiceTiers(t *testing.T) {
 		{name: "6.3 Astra OAuth follows account", modelID: "gpt-6.3-astra", oauth: true, manifest: declared, want: "ultrafast"},
 		{name: "official dated snapshot", modelID: "gpt-6-astra-2026-09-24", want: "priority,ultrafast"},
 		{name: "API alias", modelID: "coding-alias", target: "gpt-6-astra", want: "priority,ultrafast"},
-		{name: "different alias targets", modelID: "coding-alias", target: "gpt-6-astra", extraTarget: "gpt-6-sol", want: "null"},
+		{name: "different alias targets", modelID: "coding-alias", target: "gpt-6-astra", extraTarget: "gpt-6-sol", want: "unknown"},
 		{name: "multiple identical routes", extraURL: "https://api.openai.com", want: "priority,ultrafast"},
-		{name: "official Chat route", protocols: []string{"openai"}, want: "null"},
-		{name: "official Chat local fallback", protocols: []string{"codex", "openai"}, mode: model.ProtocolTransformModeLocal, want: "null"},
+		{name: "official Chat route", protocols: []string{"openai"}, want: "unknown"},
+		{name: "official Chat local fallback", protocols: []string{"codex", "openai"}, mode: model.ProtocolTransformModeLocal, want: "unknown"},
 		{name: "official Chat auto fallback unused", protocols: []string{"codex", "openai"}, want: "priority,ultrafast"},
-		{name: "proxy route", url: "https://relay.example.com", want: "null"},
-		{name: "proxy fallback", extraURL: "https://relay.example.com", want: "null"},
+		{name: "proxy route", url: "https://relay.example.com", want: "unknown"},
+		{name: "proxy fallback", extraURL: "https://relay.example.com", want: "unknown"},
 		{name: "denied proxy route", extraURL: "https://relay.example.com", denyExtra: true, want: "priority,ultrafast"},
 		{name: "disabled proxy route", extraURL: "https://relay.example.com", disableExtra: true, want: "priority,ultrafast"},
-		{name: "HTTP official host", url: "http://api.openai.com", want: "null"},
-		{name: "unofficial port", url: "https://api.openai.com:444", want: "null"},
-		{name: "host suffix", url: "https://api.openai.com.example.com", want: "null"},
-		{name: "unsupported Astra variant", modelID: "gpt-6-astra-pro", want: "null"},
+		{name: "HTTP official host", url: "http://api.openai.com", want: "unknown"},
+		{name: "unofficial port", url: "https://api.openai.com:444", want: "unknown"},
+		{name: "host suffix", url: "https://api.openai.com.example.com", want: "unknown"},
+		{name: "unsupported Astra variant", modelID: "gpt-6-astra-pro", want: "unknown"},
 		{name: "OAuth manifest", oauth: true, manifest: declared, want: "ultrafast"},
 		{name: "OAuth alias manifest", oauth: true, modelID: "coding-alias", target: "gpt-6-astra", manifest: declared, want: "ultrafast"},
-		{name: "OAuth without manifest even promax", oauth: true, want: "null"},
-		{name: "OAuth unknown tiers", oauth: true, manifest: "null", want: "null"},
+		{name: "OAuth without manifest even promax", oauth: true, want: "unknown"},
+		{name: "OAuth unknown tiers", oauth: true, manifest: "null", want: "unknown"},
 		{name: "OAuth explicit no tiers", oauth: true, manifest: "[]", want: ""},
-		{name: "OAuth changed endpoint", oauth: true, manifest: declared, oldSource: true, want: "null"},
-		{name: "OAuth changed account", oauth: true, manifest: declared, oldAccount: true, want: "null"},
+		{name: "OAuth changed endpoint", oauth: true, manifest: declared, oldSource: true, want: "unknown"},
+		{name: "OAuth changed account", oauth: true, manifest: declared, oldAccount: true, want: "unknown"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			server, store, cleanup := setupAdminTestServer(t)
@@ -290,9 +488,9 @@ func TestProxyGemini_CodexModelsAstraServiceTiers(t *testing.T) {
 			if response.Code != http.StatusOK || len(payload.Models) != 1 || payload.Models[0].Slug != modelID {
 				t.Fatalf("status=%d, payload=%s", response.Code, response.Body.String())
 			}
-			if scenario.want == "null" {
-				if string(payload.Models[0].ServiceTiers) != "null" {
-					t.Fatalf("service_tiers=%s, want unknown", payload.Models[0].ServiceTiers)
+			if scenario.want == "unknown" {
+				if payload.Models[0].ServiceTiers != nil {
+					t.Fatalf("service_tiers=%s, want omitted for an unknown list", payload.Models[0].ServiceTiers)
 				}
 				return
 			}
