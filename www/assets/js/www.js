@@ -42,6 +42,7 @@
       const panels = Array.from(tabs.querySelectorAll('.www-tab-panel'));
       tabs.querySelector('.www-tab-list')?.setAttribute('role', 'tablist');
 
+      const linkedTab = () => buttons.findIndex(button => button.id === location.hash.slice(1));
       const select = (index, focus) => {
         buttons.forEach((button, i) => {
           const active = i === index;
@@ -51,11 +52,15 @@
           panels[i]?.classList.toggle('active', active);
         });
         if (focus) buttons[index].focus();
+        const linked = linkedTab();
+        if (linked >= 0 && linked !== index) {
+          history.replaceState(history.state, '', '#' + buttons[index].id);
+        }
       };
 
       buttons.forEach((button, i) => {
         button.type = 'button';
-        button.id = `www-tab-${group}-${i}`;
+        button.id ||= `www-tab-${group}-${i}`;
         button.setAttribute('role', 'tab');
         if (panels[i]) {
           panels[i].id = `${button.id}-panel`;
@@ -72,7 +77,12 @@
           select(next, true);
         });
       });
-      select(Math.max(0, buttons.findIndex(button => button.classList.contains('active'))), false);
+      window.addEventListener('hashchange', () => {
+        const index = linkedTab();
+        if (index >= 0) select(index, false);
+      });
+      const initial = linkedTab();
+      select(initial >= 0 ? initial : buttons.findIndex(button => button.classList.contains('active')), false);
     });
   }
 
@@ -82,7 +92,7 @@
     if (!('IntersectionObserver' in window)) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
-    const GRID = '.www-bento, .www-feature-grid, .www-doc-grid, .www-step-list';
+    const GRID = '.www-audiences, .www-doc-grid, .www-step-list';
     const targets = [];
     document.querySelectorAll('.www-section .www-container > *, .www-cta-inner').forEach(el => {
       if (el.matches(GRID)) {
@@ -116,12 +126,36 @@
       });
   }
 
-  // 文档页左侧导航高亮当前阅读的区块：取顶部已越过视口 30% 线的最后一节；滚到底时高亮最后一节
-  function initTocSpy() {
+  /**
+   * @brief 管理窄屏目录的展开状态，并标记当前阅读的章节。
+   */
+  function initToc() {
+    const toggle = document.querySelector('.www-doc-toc-toggle');
+    if (!toggle) return;
+
     const pairs = Array.from(document.querySelectorAll('.www-doc-toc a[href^="#"]'))
       .map(link => [link, document.getElementById(link.getAttribute('href').slice(1))])
       .filter(([, section]) => section);
-    if (!pairs.length) return;
+
+    const isExpanded = () => toggle.getAttribute('aria-expanded') === 'true';
+    const setExpanded = expanded => toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.addEventListener('click', () => setExpanded(!isExpanded()));
+    toggle.parentElement.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !toggle.getClientRects().length || !isExpanded()) return;
+      setExpanded(false);
+      toggle.focus();
+    });
+    pairs.forEach(([link, section]) => {
+      link.addEventListener('click', event => {
+        if (!toggle.getClientRects().length || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        section.tabIndex = -1;
+        setExpanded(false);
+      });
+    });
+    document.addEventListener('click', event => {
+      if (isExpanded() && !toggle.parentElement.contains(event.target)) setExpanded(false);
+    });
+    toggle.hidden = false;
 
     let pending = false;
     const update = () => {
@@ -134,7 +168,11 @@
       if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
         current = pairs.length - 1;
       }
-      pairs.forEach(([link], i) => link.classList.toggle('active', i === current));
+      pairs.forEach(([link], i) => {
+        link.classList.toggle('active', i === current);
+        if (i === current) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      });
     };
     window.addEventListener('scroll', () => {
       if (pending) return;
@@ -148,7 +186,7 @@
     initCodeCopy();
     initTabs();
     initReveal();
-    initTocSpy();
+    initToc();
   }
 
   if (document.readyState === 'loading') {

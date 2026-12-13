@@ -72,10 +72,11 @@ www/
 ├── build.test.mjs          # 构建产物测试（make verify-web 运行）
 ├── index.html / install.html / config.html / usage.html / feedback.html  # 英文源文 + data-i18n 标注
 ├── assets/
-│   ├── css/www.css         # 网站样式（自带设计令牌，不依赖 web/ 的 styles.css）
+│   ├── css/www.css         # 共享样式和文档页样式（含设计令牌）
+│   ├── css/home.css        # 仅首页加载
 │   ├── js/nav.js           # 移动菜单、主题、语言偏好
 │   ├── js/www.js           # 代码复制、Tab、渐入、文档目录高亮
-│   ├── images/             # 截图 WebP 变体（-1280/-2048）、视频封面
+│   ├── images/             # 网关示意图、截图 WebP 变体、视频封面
 │   ├── video/              # 介绍视频 .mp4（不入库）与字幕 .vtt（入库）
 │   └── locales/
 │       ├── en.js           # 构建生成的导航/页脚英文

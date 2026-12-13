@@ -13,93 +13,122 @@
   <script src="assets/js/theme-init.js"></script>
 
   <link rel="stylesheet" href="assets/css/www.css">
+  <link rel="stylesheet" href="assets/css/home.css">
 
   <script defer src="assets/js/nav.js"></script>
   <script defer src="assets/js/www.js"></script>
 </head>
 <body class="www-page www-home">
 <main>
-  <!-- Hero -->
   <section class="www-hero">
-    <div class="www-hero-inner">
-    <div class="www-hero-content">
-      <p class="www-hero-eyebrow"><span class="www-hero-dot" aria-hidden="true"></span><span data-i18n="www.home.hero.eyebrow">Open source · Self-hosted · MIT licensed</span></p>
-      <h1 class="www-hero-title" data-i18n-html="www.home.hero.title"><span class="www-hero-slogan">One upstream fails.<br>Your coding session doesn't.</span><span class="www-hero-kicker">Self-hosted API gateway for Claude Code, Codex and Gemini</span></h1>
-      <p class="www-hero-subtitle" data-i18n-html="www.home.hero.description">API keys, compatible endpoints and account credentials behind one base URL.<br>Failover before the first byte, cost on every request.</p>
-      <div class="www-hero-actions">
-        <a href="#quickstart" class="www-btn www-btn-primary www-btn-lg"><span data-i18n="www.home.hero.getStarted">Get Started</span><span class="www-btn-icon" data-icon="arrow-right"></span></a>
-        <a href="#overview" class="www-btn www-btn-secondary www-btn-lg"><span class="www-btn-icon" data-icon="play"></span><span data-i18n="www.home.hero.watch">Watch the demo</span></a>
-      </div>
-    </div>
-    <div class="www-hero-visual" aria-hidden="true">
-      <div class="www-route">
-        <div class="www-route-head">
-          <span class="www-route-brand"><img src="brand-mark.svg" alt="" width="30" height="20"><strong>ccLoad</strong><span>/</span><span data-i18n="www.home.route.title">Request routing</span></span>
-          <span class="www-route-chip"><span data-i18n="www.home.route.chip">Illustration</span><span data-icon="info"></span></span>
+    <div class="www-container">
+      <div>
+        <p class="www-hero-label"><span data-icon="git-branch"></span><span data-i18n="www.home.hero.eyebrow">Open source · Self-hosted AI gateway</span></p>
+        <h1 data-i18n-html="www.home.hero.title">One upstream fails.<br><span>Your session goes on.</span></h1>
+        <p class="www-hero-subtitle" data-i18n="www.home.hero.description">Connect Claude Code, Codex or Gemini to one URL. If an upstream fails before output starts, ccLoad can try another key or account without asking the client to resend.</p>
+        <div class="www-hero-actions">
+          <a href="#quickstart" class="www-btn www-btn-primary"><span data-i18n="www.home.hero.getStarted">Get started</span><span data-icon="arrow-right"></span></a>
+          <a href="#overview" class="www-btn www-btn-secondary"><span data-icon="play"></span><span data-i18n="www.home.hero.watch">Watch demo</span></a>
         </div>
-        <div class="www-route-map">
-          <svg class="www-route-lines" viewBox="0 0 100 100" preserveAspectRatio="none">
-            <path d="M24 18 C32 18 32 50 40 50"/>
-            <path d="M24 50 L40 50"/>
-            <path d="M24 82 C32 82 32 50 40 50"/>
-            <path class="is-dim" d="M60 50 C68 50 66 18 76 18"/>
-            <path class="is-dim" d="M60 50 L76 50"/>
-            <path d="M60 50 C68 50 66 82 76 82"/>
-          </svg>
+      </div>
+      <figure class="www-trace">
+        <figcaption>
+          <span data-icon="route"></span>
+          <span data-i18n="www.home.route.title">Request routing</span>
+          <small data-i18n="www.home.route.sample">Sample data</small>
+        </figcaption>
+        <div class="www-routing">
           <ul class="www-route-clients">
             <li><span class="www-route-logo is-claude" data-icon="asterisk"></span>Claude Code</li>
             <li><span class="www-route-logo is-codex" data-icon="openai"></span>Codex</li>
             <li><span class="www-route-logo is-gemini" data-icon="sparkles"></span>Gemini</li>
           </ul>
-          <div class="www-route-hub"><img src="brand-mark.svg" alt="" width="54" height="36"><span><strong>ccLoad</strong><span data-i18n="www.home.route.hub">API gateway</span></span></div>
-          <ul class="www-route-upstreams">
-            <li class="is-warn"><code>anthropic-official</code><span class="www-route-status"><span data-icon="snowflake"></span>429 · <span data-i18n="www.home.route.cooling">cooling down</span></span></li>
-            <li class="is-bad"><code>relay-east</code><span class="www-route-status"><span data-icon="x-circle"></span>502 · <span data-i18n="www.home.route.skipped">skipped</span></span></li>
-            <li class="is-ok"><code>claude-max-account</code><span class="www-route-status"><span data-icon="check-circle"></span>200 · <span data-i18n="www.home.route.served">served</span></span></li>
-          </ul>
+          <svg class="www-incoming" viewBox="0 0 100 300" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 50C60 50 40 150 100 150M0 150H100M0 250C60 250 40 150 100 150"/>
+          </svg>
+          <div class="www-hub">
+            <img src="brand-mark.svg" width="60" height="41" alt="">ccLoad
+            <small data-i18n="www.home.route.hub">API gateway</small>
+          </div>
+          <svg class="www-outgoing" viewBox="0 0 100 300" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 150C60 150 40 50 100 50"/>
+            <path d="M0 150H100"/>
+            <path d="M0 150C60 150 40 250 100 250"/>
+          </svg>
+          <ol>
+            <li><code>anthropic-official</code><span><b>429</b> · <span data-i18n="www.home.route.cooling">Cooling down</span></span></li>
+            <li><code>relay-east</code><span><b>502</b> · <span data-i18n="www.home.route.skipped">Skipped</span></span></li>
+            <li><code>claude-max-account</code><span><b>200</b> · <span data-i18n="www.home.route.served">Served</span></span></li>
+          </ol>
         </div>
         <div class="www-route-panels">
           <div class="www-route-log">
-            <div class="www-route-log-head"><span class="www-route-dots"><span></span></span><span class="www-route-tag" data-i18n="www.home.route.sample">Sample data</span></div>
-            <p class="www-route-req"><b>POST</b> /v1/messages</p>
-            <p class="www-route-meta"><span class="is-ok">● 200 OK</span> · 412 ms · $0.0183</p>
-            <pre><code>{
-  "model": "claude-sonnet-4-5",
-  "usage": { ... }
-}</code></pre>
+            <code><b>POST</b> /v1/messages</code>
+            <code>claude-sonnet-4-5</code>
+            <code><strong>200 OK</strong> · 412 ms · $0.0183</code>
           </div>
           <div class="www-route-chart">
-            <div class="www-route-chart-head"><span><span data-icon="bar-chart"></span><span data-i18n="www.home.route.usage">Usage &amp; cost</span></span><span class="www-route-tag" data-i18n="www.home.route.range">Last 7 days</span></div>
-            <svg viewBox="0 0 200 80" preserveAspectRatio="none">
+            <div class="www-route-chart-head"><span><span data-icon="bar-chart"></span><span data-i18n="www.home.route.usage">Usage &amp; cost</span></span><span data-i18n="www.home.route.range">Last 7 days</span></div>
+            <svg aria-hidden="true" viewBox="0 0 200 80" preserveAspectRatio="none">
               <g class="www-route-bars"><rect x="8" y="58" width="12" height="22"/><rect x="36" y="62" width="12" height="18"/><rect x="64" y="50" width="12" height="30"/><rect x="92" y="54" width="12" height="26"/><rect x="120" y="44" width="12" height="36"/><rect x="148" y="38" width="12" height="42"/><rect x="176" y="24" width="12" height="56"/></g>
               <path class="www-route-area" d="M14 46 C30 30 40 52 56 40 S84 22 98 34 S126 30 140 22 S168 6 182 12 L182 80 L14 80Z"/>
               <path class="www-route-line" d="M14 46 C30 30 40 52 56 40 S84 22 98 34 S126 30 140 22 S168 6 182 12"/>
             </svg>
           </div>
         </div>
-        <div class="www-route-float">
-          <span class="www-route-float-icon" data-icon="zap"></span>
-          <span><strong data-i18n="www.home.route.failover">Automatic failover</strong><span data-i18n="www.home.route.failoverDesc">When an upstream fails, the next working channel is tried.</span></span>
-        </div>
-      </div>
+      </figure>
     </div>
-    </div>
-    <ul class="www-hero-strip">
-      <li><span class="www-strip-icon" data-icon="plug"></span><span><strong data-i18n="www.home.strip.unified.title">Any client, any upstream</strong><span data-i18n="www.home.strip.unified.desc">Claude Code, Codex and Gemini clients can use any channel that serves the model, including Codex Responses over WebSocket.</span></span></li>
-      <li><span class="www-strip-icon" data-icon="zap"></span><span><strong data-i18n="www.home.strip.failover.title">Failover before output</strong><span data-i18n="www.home.strip.failover.desc">429s, 5xx and errors disguised as HTTP 200 move to the next channel before the client sees any output.</span></span></li>
-      <li><span class="www-strip-icon" data-icon="bar-chart"></span><span><strong data-i18n="www.home.strip.cost.title">Cost on every request</strong><span data-i18n="www.home.strip.cost.desc">Priced with cache, long-context tiers and service_tier, with daily and monthly caps per token.</span></span></li>
-    </ul>
   </section>
 
-  <!-- What it is / how it works -->
-  <section class="www-section" id="overview">
-    <div class="www-container">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.how">How it works</p>
-      <h2 class="www-section-title" data-i18n="www.home.how.title">What is ccLoad?</h2>
-      <p class="www-section-lead" data-i18n="www.home.how.desc">
-        ccLoad is an open-source gateway you run on your own server. It sits between your AI clients and the model providers: clients talk to one address with a ccLoad token, and ccLoad decides which upstream key or account handles each request.
-      </p>
+  <div class="www-benefits">
+    <ul class="www-container www-highlights">
+      <li>
+        <a href="usage.html#endpoints">
+          <span class="www-doc-icon" data-icon="shuffle"></span>
+          <h2 data-i18n="www.home.strip.unified.title">Protocol conversion</h2>
+          <p data-i18n="www.home.strip.unified.desc">Use any channel that serves your model across Anthropic, OpenAI, Codex and Gemini, including Responses WebSocket.</p>
+          <span data-icon="external-link"></span>
+        </a>
+      </li>
+      <li>
+        <a href="config.html#runtime">
+          <span class="www-doc-icon" data-icon="route"></span>
+          <h2 data-i18n="www.home.strip.failover.title">Automatic failover</h2>
+          <p data-i18n="www.home.strip.failover.desc">Before output starts, ccLoad catches 429s, 5xx responses and even errors inside HTTP 200 streams.</p>
+          <span data-icon="external-link"></span>
+        </a>
+      </li>
+      <li>
+        <a href="config.html#channel">
+          <span class="www-doc-icon" data-icon="chart"></span>
+          <h2 data-i18n="www.home.strip.cost.title">Cost controls</h2>
+          <p data-i18n="www.home.strip.cost.desc">Check cache and long-context charges per request. Set daily channel budgets and daily or monthly token limits.</p>
+          <span data-icon="external-link"></span>
+        </a>
+      </li>
+    </ul>
+  </div>
 
+  <section class="www-section" id="overview">
+    <div class="www-container www-showcase">
+      <div>
+        <p class="www-eyebrow" data-i18n="www.home.eyebrow.how">How it works</p>
+        <h2 data-i18n="www.home.how.title">Connect your first client</h2>
+        <ol class="www-start-steps">
+          <li>
+            <h3 data-i18n="www.home.how.step1.title">Add a channel</h3>
+            <p data-i18n="www.home.how.step1.desc">Enter an API key or import account credentials in the admin console.</p>
+          </li>
+          <li>
+            <h3 data-i18n="www.home.how.step2.title">Issue an API token</h3>
+            <p data-i18n="www.home.how.step2.desc">Choose the models and spending limits for each client. Upstream keys stay on your server.</p>
+          </li>
+          <li>
+            <h3 data-i18n="www.home.how.step3.title">Set the base URL</h3>
+            <p data-i18n="www.home.how.step3.desc">Point your client at ccLoad and use the new token. You can now switch providers from the console.</p>
+          </li>
+        </ol>
+      </div>
       <video class="www-video" controls preload="none" playsinline
              poster="assets/images/ccload-promo.en.jpg" data-i18n-poster="www.home.how.videoPoster"
              src="assets/video/ccload-promo.en.mp4" data-i18n-src="www.home.how.videoSrc"
@@ -109,426 +138,18 @@
                srclang="en" data-i18n-srclang="www.home.how.captionsLang"
                label="English" data-i18n-label="www.home.how.captionsLabel">
       </video>
-
-      <div class="www-flow">
-        <div class="www-flow-col">
-          <h3 data-i18n="www.home.how.flow.clients">Your clients</h3>
-          <ul>
-            <li>Claude Code</li>
-            <li>Codex</li>
-            <li data-i18n="www.home.how.flow.gemini">Gemini clients</li>
-            <li data-i18n="www.home.how.flow.openai">OpenAI-compatible SDKs and tools</li>
-          </ul>
-        </div>
-        <span class="www-flow-arrow" aria-hidden="true">→</span>
-        <div class="www-flow-col www-flow-core">
-          <h3>ccLoad</h3>
-          <ul>
-            <li data-i18n="www.home.how.flow.select">Channel selection</li>
-            <li data-i18n="www.home.how.flow.failover">Failover</li>
-            <li data-i18n="www.home.how.flow.transform">Protocol transforms</li>
-            <li data-i18n="www.home.how.flow.metering">Cost metering</li>
-          </ul>
-        </div>
-        <span class="www-flow-arrow" aria-hidden="true">→</span>
-        <div class="www-flow-col">
-          <h3 data-i18n="www.home.how.flow.upstreams">Upstream channels</h3>
-          <ul>
-            <li data-i18n="www.home.how.flow.official">Official API keys</li>
-            <li data-i18n="www.home.how.flow.thirdParty">Third-party compatible endpoints</li>
-            <li data-i18n="www.home.how.flow.accounts">Account credentials: Codex, Claude, xAI and more</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="www-step-list www-step-row">
-        <div class="www-step">
-          <div>
-            <h3 data-i18n="www.home.how.step1.title">Connect upstreams</h3>
-            <p data-i18n="www.home.how.step1.desc">Add channels in the admin console: paste API keys, or import account credentials for Codex, Claude, and other providers.</p>
-          </div>
-        </div>
-        <div class="www-step">
-          <div>
-            <h3 data-i18n="www.home.how.step2.title">Issue access tokens</h3>
-            <p data-i18n="www.home.how.step2.desc">Create a ccLoad token for each client or teammate, with optional model, channel, cost, and concurrency limits. Upstream keys never leave the gateway.</p>
-          </div>
-        </div>
-        <div class="www-step">
-          <div>
-            <h3 data-i18n="www.home.how.step3.title">Change the base URL</h3>
-            <p data-i18n="www.home.how.step3.desc">Point the client at ccLoad. It picks a channel by priority, converts the protocol when needed, and moves to the next channel on failure.</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Why ccLoad -->
-  <section class="www-section www-section-alt" id="why">
-    <div class="www-container">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.why">Why ccLoad</p>
-      <h2 class="www-section-title" data-i18n="www.home.why.title">Why ccLoad instead of a plain API relay</h2>
-      <p class="www-section-lead" data-i18n="www.home.why.desc">
-        A reverse proxy forwards requests. ccLoad is built for coding agents that stream long responses, run for hours, and spend real money, so every design choice is about keeping the session alive and the bill predictable.
-      </p>
-      <div class="www-bento">
-        <div class="www-feature-card www-bento-wide">
-          <span class="www-feature-icon" data-icon="key"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.accounts.title">Subscription accounts, not just API keys</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.accounts.desc">
-            Sign in Codex (ChatGPT), Claude, Antigravity, xAI, CodeBuddy, Accio, Qoder, Loomy, Z.ai Coding Plan and Cursor accounts as channels, or import a Vertex AI service account. Tokens refresh where supported, and quota windows or credit balances follow each provider.
-          </p>
-          <div class="www-bento-visual www-chip-cloud" aria-hidden="true">
-            <span>Codex</span><span>Claude</span><span>Antigravity</span><span>xAI</span><span>CodeBuddy</span><span>Accio</span><span>Qoder</span><span>Loomy</span><span>Z.ai</span><span>Cursor</span><span>Vertex AI</span><span class="is-key">API Key</span>
-          </div>
-        </div>
-        <div class="www-feature-card www-bento-wide">
-          <span class="www-feature-icon" data-icon="shuffle"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.protocol.title">Any client on any upstream</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.protocol.desc">
-            Anthropic Messages, OpenAI Chat, Codex Responses and Gemini clients can all use every channel that serves the model. Requests and streamed responses are converted when the protocols differ, including Codex Responses over WebSocket.
-          </p>
-          <div class="www-bento-visual www-proto-map" aria-hidden="true">
-            <ul><li>Claude Code</li><li>Codex CLI</li><li>Gemini CLI</li><li>OpenAI SDK</li></ul>
-            <span class="www-proto-hub">ccLoad</span>
-            <ul><li>Anthropic</li><li>OpenAI</li><li>Codex</li><li>Gemini</li></ul>
-          </div>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="shield"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.failover.title">Failover your client never sees</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.failover.desc">
-            If an upstream fails before the first byte reaches the client, ccLoad retries the next candidate. Errors disguised as HTTP 200 and rate limits inside SSE streams count as failures too.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="snowflake"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.cooldown.title">Cooldown at the right scope</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.cooldown.desc">
-            A revoked key, a rate-limited model, or a dead URL cools down on its own with exponential backoff and honors upstream reset times. The rest of the channel keeps serving.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="coins"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.cost.title">Cost you can check and cap</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.cost.desc">
-            Pricing covers cache reads and writes, long-context tiers, OpenAI service_tier and image generation. Cap spend per channel per day and per token in total, per day or per month.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="feather"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.light.title">Light to run</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.light.desc">
-            One Go binary with embedded SQLite and a built-in admin console. Add MySQL or PostgreSQL only when you need them, or run it for free on Hugging Face Spaces.
-          </p>
-        </div>
-        <div class="www-feature-card www-bento-wide www-bento-full">
-          <span class="www-feature-icon" data-icon="gauge"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.why.reasoning.title">Thinking depth chosen per turn</h3>
-          <p class="www-feature-desc" data-i18n="www.home.why.reasoning.desc">
-            Most agent turns read files or make small edits; a few need real design work. A fixed reasoning level either wastes time and money or falls short when it matters. With dynamic reasoning effort, a fast decision model reads each turn and picks the level, so quick follow-ups stay fast and hard problems get deep thinking. Clients change nothing; System One, Alibaba Cloud, Gemini and OpenAI decision models are supported with failover, and a failed judgment never holds up the request.
-          </p>
-          <ul class="www-bento-visual www-effort-map" aria-hidden="true">
-            <li><span data-i18n="www.home.why.reasoning.turn1">Read package.json</span><b>low</b></li>
-            <li><span data-i18n="www.home.why.reasoning.turn2">Rename a helper across files</span><b>medium</b></li>
-            <li><span data-i18n="www.home.why.reasoning.turn3">Find why the cache races under load</span><b>xhigh</b></li>
-          </ul>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Similar projects -->
-  <section class="www-section www-compare" id="compare">
-    <div class="www-container">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.compare">Compare</p>
-      <h2 class="www-section-title" data-i18n="www.home.compare.title">ccLoad and similar projects</h2>
-      <p class="www-section-lead" data-i18n="www.home.compare.desc">
-        CLIProxyAPI, GPT-Load and New API are solid self-hosted projects in the same space, each built for a different job. Pick the one that matches yours.
-      </p>
-      <div class="www-data-table-wrapper">
-        <table class="www-data-table">
-          <thead>
-            <tr>
-              <th data-i18n="www.home.compare.th.project">Project</th>
-              <th data-i18n="www.home.compare.th.focus">Built for</th>
-              <th data-i18n="www.home.compare.th.license">License</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><a href="https://github.com/router-for-me/CLIProxyAPI" target="_blank" rel="noopener">CLIProxyAPI</a></td>
-              <td data-i18n="www.home.compare.cliproxy">Turning Codex, Claude Code, Antigravity, Grok and other account logins into OpenAI, Gemini, Claude and Codex compatible APIs, with multi-account round-robin.</td>
-              <td>MIT</td>
-            </tr>
-            <tr>
-              <td><a href="https://github.com/tbphp/gpt-load" target="_blank" rel="noopener">GPT-Load</a></td>
-              <td data-i18n="www.home.compare.gptload">A general multi-credential gateway: API keys and subscription accounts with weights, retries, cooldown, blacklisting and session affinity.</td>
-              <td>MIT</td>
-            </tr>
-            <tr>
-              <td><a href="https://github.com/QuantumNous/new-api" target="_blank" rel="noopener">New API</a></td>
-              <td data-i18n="www.home.compare.newapi">A model hub for aggregation and distribution, with users, groups, quotas, subscriptions and pricing for serving many users.</td>
-              <td>AGPL-3.0</td>
-            </tr>
-            <tr>
-              <td><strong>ccLoad</strong></td>
-              <td data-i18n="www.home.compare.ccload">Long-running Claude Code and Codex sessions: failover before the first byte, scoped cooldown and cost on every request, in one Go binary.</td>
-              <td>MIT</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <h3 class="www-feature-group" data-i18n="www.home.compare.choose.title">Choose ccLoad when</h3>
-      <ul class="www-check-list">
-        <li data-i18n="www.home.compare.choose.clients">Claude Code and Codex are your main clients, including Codex Responses over WebSocket.</li>
-        <li data-i18n="www.home.compare.choose.failover">Errors disguised as HTTP 200 and rate limits inside SSE streams should count as failures, and cooldown should hit only the failing key, model or URL.</li>
-        <li data-i18n="www.home.compare.choose.cost">You want cost per request (cache, long-context tiers and OpenAI service_tier) with daily and monthly caps per token.</li>
-        <li data-i18n="www.home.compare.choose.accounts">You also sign in CodeBuddy, Accio, Qoder, Loomy, Z.ai Coding Plan or Cursor accounts.</li>
-      </ul>
-      <p class="www-compare-note" data-i18n="www.home.compare.note">ccLoad's protocol conversion core is synchronized from CLIProxyAPI (MIT). Summaries follow each project's README as of October 2026.</p>
-    </div>
-  </section>
-
-  <!-- Who it is for -->
-  <section class="www-section www-section-alt" id="use-cases">
-    <div class="www-container">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.who">Use cases</p>
-      <h2 class="www-section-title" data-i18n="www.home.who.title">Who uses ccLoad</h2>
-      <div class="www-doc-grid www-doc-grid-3">
-        <div class="www-info-card">
-          <span class="www-doc-icon" data-icon="user"></span>
-          <h3 data-i18n="www.home.who.solo.title">Developers with several AI subscriptions</h3>
-          <p data-i18n="www.home.who.solo.desc">Combine ChatGPT, Claude and other plans with spare API keys, so Claude Code and Codex keep running when one quota runs out.</p>
-        </div>
-        <div class="www-info-card">
-          <span class="www-doc-icon" data-icon="users"></span>
-          <h3 data-i18n="www.home.who.team.title">Teams sharing model access</h3>
-          <p data-i18n="www.home.who.team.desc">Give each teammate a token with model, budget and concurrency limits. Upstream credentials stay in one place and access can be revoked at any time.</p>
-        </div>
-        <div class="www-info-card">
-          <span class="www-doc-icon" data-icon="server"></span>
-          <h3 data-i18n="www.home.who.ops.title">Operators running many channels</h3>
-          <p data-i18n="www.home.who.ops.desc">Manage channels with priorities, health-based ordering, scheduled checks, CSV import and export, and a log entry for every request.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- More features (headline capabilities live in Why / OAuth / Admin above) -->
-  <section class="www-section">
-    <div class="www-container www-feature-overview">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.features">Features</p>
-      <h2 class="www-section-title" data-i18n="www.home.features.title">More built-in capabilities</h2>
-      <div class="www-feature-grid">
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="route"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.routing.title">Smart Routing</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.routing.desc">
-            Higher-priority channels first; equal priority uses smooth weighted round-robin by channel weight, defaulting to usable keys. Optional health and first-byte scoring.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="globe"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.proxy.title">Per-channel Proxy and Windows</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.proxy.desc">
-            Route a channel through HTTP, HTTPS, or SOCKS5, and optionally restrict it to an HH:MM availability window. Outside the window it is excluded from routing.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="shuffle"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.protocol.title">Automatic Protocol Fallback</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.protocol.desc">
-            Try the client protocol first, then probe OpenAI, Anthropic, Codex, and Gemini without retrying it.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="link"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.websocket.title">Responses WebSocket</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.websocket.desc">
-            Keep one Codex client WebSocket while ccLoad bridges native WebSocket and HTTP/SSE upstreams with transcript-aware failover.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="sparkles"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.thinking.title">Thinking Suffix</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.thinking.desc">
-            Append (high)/(xhigh)/(16384) to a model name to set thinking parameters across protocols. Routing, cooldown, and the upstream name always use the base name.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="gauge"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.reasoningAuto.title">Dynamic Reasoning Effort</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.reasoningAuto.desc">
-            For models you list, a decision model picks the reasoning effort when a request sets no level, choosing only among the model's own levels. Decisions route across matching System One channels with failover within the shared timeout. Explicit suffixes always win.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="zap"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.token.title">Local Token Count</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.token.desc">
-            &lt;5ms response, 93%+ accuracy, count tokens without calling upstream.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="list-check"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.keys.title">Per-Key Model Allowlists</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.keys.desc">
-            Restrict which channel models each key serves. If every key declines the model, the channel is skipped with no cooldown and no failure recorded.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="lock"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.privacy.title">Privacy Redaction</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.privacy.desc">
-            Optionally swap secrets, personal data and custom words for placeholders before a request leaves the gateway, then restore them in responses, streams included. Mappings stay in memory, per API token.
-          </p>
-        </div>
-
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="chart"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.features.monitoring.title">Real-time Monitoring</h3>
-          <p class="www-feature-desc" data-i18n="www.home.features.monitoring.desc">
-            Seven-day service health, client-protocol statistics, cost analysis, trends, and live request monitoring.
-          </p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- First-party OAuth channels -->
-  <section class="www-section www-section-alt">
-    <div class="www-container">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.oauth">Accounts</p>
-      <h2 class="www-section-title" data-i18n="www.home.oauth.section.title">First-party account channels</h2>
-      <p class="www-section-lead" data-i18n="www.home.oauth.section.desc">
-        Import credentials in the admin console. Clients never hold upstream keys. OAuth authorization and refresh still use official endpoints; optional system settings override data-plane addresses.
-      </p>
-      <div class="www-feature-grid www-provider-grid">
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="message"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.codex.title">Codex / ChatGPT</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.codex.desc">
-            OAuth or a personal access token (PAT). PATs start with at- and are verified on import. A permanently rejected refresh disables the channel.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="asterisk"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.anthropic.title">Anthropic / Claude</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.anthropic.desc">
-            Claude OAuth credentials refresh automatically. Quota windows and standard-cost tracking follow the upstream reset schedule.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="cloud"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.antigravity.title">Antigravity</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.antigravity.desc">
-            Google Cloud Code channels with a fixed daily → daily sandbox fallback. Capacity exhaustion cools the current model first. Accounts with an AICode license can use AICode v1alpha instead.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="zap"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.xai.title">xAI</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.xai.desc">
-            Grok OAuth channels. Conversational models at grok-4.6 and later can use the Images API through the image_generation tool.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="bot"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.codebuddy.title">CodeBuddy</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.codebuddy.desc">
-            Scan to sign in or import workbuddy.json credentials. Fetch account models, refresh tokens automatically, and refresh balances from the channel card. China accounts also support daily check-in.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="key"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.accio.title">Accio</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.accio.desc">
-            Browser authorization or credential JSON, with China and international regions. Select the region that matches your account.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="key"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.qoder.title">Qoder</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.qoder.desc">
-            Browser sign-in, PAT or credential JSON, with China and international regions. Supports automatic daily check-in; international check-in requires the official UMID component.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="key"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.loomy.title">Loomy</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.loomy.desc">
-            Sign in by SMS from Channels → Add → Loomy. Supports daily check-in and credit balance queries.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="code"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.zai.title">Z.ai Coding Plan</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.zai.desc">
-            ZCode browser sign-in supports trial and paid plans; a Coding Plan API key provides paid access only. Eligible trial quota is preferred by default. Ordinary models may fall back to paid service before output starts; explicit -Trial models never do.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="pointer"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.cursor.title">Cursor</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.cursor.desc">
-            Import a Cursor user API key. ccLoad installs the official SDK Bridge when needed and does not run Cursor built-in tools on the gateway host.
-          </p>
-        </div>
-        <div class="www-feature-card">
-          <span class="www-feature-icon" data-icon="server"></span>
-          <h3 class="www-feature-title" data-i18n="www.home.oauth.vertex.title">Vertex AI</h3>
-          <p class="www-feature-desc" data-i18n="www.home.oauth.vertex.desc">
-            Import a Google Cloud service account key JSON. ccLoad mints access tokens itself and serves Gemini models; the location defaults to global, and us or eu use regional endpoints.
-          </p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Admin console preview -->
-  <section class="www-section">
-    <div class="www-container">
-      <div class="www-split">
-        <div>
-          <div class="www-section-header">
-            <p class="www-eyebrow" data-i18n="www.home.eyebrow.admin">Admin console</p>
-            <h2 data-i18n="www.home.admin.title">Not a black-box proxy</h2>
-            <p data-i18n="www.home.admin.desc">ccLoad puts channels, OAuth credentials, models, tokens, cost, first-byte latency, failure reasons, and model verification into one console. Administrators manage the gateway. API-token sign-in is off by default; once enabled, token users can view their own usage. Channel information remains hidden unless the administrator enables it separately.</p>
-          </div>
-          <ul class="www-check-list">
-            <li data-i18n="www.home.admin.item1">Track requests, tokens, cost and latency system-wide as an administrator or within one API token's scope.</li>
-            <li data-i18n="www.home.admin.item2">Run chat-style tests or test models by channel through the real proxy path, including reasoning level, built-in search, and image generation.</li>
-            <li data-i18n="www.home.admin.item3">Configure multiple URLs and keys, import OAuth credentials, pause individual models, set per-key model allowlists, and enforce RPM, concurrency, time windows, and daily cost limits.</li>
-            <li data-i18n="www.home.admin.item4">Export conversations as Markdown or HTML, then inspect masked upstream requests and responses when tracking protocol transform issues.</li>
-          </ul>
-          <div class="www-card-actions">
-            <a href="usage.html" class="www-btn www-btn-primary" data-i18n="www.home.admin.usage">View API usage</a>
-            <a href="config.html" class="www-btn www-btn-secondary" data-i18n="www.home.admin.config">View configuration</a>
-          </div>
-        </div>
-        <figure class="www-media-frame">
-          <img src="assets/images/ccload-dashboard-1280.webp" srcset="assets/images/ccload-dashboard-1280.webp 1280w, assets/images/ccload-dashboard-2048.webp 2048w" sizes="(min-width: 960px) 600px, 100vw" width="1280" height="738" loading="lazy" decoding="async" data-i18n-alt="www.home.admin.imageAlt" alt="ccLoad admin dashboard statistics screenshot">
-          <figcaption class="www-media-caption" data-i18n="www.home.admin.caption">The admin console exposes runtime state and cost accounting, so you do not have to guess.</figcaption>
-        </figure>
-      </div>
     </div>
   </section>
 
   <!-- Quick start: one tab per deployment method -->
   <section class="www-section www-section-alt" id="quickstart">
-    <div class="www-container">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.quickstart">Get running</p>
-      <h2 class="www-section-title" data-i18n="www.home.quickstart.title">Quick Start</h2>
+    <div class="www-container www-setup">
+      <header>
+        <p class="www-eyebrow" data-i18n="www.home.eyebrow.quickstart">Get running</p>
+        <h2 data-i18n="www.home.quickstart.title">Deploy ccLoad</h2>
+        <p data-i18n="www.home.quickstart.intro">Choose a deployment method. Set a strong admin password before starting the service, then open the console at /web/.</p>
+        <a class="www-text-link" href="install.html"><span data-i18n="www.home.quickstart.guide">Installation guide</span><span data-icon="arrow-right"></span></a>
+      </header>
 
       <div class="www-tabs">
         <div class="www-tab-list" aria-label="Deployment methods" data-i18n-aria-label="www.home.quickstart.label">
@@ -565,21 +186,18 @@ docker-compose up -d
         </div>
 
         <div class="www-tab-panel">
-          <p data-i18n="www.home.quickstart.hf.desc">Free hosting with automatic HTTPS on 2 CPU and 16 GB RAM. No server to maintain.</p>
+          <p data-i18n-html="www.home.quickstart.hf.desc">Create a Docker Space on <a href="https://huggingface.co/new-space">Hugging Face</a>. Add <code>CCLOAD_PASS</code> under Settings → Secrets, then save this Dockerfile. SQLite data is temporary. For persistent storage, see the Spaces guide.</p>
           <div class="www-code-block">
             <div class="www-code-header">
-              <span class="www-code-lang">steps</span>
+              <span class="www-code-lang">Dockerfile</span>
               <button class="www-code-copy" data-i18n="www.common.copy">Copy</button>
             </div>
             <div class="www-code-content">
-              <pre><code>1. Sign in to Hugging Face: https://huggingface.co
-2. Create a new Space: New Space -> Docker -> SDK: Docker
-3. Create Dockerfile:
-   FROM ghcr.io/caidaoli/ccload:latest
-4. Configure environment variables (Settings -> Variables):
-   CCLOAD_PASS=your_admin_password
-5. Wait for the build to finish (about 2-3 minutes)
-6. Open your Space URL</code></pre>
+              <pre><code>FROM ghcr.io/caidaoli/ccload:latest
+
+ENV PORT=7860
+ENV SQLITE_PATH=/tmp/ccload.db
+EXPOSE 7860</code></pre>
             </div>
           </div>
           <a href="install.html#huggingface" class="www-btn www-btn-secondary" data-i18n="www.home.quickstart.hf.more">View Spaces steps</a>
@@ -609,7 +227,7 @@ make build
 # Open http://localhost:8080/web/</code></pre>
             </div>
           </div>
-          <a href="install.html#source-binary" class="www-btn www-btn-secondary" data-i18n="www.home.quickstart.source.more">View source build</a>
+          <a href="install.html#source-build" class="www-btn www-btn-secondary" data-i18n="www.home.quickstart.source.more">View source build</a>
         </div>
 
         <div class="www-tab-panel">
@@ -623,7 +241,7 @@ make build
               <pre><code># Download the binary for your platform from GitHub Releases
 # https://github.com/caidaoli/ccLoad/releases/latest
 
-# Linux/macOS example
+# Linux AMD64 example
 wget https://github.com/caidaoli/ccLoad/releases/latest/download/ccload-linux-amd64
 chmod +x ccload-linux-amd64
 
@@ -637,7 +255,7 @@ export CCLOAD_PASS=your_admin_password
 # Open http://localhost:8080/web/</code></pre>
             </div>
           </div>
-          <a href="install.html#source-binary" class="www-btn www-btn-secondary" data-i18n="www.home.quickstart.binary.more">View binary setup</a>
+          <a href="install.html#release-binary" class="www-btn www-btn-secondary" data-i18n="www.home.quickstart.binary.more">View binary setup</a>
         </div>
 
         <div class="www-tab-panel">
@@ -666,62 +284,303 @@ brew services start caidaoli/ccload/ccload</code></pre>
     </div>
   </section>
 
-  <!-- FAQ -->
-  <section class="www-section" id="faq">
-    <div class="www-container www-faq">
-      <p class="www-eyebrow" data-i18n="www.home.eyebrow.faq">FAQ</p>
-      <h2 class="www-section-title" data-i18n="www.home.faq.title">Frequently asked questions</h2>
-      <details class="www-faq-item" open>
-        <summary data-i18n="www.home.faq.what.q">What is ccLoad?</summary>
-        <p data-i18n="www.home.faq.what.a">ccLoad is an open-source, self-hosted AI API gateway written in Go. It gives Claude Code, Codex, Gemini and OpenAI-compatible clients one base URL, and routes each request to one of your upstream API keys or accounts with automatic failover, protocol conversion and cost tracking.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.free.q">Is ccLoad free?</summary>
-        <p data-i18n="www.home.faq.free.a">Yes. ccLoad is MIT licensed and runs on your own server or a free Hugging Face Space. There is no hosted service or subscription; you only pay your upstream providers as usual.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.clients.q">Which clients work with ccLoad?</summary>
-        <p data-i18n="www.home.faq.clients.a">Any client that speaks Anthropic Messages, OpenAI Chat Completions, OpenAI or Codex Responses (including Responses WebSocket), or the Gemini API, such as Claude Code, Codex and SDKs or tools that let you set a base URL.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.accounts.q">Can I use my ChatGPT or Claude subscription through ccLoad?</summary>
-        <p data-i18n="www.home.faq.accounts.a">Yes. Import Codex (ChatGPT) or Claude credentials as channels in the admin console; Antigravity, xAI, CodeBuddy, Accio, Qoder, Loomy, Z.ai Coding Plan and Cursor accounts are supported too. ccLoad refreshes tokens where supported and tracks provider quota windows or credit balances. Make sure your usage follows each provider's terms.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.terms.q">Is using subscription accounts through ccLoad against provider terms?</summary>
-        <p data-i18n="www.home.faq.terms.a">It can be. Some providers limit subscription credentials to their own apps, and many forbid sharing one account among several people. ccLoad does not change those terms: check each provider's terms before adding account channels, and use only API-key channels where compliance is required.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.diff.q">How is ccLoad different from a regular API relay or reverse proxy?</summary>
-        <p data-i18n="www.home.faq.diff.a">ccLoad retries the next channel before any output reaches the client, cools down only the failing key, model or URL, converts between four API protocols, accepts subscription account credentials as channels, and records the cost of every request with per-token limits.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.compare.q">How does ccLoad compare with CLIProxyAPI, GPT-Load and New API?</summary>
-        <p data-i18n="www.home.faq.compare.a">They solve different jobs. CLIProxyAPI turns account logins into compatible APIs, GPT-Load is a general multi-credential gateway, and New API serves many users with quotas and billing. ccLoad is built around Claude Code and Codex sessions: failover before the first byte, cooldown scoped to the key, model or URL, cost on every request, and Responses WebSocket. Its protocol conversion core is synchronized from CLIProxyAPI.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.migrate.q">Can I move from New API or One API to ccLoad?</summary>
-        <p data-i18n="www.home.faq.migrate.a">Clients only need a new base URL and a ccLoad token. Channels have to be added again in the admin console or imported from ccLoad's own CSV format; there is no importer for New API or One API data. User accounts, top-ups and group billing do not carry over, and ccLoad uses per-token model, cost and concurrency limits instead.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.data.q">Where are my keys and request data stored?</summary>
-        <p data-i18n="www.home.faq.data.a">In ccLoad's own database on your server: SQLite by default, with MySQL or PostgreSQL optional. Clients only receive ccLoad tokens. Raw upstream request capture is off by default, and when enabled, sensitive headers are masked.</p>
-      </details>
-      <details class="www-faq-item">
-        <summary data-i18n="www.home.faq.run.q">What do I need to run ccLoad?</summary>
-        <p data-i18n="www.home.faq.run.a">A Linux, macOS or Windows machine, or any Docker host on amd64 or arm64. Set an admin password in CCLOAD_PASS and start the binary or container; the admin console is at /web/.</p>
-      </details>
+  <section class="www-section" id="why">
+    <div class="www-container">
+      <p class="www-eyebrow" data-i18n="www.home.eyebrow.why">Why ccLoad</p>
+      <h2 data-i18n="www.home.why.title">What happens between your client and the model?</h2>
+      <div class="www-capabilities">
+        <article>
+          <span class="www-doc-icon" data-icon="refresh"></span>
+          <h3 data-i18n="www.home.why.failover.title">Failover your client never sees</h3>
+          <p data-i18n="www.home.why.failover.desc">When an SSE stream reports a rate limit inside HTTP 200, ccLoad can still switch channels before it sends output. Once streaming starts, it won’t replay a partial answer.</p>
+        </article>
+        <article>
+          <span class="www-doc-icon" data-icon="snowflake"></span>
+          <h3 data-i18n="www.home.why.cooldown.title">Isolate the failure</h3>
+          <p data-i18n="www.home.why.cooldown.desc">When a limit applies to just one model, other models on that channel can keep serving requests. A failed URL or revoked key can cool down independently.</p>
+        </article>
+        <article>
+          <span class="www-doc-icon" data-icon="shield"></span>
+          <h3 data-i18n="www.home.features.privacy.title">Privacy Redaction</h3>
+          <p data-i18n="www.home.features.privacy.desc">Optionally replace recognized secrets, personal details and custom terms before forwarding. Restore them in replies, including streams. Each API token has its own in-memory mapping.</p>
+        </article>
+        <article>
+          <span class="www-doc-icon" data-icon="coins"></span>
+          <h3 data-i18n="www.home.why.cost.title">Cost you can check and cap</h3>
+          <p data-i18n="www.home.why.cost.desc">Pricing covers cache reads and writes, long-context tiers, OpenAI service_tier and image generation. Cap spend per channel per day and per token in total, per day or per month.</p>
+        </article>
+      </div>
+      <div class="www-effort">
+        <div>
+          <h3 data-i18n="www.home.features.reasoningAuto.title">Reasoning effort, chosen each turn</h3>
+          <p data-i18n="www.home.features.reasoningAuto.desc">For selected models, a decision model chooses a supported effort level each turn. An explicit suffix like model(high) takes priority. If the decision times out, ccLoad reuses the previous level or forwards the original request.</p>
+          <a class="www-text-link" href="usage.html#thinking"><span data-i18n="www.home.why.reasoning.guide">Explore reasoning settings</span><span data-icon="arrow-right"></span></a>
+        </div>
+        <figure>
+          <figcaption data-i18n="www.home.why.reasoning.sample">Example turns in one session</figcaption>
+          <ol>
+            <li><span data-i18n="www.home.why.reasoning.turn1">Read package.json</span><code>low</code></li>
+            <li><span data-i18n="www.home.why.reasoning.turn2">Rename a helper across files</span><code>medium</code></li>
+            <li><span data-i18n="www.home.why.reasoning.turn3">Diagnose a cache race under load</span><code>xhigh</code></li>
+          </ol>
+        </figure>
+      </div>
     </div>
   </section>
 
-  <!-- Closing call to action -->
+  <section class="www-section www-section-alt" id="accounts">
+    <div class="www-container www-reference">
+      <header>
+        <p class="www-eyebrow" data-i18n="www.home.eyebrow.oauth">Account channels</p>
+        <h2 data-i18n="www.home.oauth.section.title">Use subscriptions alongside API keys</h2>
+        <p data-i18n="www.home.oauth.section.desc">Add credentials once in the console. Clients use a ccLoad token. The gateway refreshes supported credentials and tracks quota windows or credit balances.</p>
+        <a class="www-text-link" href="usage.html#oauth-channels"><span data-i18n="www.home.features.accounts.group">Supported accounts and sign-in methods</span><span data-icon="arrow-right"></span></a>
+        <img class="www-gateway" src="assets/images/gateway.svg" width="760" height="540" alt="" loading="lazy">
+      </header>
+      <dl class="www-accounts">
+        <div>
+          <dt data-i18n="www.home.oauth.codex.title">Codex / ChatGPT</dt>
+          <dd data-i18n="www.home.oauth.codex.desc">OAuth or a personal access token (PAT). PATs start with at- and are verified on import. A permanently rejected refresh disables the channel.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.anthropic.title">Anthropic / Claude</dt>
+          <dd data-i18n="www.home.oauth.anthropic.desc">Claude OAuth credentials refresh automatically. Quota windows and standard-cost tracking follow the upstream reset schedule.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.antigravity.title">Antigravity</dt>
+          <dd data-i18n="www.home.oauth.antigravity.desc">Google Cloud Code channels with a fixed daily → daily sandbox fallback. Capacity exhaustion cools the current model first. Accounts with an AICode license can use AICode v1alpha instead.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.xai.title">xAI</dt>
+          <dd data-i18n="www.home.oauth.xai.desc">Grok OAuth channels. Conversational models at grok-4.6 and later can use the Images API through the image_generation tool.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.codebuddy.title">CodeBuddy</dt>
+          <dd data-i18n="www.home.oauth.codebuddy.desc">Scan to sign in or import workbuddy.json credentials. Fetch account models, refresh tokens automatically, and refresh balances from the channel card. China accounts also support daily check-in.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.accio.title">Accio</dt>
+          <dd data-i18n="www.home.oauth.accio.desc">Browser authorization or credential JSON, with China and international regions. Select the region that matches your account.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.qoder.title">Qoder</dt>
+          <dd data-i18n="www.home.oauth.qoder.desc">Browser sign-in, PAT or credential JSON, with China and international regions. Supports automatic daily check-in; international check-in requires the official UMID component.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.loomy.title">Loomy</dt>
+          <dd data-i18n="www.home.oauth.loomy.desc">Sign in by SMS from Channels → Add → Loomy. Supports daily check-in and credit balance queries.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.zai.title">Z.ai Coding Plan</dt>
+          <dd data-i18n="www.home.oauth.zai.desc">ZCode browser sign-in supports trial and paid plans; a Coding Plan API key provides paid access only. Eligible trial quota is preferred by default. Ordinary models may fall back to paid service before output starts; explicit -Trial models never do.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.cursor.title">Cursor</dt>
+          <dd data-i18n="www.home.oauth.cursor.desc">Import a Cursor user API key. ccLoad installs the official SDK Bridge when needed and does not run Cursor built-in tools on the gateway host.</dd>
+        </div>
+        <div>
+          <dt data-i18n="www.home.oauth.vertex.title">Vertex AI</dt>
+          <dd data-i18n="www.home.oauth.vertex.desc">Import a Google Cloud service account key JSON. ccLoad mints access tokens itself and serves Gemini models; the location defaults to global, and us or eu use regional endpoints.</dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="www-section" id="console">
+    <div class="www-container www-showcase">
+      <div>
+        <p class="www-eyebrow" data-i18n="www.home.eyebrow.admin">Admin console</p>
+        <h2 data-i18n="www.home.admin.title">Follow each request</h2>
+        <p data-i18n="www.home.admin.desc">See which channel handled a request, how long the first byte took and what the response cost. Inspect masked logs to find out why a request failed.</p>
+        <ul class="www-check-list">
+          <li data-i18n="www.home.admin.item1">Let token holders view their own usage without exposing channel details. Token sign-in is off by default.</li>
+          <li data-i18n="www.home.admin.item2">Test a channel through the proxy with image input, reasoning levels, search or image generation.</li>
+          <li data-i18n="www.home.admin.item3">Set channel priorities, key weights, model allowlists and concurrency limits. Export conversations as Markdown or HTML.</li>
+        </ul>
+        <div class="www-card-actions">
+          <a href="config.html" class="www-text-link"><span data-i18n="www.home.admin.config">Configuration guide</span><span data-icon="arrow-right"></span></a>
+          <a href="usage.html" class="www-text-link"><span data-i18n="www.home.admin.usage">API usage</span><span data-icon="arrow-right"></span></a>
+        </div>
+      </div>
+      <figure class="www-media-frame">
+        <img src="assets/images/ccload-dashboard-1280.webp" srcset="assets/images/ccload-dashboard-1280.webp 1280w, assets/images/ccload-dashboard-2048.webp 2048w" sizes="(min-width: 960px) 600px, 100vw" width="1280" height="738" loading="lazy" decoding="async" data-i18n-alt="www.home.admin.imageAlt" alt="ccLoad admin dashboard statistics screenshot">
+      </figure>
+    </div>
+  </section>
+
+  <section class="www-section www-section-alt" id="features">
+    <div class="www-container www-reference">
+      <header>
+        <p class="www-eyebrow" data-i18n="www.home.eyebrow.features">Features</p>
+        <h2 data-i18n="www.home.features.title">More gateway settings</h2>
+        <p data-i18n="www.home.features.desc">Fine-tune routing, model access and usage limits for individual clients and teams.</p>
+      </header>
+      <div class="www-disclosures">
+        <details>
+          <summary><span data-icon="route"></span><span data-i18n="www.home.features.routing.group">Channel priorities and proxies</span></summary>
+          <dl>
+            <dt data-i18n="www.home.features.routing.title">Smart Routing</dt>
+            <dd data-i18n="www.home.features.routing.desc">Higher-priority channels first; equal priority uses smooth weighted round-robin by channel weight, defaulting to usable keys. Optional health and first-byte scoring.</dd>
+            <dt data-i18n="www.home.features.proxy.title">Per-channel Proxy and Windows</dt>
+            <dd data-i18n="www.home.features.proxy.desc">Route a channel through HTTP, HTTPS, or SOCKS5, and optionally restrict it to an HH:MM availability window. Outside the window it is excluded from routing.</dd>
+          </dl>
+        </details>
+        <details>
+          <summary><span data-icon="shuffle"></span><span data-i18n="www.home.features.protocol.group">Protocols and reasoning effort</span></summary>
+          <dl>
+            <dt data-i18n="www.home.why.protocol.title">Any client on any upstream</dt>
+            <dd data-i18n="www.home.why.protocol.desc">Anthropic Messages, OpenAI Chat, Codex Responses and Gemini clients can all use every channel that serves the model. Requests and streamed responses are converted when the protocols differ, including Codex Responses over WebSocket.</dd>
+            <dt data-i18n="www.home.features.protocol.title">Automatic Protocol Fallback</dt>
+            <dd data-i18n="www.home.features.protocol.desc">Try the client protocol first, then probe OpenAI, Anthropic, Codex, and Gemini without retrying it.</dd>
+            <dt data-i18n="www.home.features.websocket.title">Responses WebSocket</dt>
+            <dd data-i18n="www.home.features.websocket.desc">Keep one Codex client WebSocket while ccLoad bridges native WebSocket and HTTP/SSE upstreams with transcript-aware failover.</dd>
+            <dt data-i18n="www.home.features.thinking.title">Thinking Suffix</dt>
+            <dd data-i18n="www.home.features.thinking.desc">Append (high)/(xhigh)/(16384) to a model name to set thinking parameters across protocols. Routing, cooldown, and the upstream name always use the base name.</dd>
+          </dl>
+        </details>
+        <details>
+          <summary><span data-icon="shield"></span><span data-i18n="www.home.features.limits.group">Access limits and monitoring</span></summary>
+          <dl>
+            <dt data-i18n="www.home.features.keys.title">Per-Key Model Allowlists</dt>
+            <dd data-i18n="www.home.features.keys.desc">Restrict which channel models each key serves. If every key declines the model, the channel is skipped with no cooldown and no failure recorded.</dd>
+            <dt data-i18n="www.home.features.token.title">Local Token Count</dt>
+            <dd data-i18n="www.home.features.token.desc">Estimate token usage locally at /v1/messages/count_tokens without calling an upstream.</dd>
+            <dt data-i18n="www.home.features.monitoring.title">Real-time Monitoring</dt>
+            <dd data-i18n="www.home.features.monitoring.desc">Seven-day service health, client-protocol statistics, cost analysis, trends, and live request monitoring.</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="www-section" id="use-cases">
+    <div class="www-container">
+      <p class="www-eyebrow" data-i18n="www.home.eyebrow.who">Use cases</p>
+      <h2 data-i18n="www.home.who.title">From personal projects to shared access</h2>
+      <div class="www-audiences">
+        <div>
+          <span data-icon="user"></span>
+          <h3 data-i18n="www.home.who.solo.title">Solo developers</h3>
+          <p data-i18n="www.home.who.solo.desc">Use your subscriptions and API keys together. If one provider runs out of quota, ccLoad can try another.</p>
+        </div>
+        <div>
+          <span data-icon="users"></span>
+          <h3 data-i18n="www.home.who.team.title">Teams</h3>
+          <p data-i18n="www.home.who.team.desc">Give each teammate a token with model, budget and concurrency limits. Upstream credentials stay in one place and access can be revoked at any time.</p>
+        </div>
+        <div>
+          <span data-icon="server"></span>
+          <h3 data-i18n="www.home.who.ops.title">Operators</h3>
+          <p data-i18n="www.home.who.ops.desc">Manage channels with priorities, health-based ordering, scheduled checks, CSV import and export, and a log entry for every request.</p>
+        </div>
+      </div>
+      <section class="www-compare" id="compare">
+        <h2 data-i18n="www.home.compare.title">How ccLoad compares</h2>
+        <div class="www-data-table-wrapper">
+          <table class="www-data-table">
+            <thead>
+              <tr>
+                <th data-i18n="www.home.compare.th.project">Project</th>
+                <th data-i18n="www.home.compare.th.focus">Built for</th>
+                <th data-i18n="www.home.compare.th.license">License</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><a href="https://github.com/router-for-me/CLIProxyAPI" target="_blank" rel="noopener">CLIProxyAPI</a></td>
+                <td data-i18n="www.home.compare.cliproxy">Turning Codex, Claude Code, Antigravity, Grok and other account logins into OpenAI, Gemini, Claude and Codex compatible APIs, with multi-account round-robin.</td>
+                <td>MIT</td>
+              </tr>
+              <tr>
+                <td><a href="https://github.com/tbphp/gpt-load" target="_blank" rel="noopener">GPT-Load</a></td>
+                <td data-i18n="www.home.compare.gptload">A general multi-credential gateway: API keys and subscription accounts with weights, retries, cooldown, blacklisting and session affinity.</td>
+                <td>MIT</td>
+              </tr>
+              <tr>
+                <td><a href="https://github.com/QuantumNous/new-api" target="_blank" rel="noopener">New API</a></td>
+                <td data-i18n="www.home.compare.newapi">A model hub for aggregation and distribution, with users, groups, quotas, subscriptions and pricing for serving many users.</td>
+                <td>AGPL-3.0</td>
+              </tr>
+              <tr>
+                <td><strong>ccLoad</strong></td>
+                <td data-i18n="www.home.compare.ccload">Long-running Claude Code and Codex sessions: failover before the first byte, scoped cooldown and cost on every request, in one Go binary.</td>
+                <td>MIT</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="www-compare-note" data-i18n="www.home.compare.note">ccLoad's protocol conversion core is synchronized from CLIProxyAPI (MIT). Summaries follow each project's README as of October 2026.</p>
+        <h3 data-i18n="www.home.compare.choose.title">When to choose ccLoad</h3>
+        <ul class="www-check-list">
+          <li data-i18n="www.home.compare.choose.clients">You run long Claude Code or Codex sessions and want failover before the first byte, including Responses WebSocket.</li>
+          <li data-i18n="www.home.compare.choose.accounts">You want to pool API keys and subscriptions while keeping provider credentials off client machines.</li>
+          <li data-i18n="www.home.compare.choose.cost">You need per-request costs and token budgets. For user registration, top-ups and group billing, consider New API.</li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section class="www-section www-section-alt" id="faq">
+    <div class="www-container www-reference">
+      <header>
+        <p class="www-eyebrow" data-i18n="www.home.eyebrow.faq">FAQ</p>
+        <h2 data-i18n="www.home.faq.title">Frequently asked questions</h2>
+        <a class="www-text-link" href="feedback.html"><span data-i18n="www.nav.feedback">Support</span><span data-icon="arrow-right"></span></a>
+      </header>
+      <div class="www-disclosures">
+        <details class="www-faq-item" open>
+          <summary data-i18n="www.home.faq.what.q">What is ccLoad?</summary>
+          <p data-i18n="www.home.faq.what.a">ccLoad is an open-source, self-hosted AI API gateway written in Go. It gives Claude Code, Codex, Gemini and OpenAI-compatible clients one base URL, and routes each request to one of your upstream API keys or accounts with automatic failover, protocol conversion and cost tracking.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.free.q">Is ccLoad free?</summary>
+          <p data-i18n="www.home.faq.free.a">Yes. ccLoad is MIT licensed and runs on your own server or a free Hugging Face Space. There is no hosted service or subscription; you only pay your upstream providers as usual.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.clients.q">Which clients work with ccLoad?</summary>
+          <p data-i18n="www.home.faq.clients.a">Any client that speaks Anthropic Messages, OpenAI Chat Completions, OpenAI or Codex Responses (including Responses WebSocket), or the Gemini API, such as Claude Code, Codex and SDKs or tools that let you set a base URL.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.accounts.q">Can I use my ChatGPT or Claude subscription through ccLoad?</summary>
+          <p data-i18n="www.home.faq.accounts.a">Yes. Import Codex (ChatGPT) or Claude credentials as channels in the admin console; Antigravity, xAI, CodeBuddy, Accio, Qoder, Loomy, Z.ai Coding Plan and Cursor accounts are supported too. ccLoad refreshes tokens where supported and tracks provider quota windows or credit balances. Make sure your usage follows each provider's terms.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.terms.q">Is using subscription accounts through ccLoad against provider terms?</summary>
+          <p data-i18n="www.home.faq.terms.a">It can be. Some providers limit subscription credentials to their own apps, and many forbid sharing one account among several people. ccLoad does not change those terms: check each provider's terms before adding account channels, and use only API-key channels where compliance is required.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.diff.q">How is ccLoad different from a regular API relay or reverse proxy?</summary>
+          <p data-i18n="www.home.faq.diff.a">ccLoad retries the next channel before any output reaches the client, cools down only the failing key, model or URL, converts between four API protocols, accepts subscription account credentials as channels, and records the cost of every request with per-token limits.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.compare.q">How does ccLoad compare with CLIProxyAPI, GPT-Load and New API?</summary>
+          <p data-i18n="www.home.faq.compare.a">They solve different jobs. CLIProxyAPI turns account logins into compatible APIs, GPT-Load is a general multi-credential gateway, and New API serves many users with quotas and billing. ccLoad is built around Claude Code and Codex sessions: failover before the first byte, cooldown scoped to the key, model or URL, cost on every request, and Responses WebSocket. Its protocol conversion core is synchronized from CLIProxyAPI.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.migrate.q">Can I move from New API or One API to ccLoad?</summary>
+          <p data-i18n="www.home.faq.migrate.a">Clients only need a new base URL and a ccLoad token. Channels have to be added again in the admin console or imported from ccLoad's own CSV format; there is no importer for New API or One API data. User accounts, top-ups and group billing do not carry over, and ccLoad uses per-token model, cost and concurrency limits instead.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.data.q">Where are my keys and request data stored?</summary>
+          <p data-i18n="www.home.faq.data.a">In ccLoad's own database on your server: SQLite by default, with MySQL or PostgreSQL optional. Clients only receive ccLoad tokens. Raw upstream request capture is off by default, and when enabled, sensitive headers are masked.</p>
+        </details>
+        <details class="www-faq-item">
+          <summary data-i18n="www.home.faq.run.q">What do I need to run ccLoad?</summary>
+          <p data-i18n="www.home.faq.run.a">A Linux, macOS or Windows machine, or any Docker host on amd64 or arm64. Set an admin password in CCLOAD_PASS and start the binary or container; the admin console is at /web/.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
   <section class="www-cta">
-    <div class="www-cta-inner">
-      <h2 class="www-cta-title" data-i18n="www.home.cta.title">One base URL. Every key and account behind it.</h2>
-      <p class="www-cta-desc" data-i18n="www.home.cta.desc">Free and MIT licensed. Run it with Docker, Homebrew or a single binary in a few minutes.</p>
+    <div class="www-container www-cta-inner">
+      <div>
+        <h2 data-i18n="www.home.cta.title">Run ccLoad on your own server</h2>
+        <p data-i18n="www.home.cta.desc">One Go binary, built-in SQLite and a web console. Free under the MIT license.</p>
+      </div>
       <div class="www-hero-actions">
-        <a href="#quickstart" class="www-btn www-btn-primary" data-i18n="www.home.hero.getStarted">Get Started</a>
-        <a href="https://github.com/caidaoli/ccLoad" target="_blank" rel="noopener" class="www-btn www-btn-secondary" data-i18n="www.home.cta.github">Star on GitHub</a>
+        <a href="#quickstart" class="www-btn www-btn-primary"><span data-i18n="www.home.hero.getStarted">Get started</span><span data-icon="arrow-right"></span></a>
+        <a href="https://github.com/caidaoli/ccLoad" target="_blank" rel="noopener" class="www-btn www-btn-secondary" data-i18n="www.home.cta.github">View on GitHub</a>
       </div>
     </div>
   </section>

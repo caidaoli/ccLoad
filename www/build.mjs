@@ -254,7 +254,7 @@ ${items}
       </ul>
       <div class="www-nav-actions">
         ${renderGithubButton(t, stars)}
-        <a href="${alternate.href}" hreflang="${alternate.locale.code}" lang="${alternate.locale.code}" data-locale="${alternate.locale.code}" id="www-lang-switch" class="www-btn-secondary www-icon-button www-lang-button" title="${t('www.nav.switchLanguage')}"><svg class="www-action-icon" viewBox="0 0 24 24" aria-hidden="true">${LANG_ICON}</svg><span>${alternate.locale.label}</span><svg class="www-action-chevron" viewBox="0 0 24 24" aria-hidden="true">${CHEVRON_ICON}</svg></a>
+        <a href="${alternate.href}" hreflang="${alternate.locale.code}" lang="${alternate.locale.code}" data-locale="${alternate.locale.code}" id="www-lang-switch" class="www-btn-secondary www-icon-button www-lang-button" title="${t('www.nav.switchLanguage')}"><svg class="www-action-icon" viewBox="0 0 24 24" aria-hidden="true">${LANG_ICON}</svg><span>${alternate.locale.label}</span></a>
         <button type="button" id="www-theme-switch" class="www-btn-secondary www-icon-button" aria-label="${t('www.nav.theme.system')}" title="${t('www.nav.theme.system')}"${['system', 'light', 'dark'].map(mode => ` data-label-${mode}="${t(`www.nav.theme.${mode}`)}"`).join('')}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></button>
         <button type="button" class="www-nav-toggle" id="www-nav-toggle" aria-label="${t('www.nav.toggleMenu')}" aria-controls="www-nav-menu" aria-expanded="false"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
       </div>
@@ -303,7 +303,13 @@ function renderIcons(html) {
     `<span${cls ? ` class="${cls}"` : ''} aria-hidden="true">${iconSvg(name)}</span>`);
 }
 
-// 文档页：标题区加面包屑；带 id 的 section 不少于 3 个时，按其 h2 生成左侧本页导航（data-toc-icon 为条目图标）
+/**
+ * @brief 为文档页生成面包屑和桌面、窄屏共用的章节目录。
+ * @param html 已翻译的页面 HTML。
+ * @param page 页面名。
+ * @param t 构建期文案查找函数。
+ * @return 包含文档导航的页面 HTML。
+ */
 function renderDocShell(html, page, t) {
   const hero = '<header class="www-page-hero">';
   if (page === 'index' || !html.includes(hero)) return html;
@@ -321,16 +327,40 @@ function renderDocShell(html, page, t) {
   if (sections.length < 3) return html;
 
   const links = sections.map(s => `<li><a href="#${s.id}">${s.icon ? `<span aria-hidden="true">${iconSvg(s.icon)}</span>` : ''}<span>${s.title}</span></a></li>`).join('');
+  const tocLabel = t('www.docs.onThisPage');
   const sidebar = `<aside class="www-doc-sidebar">
-    <nav class="www-doc-toc" aria-label="${t('www.docs.onThisPage')}">
-      <p class="www-doc-toc-title">${t(current.key)}</p>
-      <ul>${links}</ul>
-    </nav>
-    <a class="www-doc-toc-github" href="${GITHUB_URL}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true">${GITHUB_ICON}</svg><span>${t('www.docs.github')}</span></a>
+    <button class="www-doc-toc-toggle" type="button" aria-expanded="false" aria-controls="www-doc-toc-panel" hidden>
+      <span>${tocLabel}</span><svg class="www-i www-doc-toc-chevron" viewBox="0 0 24 24" aria-hidden="true">${CHEVRON_ICON}</svg>
+    </button>
+    <div class="www-doc-toc-panel" id="www-doc-toc-panel">
+      <nav class="www-doc-toc" aria-label="${tocLabel}">
+        <p class="www-doc-toc-title">${t(current.key)}</p>
+        <ul>${links}</ul>
+      </nav>
+      <a class="www-doc-toc-github" href="${GITHUB_URL}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true">${GITHUB_ICON}</svg><span>${t('www.docs.github')}</span></a>
+    </div>
   </aside>`;
   return html
     .replace(hero, `<div class="www-doc-shell">\n  ${sidebar}\n  <div class="www-doc-body">\n  ${hero}`)
     .replace(/<\/main>/, '</main>\n  </div>\n  </div>');
+}
+
+/**
+ * @brief 从已翻译的表头提取窄屏数据表所用的单元格标签。
+ * @param html 配置页或用法页已翻译的 HTML。
+ * @return 带有本地化单元格标签的页面 HTML。
+ */
+function renderTableLabels(html) {
+  return html.replace(/<table class="www-data-table">[\s\S]*?<\/table>/g, table => {
+    const head = table.match(/<thead>[\s\S]*?<\/thead>/)[0];
+    const labels = [...head.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map(([, title]) => escapeHtml(decodeText(title)));
+    return table.replace(/<tbody>[\s\S]*?<\/tbody>/g, body => body.replace(/<tr\b[^>]*>[\s\S]*?<\/tr>/g, row => {
+      let column = 0;
+      const labeled = row.replace(/<td\b[^>]*>/g, tag => setAttr(tag, 'data-label', labels[column++]));
+      if (column !== labels.length) throw new Error('data table row must have one cell per column heading');
+      return labeled;
+    }));
+  });
 }
 
 // 代码块左侧行号：独立于 <pre>，复制时不会带上
@@ -473,6 +503,7 @@ export function renderPage(source, page, locale, messages, stars = null) {
 
   html = translate(html, key => dict[key], { strict: locale.code !== 'en' });
   html = renderDocShell(html, page, t);
+  if (page === 'config' || page === 'usage') html = renderTableLabels(html);
   html = renderCodeGutters(html);
   html = html.replace(/\shref="index\.html(#[^"]*)?"/g, (_, hash = '') => ` href="./${hash}"`);
   html = html.replace(/(<meta name="viewport"[^>]*>\n)/, `$1${renderLocaleRedirect(locale, alternate)}\n`);

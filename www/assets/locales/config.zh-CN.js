@@ -4,7 +4,6 @@
  */
 window.I18N_LOCALES = window.I18N_LOCALES || {};
 window.I18N_LOCALES['zh-CN'] = Object.assign(window.I18N_LOCALES['zh-CN'] || {}, {
-  'www.config.eyebrow': '配置',
   'www.config.badge.env': '环境变量',
   'www.config.badge.storage': '存储',
   'www.config.badge.channel': '渠道策略',

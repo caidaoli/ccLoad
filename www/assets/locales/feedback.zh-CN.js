@@ -4,7 +4,6 @@
  */
 window.I18N_LOCALES = window.I18N_LOCALES || {};
 window.I18N_LOCALES['zh-CN'] = Object.assign(window.I18N_LOCALES['zh-CN'] || {}, {
-  'www.feedback.eyebrow': '支持',
   'www.feedback.choose.title': '按问题类型选择渠道',
   'www.feedback.choose.desc': '反馈渠道越对口，修复越快。没有日志、版本信息或复现步骤的报告，通常还得来回追问。',
   'www.feedback.bug.title': 'Bug 反馈',
@@ -26,8 +25,8 @@ window.I18N_LOCALES['zh-CN'] = Object.assign(window.I18N_LOCALES['zh-CN'] || {},
   'www.feedback.links.repo': 'GitHub 仓库',
   'www.feedback.links.releases': '发行版',
   'www.feedback.links.license': 'MIT 许可证',
-  'www.feedback.template.title': '高信噪比的反馈模板',
+  'www.feedback.template.title': '问题反馈模板',
   'www.feedback.template.desc': '问题越容易复现，就越容易直接修掉。这份模板覆盖了大部分部署、代理和前端问题。',
   'www.feedback.template.warning': '不要公开 API Key、访问令牌或密码。',
-  'www.feedback.template.body': '## 环境\n- ccLoad 版本：\n- 部署方式：Docker / Hugging Face / 源码 / 二进制\n- 存储模式：SQLite / MySQL / PostgreSQL / 混合\n- 客户端：Claude Code / Codex / OpenAI SDK / Gemini SDK / curl\n\n## 现象\n- 请求端点：\n- 响应状态码：\n- 预期行为：\n- 实际行为：\n\n## 复现步骤\n1.\n2.\n3.\n\n## 日志\n只贴脱敏后的日志片段。不要贴 API Key、访问令牌或管理密码。',
+  'www.feedback.template.body': '## 环境\n- ccLoad 版本：\n- 部署方式：Docker / Hugging Face / Homebrew / 源码 / 二进制\n- 存储模式：SQLite / MySQL / PostgreSQL / 混合\n- 客户端：Claude Code / Codex / OpenAI SDK / Gemini SDK / curl\n\n## 现象\n- 请求端点：\n- 响应状态码：\n- 预期行为：\n- 实际行为：\n\n## 复现步骤\n1.\n2.\n3.\n\n## 日志\n只贴脱敏后的日志片段。不要贴 API Key、访问令牌或管理密码。',
 });

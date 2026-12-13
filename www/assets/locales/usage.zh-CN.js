@@ -4,7 +4,9 @@
  */
 window.I18N_LOCALES = window.I18N_LOCALES || {};
 window.I18N_LOCALES['zh-CN'] = Object.assign(window.I18N_LOCALES['zh-CN'] || {}, {
-  'www.usage.eyebrow': 'API 使用',
+  'www.usage.shortcuts.examples': 'API 请求示例',
+  'www.usage.shortcuts.reference': '客户端接入与参考',
+  'www.usage.shortcuts.clients': '客户端接入',
   'www.usage.before.title': '调用 API 之前',
   'www.usage.before.desc': '在管理后台创建 API 访问令牌，然后把客户端的 base URL 指向 ccLoad。不要把上游提供商的 Key 发给客户端；客户端只应持有 ccLoad 令牌。',
   'www.usage.before.step1.title': '登录管理后台',

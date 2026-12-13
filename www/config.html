@@ -18,18 +18,17 @@
 <body class="www-page www-config">
   <header class="www-page-hero">
     <div class="www-page-hero-inner">
-      <span class="www-eyebrow" data-i18n-html="www.config.eyebrow">Configuration</span>
       <h1 class="www-page-title" data-i18n="www.config.title">Configuration Guide</h1>
       <p class="www-page-subtitle" data-i18n="www.config.subtitle">
         Set the secure startup options first, then tune channels, limits, and timeout policy from the admin console.
       </p>
-      <div class="www-badge-row" aria-label="Configuration categories" data-i18n-aria-label="www.config.badges.label">
-        <span class="www-badge" data-i18n-html="www.config.badge.env">Environment</span>
-        <span class="www-badge" data-i18n-html="www.config.badge.storage">Storage</span>
-        <span class="www-badge" data-i18n-html="www.config.badge.channel">Channel Policy</span>
-        <span class="www-badge" data-i18n-html="www.config.badge.oauth">OAuth Addresses</span>
-        <span class="www-badge" data-i18n-html="www.config.badge.cost">Cost Limits</span>
-      </div>
+      <nav class="www-badge-row" aria-label="Configuration categories" data-i18n-aria-label="www.config.badges.label">
+        <a class="www-badge" href="#env" data-i18n-html="www.config.badge.env">Environment</a>
+        <a class="www-badge" href="#storage" data-i18n-html="www.config.badge.storage">Storage</a>
+        <a class="www-badge" href="#channel" data-i18n-html="www.config.badge.channel">Channel Policy</a>
+        <a class="www-badge" href="#oauth-addresses" data-i18n-html="www.config.badge.oauth">OAuth Addresses</a>
+        <a class="www-badge" href="#cost-limits" data-i18n-html="www.config.badge.cost">Cost Limits</a>
+      </nav>
     </div>
   </header>
 
@@ -259,7 +258,7 @@
           <p data-i18n-html="www.config.runtime.desc">These settings are stored in the database and can be adjusted from <code>/web/settings.html</code>. Saving a change writes the new value and restarts the process about two seconds later; the restart is what applies it. A save that touches only <code>model_multimodal_fallback</code>, <code>model_custom_pricing</code>, <code>reasoning_auto</code> or <code>privacy_redaction</code> applies immediately without a restart; including any other setting in the same save still restarts the process. In-flight requests finish before the process exits.</p>
         </div>
 
-        <div class="www-doc-grid www-doc-grid-3">
+        <div class="www-doc-grid">
           <article class="www-doc-card">
             <span class="www-doc-icon" data-icon="refresh"></span>
             <h3 data-i18n-html="www.config.runtime.cooldown.title">Retries and cooldown</h3>
@@ -280,7 +279,7 @@
             <h3 data-i18n-html="www.config.runtime.health.title">Health-based sorting</h3>
             <p data-i18n-html="www.config.runtime.health.desc">When enabled, ccLoad subtracts a confidence-weighted failure penalty from priority. Optional TTFB scoring also penalizes channels slower than the current candidate median without applying full weight to small samples.</p>
           </article>
-          <article class="www-doc-card">
+          <article class="www-doc-card" id="cost-limits">
             <span class="www-doc-icon" data-icon="card"></span>
             <h3 data-i18n-html="www.config.runtime.token.title">Token limits</h3>
             <p data-i18n-html="www.config.runtime.token.desc">Auth tokens can restrict models, cap concurrency and cost, and scope statistics. Channel access combines <code>allowed_channel_ids</code> with <code>channel_restriction_mode</code>: <code>allow</code> treats the list as an allowlist, while <code>deny</code> treats it as a denylist. An empty list is unrestricted in either mode. Costs use integer micro-dollars to avoid floating-point drift.</p>
@@ -337,7 +336,7 @@
             <h3 data-i18n-html="www.config.runtime.update.title">Auto updates</h3>
             <p data-i18n-html="www.config.runtime.update.desc">For non-container deployments, one update manager checks releases at startup and every 12 hours by default. Stable checks try <code>gh.monlor.com</code>, <code>fastgit.cc</code>, and <code>ghfast.top</code> before GitHub; preview checks use GitHub's Releases feed. Set <code>auto_update_interval_hours</code> to <code>0</code> to disable all checks, or use <code>CCLOAD_RELEASE_BASE_URL</code> to force one private mirror for stable metadata and all release asset downloads. Container deployments switch versions with the <code>latest</code> and <code>beta</code> image Tags instead.</p>
           </article>
-          <article class="www-doc-card">
+          <article class="www-doc-card" id="oauth-addresses">
             <span class="www-doc-icon" data-icon="globe"></span>
             <h3 data-i18n-html="www.config.runtime.oauth.title">OAuth upstream addresses</h3>
             <p data-i18n-html="www.config.runtime.oauth.desc"><code>CODEX_BASE_URL</code>, <code>ANTHROPIC_BASE_URL</code>, <code>XAI_BASE_URL</code> and <code>ANTIGRAVITY_URL</code> default empty and use each provider's official address. When set, matching OAuth channels use only that global address for data requests, model discovery, tests and quota queries, ignoring the channel URL. Authorization and token refresh still use official endpoints; API-key channels are unaffected. Saving a change restarts the process.</p>

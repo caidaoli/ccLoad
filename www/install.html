@@ -18,18 +18,10 @@
 <body class="www-page www-install">
   <header class="www-page-hero">
     <div class="www-page-hero-inner">
-      <span class="www-eyebrow" data-i18n-html="www.install.eyebrow">Install</span>
       <h1 class="www-page-title" data-i18n="www.install.title">Deploy ccLoad</h1>
-      <p class="www-page-subtitle" data-i18n="www.install.subtitle">
-        Pick the smallest deployment path that fits your runtime, from local testing to production.
+      <p class="www-page-subtitle" data-i18n="www.install.hero.subtitle">
+        Choose a deployment method that fits your environment, from local testing to production.
       </p>
-      <div class="www-badge-row" aria-label="Deployment options" data-i18n-aria-label="www.install.badges.label">
-        <span class="www-badge">Docker</span>
-        <a class="www-badge" href="#homebrew">Homebrew</a>
-        <span class="www-badge">Hugging Face Spaces</span>
-        <span class="www-badge">Go 1.27+</span>
-        <span class="www-badge">Linux / macOS / Windows</span>
-      </div>
     </div>
   </header>
 
@@ -37,18 +29,18 @@
     <section class="www-section" id="choose" data-toc-icon="grid">
       <div class="www-container">
         <div class="www-section-header">
-          <h2 data-i18n-html="www.install.choose.title">Choose the deployment path first</h2>
-          <p data-i18n-html="www.install.choose.desc">ccLoad has one hard startup requirement: set <code>CCLOAD_PASS</code> in production. Storage defaults to SQLite; add MySQL or PostgreSQL only when you need external persistence or shared deployment state.</p>
+          <h2 data-i18n-html="www.install.choose.title">Deployment methods</h2>
+          <p data-i18n-html="www.install.choose.desc">In production, set <code>CCLOAD_PASS</code> before starting ccLoad. Storage defaults to SQLite. Use MySQL or PostgreSQL when you need external persistence or a database shared by multiple instances.</p>
         </div>
 
-        <div class="www-path-grid">
-          <a class="www-path-card is-selected" href="#docker">
+        <nav class="www-path-grid" aria-label="Deployment methods" data-i18n-aria-label="www.install.choose.title">
+          <a class="www-path-card" href="#docker">
             <span class="www-path-icon www-tone-blue" data-icon="docker"></span>
             <span class="www-path-body">
               <span class="www-path-head"><strong>Docker</strong><span class="www-path-badge" data-i18n="www.install.choose.docker.badge">Production</span></span>
-              <span class="www-path-desc" data-i18n-html="www.install.choose.docker.desc">Recommended path. Image, ports, environment variables and volumes live in <code>docker-compose.yml</code>, which is suitable for long-running servers.</span>
+              <span class="www-path-desc" data-i18n-html="www.install.choose.docker.desc">Recommended for long-running servers. Manage the image, ports, environment variables and volumes in <code>docker-compose.yml</code>.</span>
             </span>
-            <span class="www-path-radio" aria-hidden="true"></span>
+            <span class="www-path-arrow" data-icon="chevron-right"></span>
           </a>
 
           <a class="www-path-card" href="#huggingface">
@@ -57,18 +49,36 @@
               <span class="www-path-head"><strong>Hugging Face Spaces</strong><span class="www-path-badge" data-i18n="www.install.choose.hf.badge">Quick trial</span></span>
               <span class="www-path-desc" data-i18n-html="www.install.choose.hf.desc">Good for low-cost hosting. Spaces are publicly reachable by default, so admin passwords and API access tokens are mandatory.</span>
             </span>
-            <span class="www-path-radio" aria-hidden="true"></span>
+            <span class="www-path-arrow" data-icon="chevron-right"></span>
           </a>
 
           <a class="www-path-card" href="#homebrew">
-            <span class="www-path-icon www-tone-violet" data-icon="laptop"></span>
+            <span class="www-path-icon www-tone-violet" data-icon="apple"></span>
             <span class="www-path-body">
-              <span class="www-path-head"><strong data-i18n="www.install.choose.local.title">Run locally</strong><span class="www-path-badge" data-i18n="www.install.choose.local.badge">Homebrew · Source · Binary</span></span>
-              <span class="www-path-desc" data-i18n-html="www.install.choose.local.desc">Homebrew, source builds or binaries for development, private environments and lightweight deployments. Source builds must use <code>-tags sonic</code>.</span>
+              <span class="www-path-head"><strong>Homebrew</strong></span>
+              <span class="www-path-desc" data-i18n="www.install.choose.brew.desc">Install stable releases on macOS or Linux and run ccLoad as a service.</span>
             </span>
-            <span class="www-path-radio" aria-hidden="true"></span>
+            <span class="www-path-arrow" data-icon="chevron-right"></span>
           </a>
-        </div>
+
+          <a class="www-path-card" href="#source-build">
+            <span class="www-path-icon www-tone-green" data-icon="code"></span>
+            <span class="www-path-body">
+              <span class="www-path-head"><strong data-i18n="www.install.source.build.title">Source build</strong></span>
+              <span class="www-path-desc" data-i18n-html="www.install.choose.source.desc">Build with Go 1.27+ and <code>-tags sonic</code> for development or customization.</span>
+            </span>
+            <span class="www-path-arrow" data-icon="chevron-right"></span>
+          </a>
+
+          <a class="www-path-card" href="#release-binary">
+            <span class="www-path-icon www-tone-blue" data-icon="package"></span>
+            <span class="www-path-body">
+              <span class="www-path-head"><strong data-i18n="www.install.source.binary.title">Release binary</strong></span>
+              <span class="www-path-desc" data-i18n="www.install.choose.binary.desc">Run a prebuilt binary on Linux, macOS, or Windows for a lightweight deployment.</span>
+            </span>
+            <span class="www-path-arrow" data-icon="chevron-right"></span>
+          </a>
+        </nav>
       </div>
     </section>
 
@@ -79,7 +89,7 @@
             <span class="www-deploy-icon" data-icon="docker"></span>
             <div>
               <h2 data-i18n-html="www.install.docker.title">Docker Deployment</h2>
-              <p data-i18n-html="www.install.docker.desc">This is the production path with the fewest moving parts. Download the compose file and environment template, set the password, then start the service.</p>
+              <p data-i18n-html="www.install.docker.desc">Docker Compose simplifies production deployment. Download the Compose file and environment template, set the password, then start the service.</p>
             </div>
           </div>
 
@@ -180,25 +190,6 @@ docker-compose logs -f ccload</code></pre>
             <span class="www-verify-arrow" data-icon="chevron-right"></span>
           </a>
         </div>
-
-        <div class="www-path-more">
-          <a class="www-path-card" href="#homebrew">
-            <span class="www-path-icon www-tone-violet" data-icon="apple"></span>
-            <span class="www-path-body">
-              <span class="www-path-head"><strong>Homebrew</strong><span class="www-path-badge" data-i18n="www.install.more.brew.badge">Local runtime</span></span>
-              <span class="www-path-desc" data-i18n="www.install.more.brew.desc">Install stable releases on macOS/Linux and run ccLoad as a service.</span>
-            </span>
-            <span class="www-path-arrow" data-icon="chevron-right"></span>
-          </a>
-          <a class="www-path-card" href="#source-binary">
-            <span class="www-path-icon www-tone-blue" data-icon="code"></span>
-            <span class="www-path-body">
-              <span class="www-path-head"><strong data-i18n-html="www.install.source.title">Source Builds and Binary Runtime</strong><span class="www-path-badge" data-i18n="www.install.more.source.badge">Flexible</span></span>
-              <span class="www-path-desc" data-i18n="www.install.more.source.desc">Build from source or run a prebuilt binary for custom builds and specific platforms.</span>
-            </span>
-            <span class="www-path-arrow" data-icon="chevron-right"></span>
-          </a>
-        </div>
       </div>
     </section>
 
@@ -294,11 +285,11 @@ brew services stop caidaoli/ccload/ccload</code></pre></div>
       <div class="www-container">
         <div class="www-section-header">
           <h2 data-i18n-html="www.install.source.title">Source Builds and Binary Runtime</h2>
-          <p data-i18n-html="www.install.source.desc">Use source builds for development and customization, and binaries when you do not want to maintain a build environment. Both require <code>CCLOAD_PASS</code> before startup.</p>
+          <p data-i18n-html="www.install.source.desc">For development and private deployments, build from source to customize ccLoad or use a release binary to avoid setting up a build environment. Both require <code>CCLOAD_PASS</code> before startup.</p>
         </div>
 
         <div class="www-doc-grid">
-          <article class="www-doc-card">
+          <article class="www-doc-card" id="source-build">
             <span class="www-doc-icon" data-icon="settings"></span>
             <h3 data-i18n-html="www.install.source.build.title">Source build</h3>
             <p data-i18n-html="www.install.source.build.desc">Builds must enable the <code>sonic</code> tag. Use <code>make build</code> directly instead of maintaining a forked build script.</p>
@@ -318,9 +309,9 @@ make build
             </div>
           </article>
 
-          <article class="www-doc-card">
+          <article class="www-doc-card" id="release-binary">
             <span class="www-doc-icon" data-icon="package"></span>
-            <h3 data-i18n-html="www.install.source.binary.title">Binary runtime</h3>
+            <h3 data-i18n-html="www.install.source.binary.title">Release binary</h3>
             <p data-i18n-html="www.install.source.binary.desc">Download the ccLoad artifact for your platform from Releases, make it executable and run it. Cursor SDK Bridge is installed automatically when needed; offline archives are available from its official release page.</p>
             <div class="www-code-block">
               <div class="www-code-header">

@@ -18,18 +18,26 @@
 <body class="www-page www-usage">
   <header class="www-page-hero">
     <div class="www-page-hero-inner">
-      <span class="www-eyebrow" data-i18n-html="www.usage.eyebrow">API Usage</span>
       <h1 class="www-page-title" data-i18n="www.usage.title">API Usage</h1>
       <p class="www-page-subtitle" data-i18n="www.usage.subtitle">
         ccLoad exposes Anthropic, OpenAI, Gemini, and Codex-compatible endpoints, including Responses WebSocket, thinking suffixes, and the Images API. Clients only need a new base URL and token.
       </p>
-      <div class="www-badge-row" aria-label="Compatible protocols" data-i18n-aria-label="www.usage.badges.label">
-        <span class="www-badge">Anthropic Messages</span>
-        <span class="www-badge">OpenAI Chat</span>
-        <span class="www-badge">Gemini v1beta</span>
-        <span class="www-badge">Codex</span>
-        <span class="www-badge">Images API</span>
-      </div>
+      <nav class="www-badge-row" aria-labelledby="shortcuts-examples">
+        <strong id="shortcuts-examples" data-i18n="www.usage.shortcuts.examples">API request examples</strong>
+        <a class="www-badge" href="#example-anthropic">Anthropic Messages</a>
+        <a class="www-badge" href="#example-openai">OpenAI Chat</a>
+        <a class="www-badge" href="#example-codex">Codex</a>
+        <a class="www-badge" href="#example-gemini">Gemini v1beta</a>
+        <a class="www-badge" href="#example-images">Images API</a>
+        <a class="www-badge" href="#example-token-count" data-i18n="www.usage.examples.tab.count">Token Count</a>
+      </nav>
+      <nav class="www-badge-row" aria-labelledby="shortcuts-reference">
+        <strong id="shortcuts-reference" data-i18n="www.usage.shortcuts.reference">Client setup and reference</strong>
+        <a class="www-badge" href="#clients" data-i18n="www.usage.shortcuts.clients">Client Setup</a>
+        <a class="www-badge" href="#endpoints" data-i18n="www.usage.endpoints.title">Endpoint Reference</a>
+        <a class="www-badge" href="#websocket">Responses WebSocket</a>
+        <a class="www-badge" href="#api" data-i18n="www.usage.api.title">Channel Management API</a>
+      </nav>
     </div>
   </header>
 
@@ -416,12 +424,12 @@ supports_websockets = true</code></pre>
 
         <div class="www-tabs">
           <div class="www-tab-list" aria-label="API examples" data-i18n-aria-label="www.usage.examples.label">
-            <button class="www-tab-button active">Anthropic</button>
-            <button class="www-tab-button">OpenAI</button>
-            <button class="www-tab-button">Codex</button>
-            <button class="www-tab-button">Gemini</button>
-            <button class="www-tab-button">Images</button>
-            <button class="www-tab-button" data-i18n-html="www.usage.examples.tab.count">Token Count</button>
+            <button class="www-tab-button active" id="example-anthropic">Anthropic</button>
+            <button class="www-tab-button" id="example-openai">OpenAI</button>
+            <button class="www-tab-button" id="example-codex">Codex</button>
+            <button class="www-tab-button" id="example-gemini">Gemini</button>
+            <button class="www-tab-button" id="example-images">Images</button>
+            <button class="www-tab-button" id="example-token-count" data-i18n-html="www.usage.examples.tab.count">Token Count</button>
           </div>
 
           <div class="www-tab-panel active">

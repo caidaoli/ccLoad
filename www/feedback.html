@@ -18,11 +18,14 @@
 <body class="www-page www-feedback">
   <header class="www-page-hero">
     <div class="www-page-hero-inner">
-      <span class="www-eyebrow" data-i18n-html="www.feedback.eyebrow">Support</span>
       <h1 class="www-page-title" data-i18n="www.feedback.title">Support</h1>
       <p class="www-page-subtitle" data-i18n="www.feedback.subtitle">
         Use the right channel for bugs, feature requests, usage questions, and security reports.
       </p>
+      <div class="www-badge-row">
+        <a class="www-badge" href="#report-template" data-i18n="www.feedback.template.title">Issue report template</a>
+        <a class="www-badge" href="#security" data-i18n="www.feedback.security.title">Security Reports</a>
+      </div>
     </div>
   </header>
 
@@ -59,7 +62,7 @@
               <a href="https://github.com/caidaoli/ccLoad/issues" target="_blank" rel="noopener" class="www-btn www-btn-outline" data-i18n-html="www.feedback.discuss.action">Ask in Issues</a>
             </div>
           </article>
-          <article class="www-support-card">
+          <article class="www-support-card" id="security">
             <span class="www-doc-icon www-tone-green" data-icon="shield"></span>
             <div class="www-support-body">
               <h3 data-i18n-html="www.feedback.security.title">Security Reports</h3>
@@ -91,8 +94,8 @@
           </div>
         </div>
 
-        <aside class="www-feedback-template">
-          <h2 data-i18n-html="www.feedback.template.title">High-signal report template</h2>
+        <aside class="www-feedback-template" id="report-template">
+          <h2 data-i18n-html="www.feedback.template.title">Issue report template</h2>
           <p data-i18n-html="www.feedback.template.desc">The easier the issue is to reproduce, the easier it is to fix directly. This template covers most deployment, proxy and frontend issues.</p>
           <div class="www-code-block">
             <div class="www-code-header">
@@ -102,7 +105,7 @@
             <div class="www-code-content">
             <pre><code data-i18n-html="www.feedback.template.body">## Environment
 - ccLoad version:
-- Deployment method: Docker / Hugging Face / Source / Binary
+- Deployment method: Docker / Hugging Face / Homebrew / Source / Binary
 - Storage mode: SQLite / MySQL / PostgreSQL / Hybrid
 - Client: Claude Code / Codex / OpenAI SDK / Gemini SDK / curl
 

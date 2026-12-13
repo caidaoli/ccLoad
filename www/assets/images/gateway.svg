@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 760 540" fill="none">
+  <defs>
+    <pattern id="grid" width="80" height="46" patternUnits="userSpaceOnUse">
+      <path d="M0 0 80 46M0 46 80 0" stroke="#73a6f7" stroke-width=".8"/>
+      <circle cx="40" cy="23" r="1.4" fill="#5093f6"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop stop-color="white"/>
+      <stop offset=".72" stop-color="white" stop-opacity=".7"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="plane">
+      <ellipse cx="380" cy="278" rx="380" ry="260" fill="url(#fade)"/>
+    </mask>
+    <linearGradient id="silver">
+      <stop stop-color="#bfd6ff"/>
+      <stop offset=".04" stop-color="#edf6ff"/>
+      <stop offset=".44" stop-color="#bdd6ff"/>
+      <stop offset=".5" stop-color="#edf7ff"/>
+      <stop offset=".56" stop-color="#9fbef6"/>
+      <stop offset=".94" stop-color="#daeaff"/>
+      <stop offset="1" stop-color="#aecafb"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#327aff"/>
+      <stop offset=".035" stop-color="#9ceaff"/>
+      <stop offset=".08" stop-color="#488fff"/>
+      <stop offset=".43" stop-color="#1460f8"/>
+      <stop offset=".49" stop-color="#63bbff"/>
+      <stop offset=".53" stop-color="#1960e8"/>
+      <stop offset=".6" stop-color="#073cca"/>
+      <stop offset=".9" stop-color="#1762ff"/>
+      <stop offset=".97" stop-color="#519aff"/>
+      <stop offset="1" stop-color="#1051da"/>
+    </linearGradient>
+    <linearGradient id="surface" x1=".2" y1="0" x2=".8" y2=".94">
+      <stop stop-color="#a1edff"/>
+      <stop offset=".26" stop-color="#59acff"/>
+      <stop offset=".6" stop-color="#2778ff"/>
+      <stop offset="1" stop-color="#1041f4"/>
+    </linearGradient>
+    <linearGradient id="ceramic" x2=".4" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".68" stop-color="#fbfdff"/>
+      <stop offset="1" stop-color="#e4efff"/>
+    </linearGradient>
+    <filter id="blur" x="-70%" y="-100%" width="240%" height="300%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="glow" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <path id="top" d="M-128-12 -22-73Q0-85 22-73L128-12Q149 0 128 12L22 73Q0 85-22 73L-128 12Q-149 0-128-12Z"/>
+    <path id="wall" d="M-138.5 0V23Q-138.5 29-128 35L-22 96Q0 108 22 96L128 35Q138.5 29 138.5 23V0Z"/>
+    <path id="rim" d="M-138.5 0Q-138.5 6-128 12L-22 73Q0 85 22 73L128 12Q138.5 6 138.5 0"/>
+    <g id="base">
+      <use xlink:href="#wall" fill="url(#silver)" stroke="#7fb2ff"/>
+      <use xlink:href="#rim" y="19" stroke="#fff" opacity=".7"/>
+      <use xlink:href="#top" fill="url(#ceramic)" stroke="#fff" stroke-width="2"/>
+      <use xlink:href="#top" transform="scale(.93)" stroke="#9fc6ff"/>
+    </g>
+    <g id="satellite">
+      <use xlink:href="#top" y="52" fill="#2767d5" opacity=".3" filter="url(#blur)"/>
+      <use xlink:href="#base"/>
+    </g>
+    <g id="led">
+      <circle r="9" fill="#469bff" opacity=".2"/>
+      <circle r="4.5" fill="#227bff" stroke="white" stroke-width="1.6"/>
+    </g>
+    <g id="traces" stroke-linejoin="round">
+      <path d="M0 0-225-130M0 0 225-130M0 0-239 138M0 0 239 138"/>
+      <path d="M-62-6-100-28Q-110-34-127-34H-202Q-215-34-225-40L-321-95M62-6 100-28Q110-34 127-34H202Q215-34 225-40L321-95"/>
+      <path d="M-68 8-106 30Q-116 36-130 36H-198Q-213 36-224 42L-327 101M68 8 106 30Q116 36 130 36H198Q213 36 224 42L327 101"/>
+      <path d="M-40 48-95 80Q-104 85-104 93V121Q-104 129-114 135L-187 177M40 48 95 80Q104 85 104 93V121Q104 129 114 135L187 177"/>
+    </g>
+    <g id="pin">
+      <circle r="5" fill="#fff" stroke="#7fb7ff" stroke-width="2"/>
+    </g>
+    <g id="contacts" stroke="#225cce" stroke-width="2.7" stroke-linecap="round" opacity=".78">
+      <path d="M0 0v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8m6-4.5v8"/>
+    </g>
+  </defs>
+
+  <rect width="760" height="540" fill="url(#grid)" mask="url(#plane)" opacity=".32"/>
+  <g transform="translate(380 278)">
+    <use xlink:href="#traces" stroke="#95bfff" stroke-width="1.6"/>
+    <path d="M-225-130 0 0 225-130M-239 138 0 0 239 138" stroke="#438eff" stroke-width="3"/>
+    <path d="M-68 8-106 30Q-116 36-130 36H-198Q-213 36-224 42L-327 101M62-6 100-28Q110-34 127-34H202Q215-34 225-40L321-95" stroke="#3f92ff" stroke-width="2" stroke-dasharray="4 5"/>
+    <use xlink:href="#pin" x="-321" y="-95"/>
+    <use xlink:href="#pin" x="321" y="-95"/>
+    <use xlink:href="#pin" x="-327" y="101"/>
+    <use xlink:href="#pin" x="327" y="101"/>
+    <use xlink:href="#pin" x="-187" y="177"/>
+    <use xlink:href="#pin" x="187" y="177"/>
+    <use xlink:href="#led" x="-172" y="-99"/>
+    <use xlink:href="#led" x="155" y="-90"/>
+    <use xlink:href="#led" x="185" y="107"/>
+    <use xlink:href="#led" x="-155" y="90"/>
+    <use xlink:href="#led" x="-187" y="36"/>
+    <use xlink:href="#led" x="241" y="-49"/>
+  </g>
+
+  <g transform="translate(380 301)">
+    <use xlink:href="#top" transform="translate(0 53) scale(1.13)" fill="#1562d8" opacity=".38" filter="url(#blur)"/>
+    <use xlink:href="#base" transform="scale(1.1)"/>
+    <use xlink:href="#contacts" x="-119" y="30"/>
+    <use xlink:href="#contacts" transform="translate(119 30) scale(-1 1)"/>
+    <g transform="translate(0 -31)">
+      <use xlink:href="#top" y="27" fill="#268bff" filter="url(#glow)"/>
+      <use xlink:href="#wall" fill="url(#edge)" stroke="#5fbaff"/>
+      <use xlink:href="#top" fill="url(#surface)" stroke="#bdefff" stroke-width="3"/>
+      <use xlink:href="#rim" y="13" stroke="#67e4ff" stroke-width="6" filter="url(#glow)"/>
+      <use xlink:href="#rim" y="13" stroke="#c0fbff" stroke-width="2"/>
+    </g>
+    <use xlink:href="#base" transform="translate(0 -56) scale(1.07)"/>
+    <path d="M-114-28l9 5m8 4.6 9 5m8 4.6 9 5" stroke="#317aff" stroke-width="4" stroke-linecap="round"/>
+    <use xlink:href="#top" y="-48" fill="#064ae1" filter="url(#blur)" opacity=".72"/>
+    <g transform="translate(0 -101)">
+      <use xlink:href="#wall" fill="url(#edge)" stroke="#185dec"/>
+      <use xlink:href="#rim" y="21" stroke="#89d4ff" stroke-width="1.5"/>
+      <use xlink:href="#top" fill="url(#surface)" stroke="#8bd1ff" stroke-width="2"/>
+      <use xlink:href="#top" transform="scale(.95)" stroke="#d3f3ff" stroke-width="1.3" opacity=".6"/>
+      <use xlink:href="#rim" stroke="white" stroke-width="2"/>
+      <!-- ccLoad mark projected onto the top face. -->
+      <g transform="matrix(1.55 .89 -1.55 .89 0 0) translate(-53 -36)" fill="#fff">
+        <path d="M72 17A30 30 0 1 0 72 55L61 46A16 16 0 1 1 61 26Z"/>
+        <path fill-rule="evenodd" d="M59.4 36c4-4 8-8 12-11 8-4 16 2 16 11s-8 15-16 11c-4-3-8-7-12-11Zm17-4a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Provider marks from web/assets/js/channel-provider-icons.js (LobeHub, MIT). -->
+  <g transform="translate(155 117)">
+    <use xlink:href="#satellite" transform="scale(.55)"/>
+    <g transform="matrix(2 1.15 -2 1.15 0 0) translate(-12 -12)" fill="#df7145"><path fill-rule="evenodd" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"></path></g>
+  </g>
+  <g transform="translate(605 117)">
+    <use xlink:href="#satellite" transform="scale(.55)"/>
+    <g transform="matrix(2 1.15 -2 1.15 0 0) translate(-12 -12)" fill="#121c34"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></g>
+  </g>
+  <g transform="translate(141 393)">
+    <use xlink:href="#satellite" transform="scale(.55)"/>
+    <linearGradient id="gemini" x2=".9" y2=".25">
+      <stop stop-color="#ee7375"/>
+      <stop offset=".37" stop-color="#a470f8"/>
+      <stop offset=".69" stop-color="#4285f4"/>
+      <stop offset="1" stop-color="#31acef"/>
+    </linearGradient>
+    <path d="M-39 0Q-5-3 0-23Q5-3 39 0Q5 3 0 23Q-5 3-39 0Z" fill="url(#gemini)"/>
+  </g>
+  <g transform="translate(619 393)">
+    <use xlink:href="#satellite" transform="scale(.55)"/>
+    <g transform="matrix(2 1.15 -2 1.15 0 0) translate(-12 -12)" fill="#111b33"><path fill-rule="evenodd" d="M6.469 8.776L16.512 23h-4.464L2.005 8.776H6.47zm-.004 7.9l2.233 3.164L6.467 23H2l4.465-6.324zM22 2.582V23h-3.659V7.764L22 2.582zM22 1l-9.952 14.095-2.233-3.163L17.533 1H22z"></path></g>
+  </g>
+</svg>

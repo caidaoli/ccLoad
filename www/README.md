@@ -47,11 +47,11 @@ make www-release    # 构建并 rsync www/dist/ 到线上
 
 ### 样式
 
-在 `assets/css/www.css` 中添加，使用 `www-` 前缀。`www.css` 开头自带设计令牌（颜色、字体、间距、圆角），不依赖管理后台的 `styles.css`；`make www-setup` 只从 `web/` 复制 `theme-init.js` 和图标。
+首页专用样式写在 `assets/css/home.css`，公共组件与文档页样式写在 `assets/css/www.css`，类名使用 `www-` 前缀。`www.css` 开头自带设计令牌（颜色、字体、间距、圆角），不依赖管理后台的 `styles.css`；`make www-setup` 只从 `web/` 复制 `theme-init.js` 和图标。
 
-图标不用 emoji：源 HTML 写 `<span class="www-feature-icon" data-icon="key"></span>`（也可用 `www-doc-icon`），构建时由 `build.mjs` 的 `ICONS` 内联为线性 SVG；图标名未知时构建直接失败。
+图标不用 emoji：源 HTML 写 `<span class="www-doc-icon" data-icon="key"></span>`，构建时由 `build.mjs` 的 `ICONS` 内联为线性 SVG；图标名未知时构建直接失败。
 
-子页面布局由构建生成：`<header class="www-page-hero">` 自动加面包屑；带 `id` 的 `<section>`（取其 `h2`）不少于 3 个时，生成左侧本页导航，`<section data-toc-icon="名称">` 为条目配 `ICONS` 图标。多行代码块自动加行号栏。
+子页面布局由构建生成：`<header class="www-page-hero">` 自动加面包屑；带 `id` 的 `<section>`（取其 `h2`）不少于 3 个时，生成桌面侧栏与移动端折叠目录，`<section data-toc-icon="名称">` 为条目配 `ICONS` 图标。配置和 API 表格的移动端字段名取自本地化表头。多行代码块自动加行号栏，窄栏隐藏行号并折行。API 示例入口链接到页签按钮的固定 ID。
 
 ## 技术栈
 
@@ -64,7 +64,7 @@ make www-release    # 构建并 rsync www/dist/ 到线上
 
 | 页面 | 内容 |
 | --- | --- |
-| `index.html` | 定位与介绍视频、差异点、同类对比、适用人群、能力、账号渠道、后台预览、快速开始、FAQ |
+| `index.html` | 故障切换示例、接入演示、快速开始、动态思考与隐私脱敏、账号渠道、后台预览、选型对比、FAQ |
 | `install.html` | Docker / Hugging Face / Homebrew / 源码与二进制部署，部署后验证 |
 | `config.html` | 环境变量、存储模式、渠道与令牌配置、运行时设置、上线检查 |
 | `usage.html` | 各协议调用示例、端点速查、Responses WebSocket、管理 API |
