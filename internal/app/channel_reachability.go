@@ -23,6 +23,7 @@ type channelReachabilityView struct {
 	proxy     string            ///< 区分不同出口的探活结果。
 	nextCheck time.Time         ///< 下次计划检测时间。
 	cooled    map[string]bool   ///< 连续三次未收到 HTTP 响应的运行时地址。
+	interval  int               ///< 上次调度的间隔分钟数。
 }
 
 /**
@@ -98,20 +99,45 @@ func (s *URLSelector) reachabilityFor(cfg *model.Config) *channelReachabilityVie
 		return nil
 	}
 	i := 0
+	complete := true
 	for _, entry := range cfg.URLs {
 		raw := entry.RuntimeURL()
 		if s.disabled[urlKey{cfg.ID, raw}] {
 			continue
 		}
 		if i >= len(view.URLs) || view.URLs[i].runtimeURL != raw {
-			return nil
+			complete = false
+			break
 		}
 		i++
 	}
-	if i != len(view.URLs) {
-		return nil
+	if complete && i == len(view.URLs) && cfg.ReachabilityIntervalMinutes == view.interval {
+		return view
 	}
-	return view
+	// Alpha Search 等请求只保留协议兼容地址。只投影仍在候选集内的探活结果。
+	current := &channelReachabilityView{proxy: view.proxy, nextCheck: view.nextCheck, interval: cfg.ReachabilityIntervalMinutes, cooled: make(map[string]bool)}
+	current.nextCheck = current.nextCheck.Add(time.Duration(current.interval-view.interval) * time.Minute)
+	for _, entry := range cfg.URLs {
+		raw := entry.RuntimeURL()
+		if s.disabled[urlKey{cfg.ID, raw}] {
+			continue
+		}
+		found := false
+		for _, result := range view.URLs {
+			if result.runtimeURL == raw {
+				current.URLs = append(current.URLs, result)
+				if view.cooled[raw] {
+					current.cooled[raw] = true
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return current
 }
 
 /**
@@ -143,6 +169,7 @@ func (s *Server) checkChannelReachability(ctx context.Context, cfg *model.Config
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	previous := selector.reachabilityFor(cfg)
 	view := &channelReachabilityView{URLs: make([]urlReachability, 0, len(cfg.URLs)), proxy: cfg.ProxyURL, cooled: make(map[string]bool)}
+	view.interval = cfg.ReachabilityIntervalMinutes
 	view.nextCheck = now.Truncate(time.Minute).Add(time.Duration(cfg.ReachabilityIntervalMinutes) * time.Minute)
 	for _, entry := range cfg.URLs {
 		raw := entry.RuntimeURL()

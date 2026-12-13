@@ -172,11 +172,12 @@ func TestResponsesWebsocketDeniesListedModel(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	env := setupProxyTestEnv(t, []testChannel{{name: "restricted", upstreamProtocol: "codex", models: "gpt-5.5"}}, map[int]string{0: upstream.URL})
+	env.server.modelFuzzyMatch = true
 	plainToken := "model-restricted-websocket-token"
 	if err := env.store.CreateAuthToken(context.Background(), &model.AuthToken{
 		Token:                model.HashToken(plainToken),
 		IsActive:             true,
-		AllowedModels:        []string{"GPT-5.5"},
+		AllowedModels:        []string{"GPT-5.5(high)"},
 		ModelRestrictionMode: model.ModelRestrictionModeDeny,
 	}); err != nil {
 		t.Fatal(err)
@@ -188,23 +189,25 @@ func TestResponsesWebsocketDeniesListedModel(t *testing.T) {
 	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.WriteJSON(map[string]any{
-		"type": "response.create", "model": "gpt-5.5(high)",
-		"input": []any{map[string]string{"role": "user", "content": "hi"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var event struct {
-		Type  string `json:"type"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := conn.ReadJSON(&event); err != nil {
-		t.Fatal(err)
-	}
-	if event.Type != "error" || event.Error.Message != `model "gpt-5.5" is not allowed for this token` {
-		t.Fatalf("unexpected WebSocket event: %+v", event)
+	for _, requested := range []string{"gpt-5.5(high)", "gpt-5"} {
+		if err := conn.WriteJSON(map[string]any{
+			"type": "response.create", "model": requested,
+			"input": []any{map[string]string{"role": "user", "content": "hi"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var event struct {
+			Type  string `json:"type"`
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := conn.ReadJSON(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type != "error" || !strings.HasSuffix(event.Error.Message, "is not allowed for this token") {
+			t.Fatalf("%s: unexpected WebSocket event: %+v", requested, event)
+		}
 	}
 	if upstreamCalls.Load() != 0 {
 		t.Fatalf("deny-listed model reached upstream %d times", upstreamCalls.Load())

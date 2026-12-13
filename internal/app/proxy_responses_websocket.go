@@ -728,6 +728,9 @@ func (s *Server) executeResponsesWebsocketTurn(
 	if err == nil {
 		candidates = s.appendAntigravityCreditsCandidates(ctx, candidates, modelName, string(protocol.Codex), requestBody)
 	}
+	if errors.Is(err, errGenerationModelDenied) {
+		return responsesWebsocketTurnResult{}, fmt.Errorf("model %q is not allowed for this token", modelName)
+	}
 	if err != nil {
 		return responsesWebsocketTurnResult{}, fmt.Errorf("select upstream candidates: %w", err)
 	}

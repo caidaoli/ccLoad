@@ -3372,18 +3372,23 @@ func TestProxy_AnthropicCountTokensFailureFallsBackWithoutModelCooldown(t *testi
 func TestProxy_AnthropicCountTokensTokenRestrictionsUseLocalEstimate(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
-		name     string
-		restrict func(t *testing.T, env *proxyTestEnv, tokenHash string, channelID int64)
+		name         string
+		requestModel string
+		restrict     func(t *testing.T, env *proxyTestEnv, tokenHash string, channelID int64)
 	}{
-		{name: "model whitelist", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, _ int64) {
+		{name: "model whitelist", requestModel: "claude-sonnet-4-6", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, _ int64) {
 			env.server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeAllow, "claude-opus-4-6")
 		}},
-		{name: "channel restriction", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, channelID int64) {
+		{name: "fuzzy model blacklist", requestModel: "claude-sonnet", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, _ int64) {
+			env.server.modelFuzzyMatch = true
+			env.server.authService.authTokenModels[tokenHash] = mustModelRestriction(t, model.ModelRestrictionModeDeny, "claude-sonnet-4-6(high)")
+		}},
+		{name: "channel restriction", requestModel: "claude-sonnet-4-6", restrict: func(t *testing.T, env *proxyTestEnv, tokenHash string, channelID int64) {
 			env.server.authService.authTokenChannels[tokenHash] = mustChannelRestriction(t, model.ChannelRestrictionModeDeny, channelID)
 		}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			// Both restrictions answer locally, at different points of the handler;
+			// These restrictions answer locally at different points of the handler;
 			// their debug records must hold the same masked body.
 			env := setupProxyTestEnvWithSettings(t, []testChannel{{
 				name: "official-anthropic", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "sk-ant-test",
@@ -3404,7 +3409,7 @@ func TestProxy_AnthropicCountTokensTokenRestrictionsUseLocalEstimate(t *testing.
 			})}
 			const secret = "sk-proj-counttokens1234567890abcdef"
 			response := doProxyRequest(t, env.engine, "/v1/messages/count_tokens", map[string]any{
-				"model": "claude-sonnet-4-6", "messages": []any{map[string]any{"role": "user", "content": "use " + secret}},
+				"model": testCase.requestModel, "messages": []any{map[string]any{"role": "user", "content": "use " + secret}},
 			}, nil)
 			if response.Code != http.StatusOK || gjson.Get(response.Body.String(), "input_tokens").Int() <= 0 ||
 				upstreamCalls.Load() != 0 {
@@ -12146,12 +12151,13 @@ func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 		}))
 		defer upstream.Close()
 
-		env := setupProxyTestEnv(t, []testChannel{
-			{name: "model-restricted", models: "allowed-model,blocked-model"},
-		}, map[int]string{0: upstream.URL})
+		env := setupProxyTestEnv(t, []testChannel{{name: "model-restricted", modelEntries: []model.ModelEntry{
+			{Model: "allowed-model", RedirectModel: "blocked-model"}, {Model: "blocked-model"},
+		}}}, map[int]string{0: upstream.URL})
+		env.server.modelFuzzyMatch = true
 		webSession := createDashboardSession(t, env, "sk-dashboard-model-owner", &model.AuthToken{
 			Description:          "model restricted",
-			AllowedModels:        []string{"BLOCKED-MODEL"},
+			AllowedModels:        []string{"BLOCKED-MODEL(high)"},
 			ModelRestrictionMode: model.ModelRestrictionModeDeny,
 		})
 
@@ -12199,18 +12205,20 @@ func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 			}
 		}
 
-		w := doProxyRequest(t, env.engine, "/dashboard/v1/chat/completions", map[string]any{
-			"model":    "blocked-model(high)",
-			"messages": []map[string]string{{"role": "user", "content": "hi"}},
-		}, map[string]string{"Authorization": "Bearer " + webSession})
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("status=%d, want 403: %s", w.Code, w.Body.String())
+		for _, requested := range []string{"blocked-model(high)", "blocked"} {
+			w := doProxyRequest(t, env.engine, "/dashboard/v1/chat/completions", map[string]any{
+				"model":    requested,
+				"messages": []map[string]string{{"role": "user", "content": "hi"}},
+			}, map[string]string{"Authorization": "Bearer " + webSession})
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("%s status=%d, want 403: %s", requested, w.Code, w.Body.String())
+			}
 		}
 		if hits.Load() != 0 {
 			t.Fatalf("disallowed model reached upstream %d times", hits.Load())
 		}
-		w = doProxyRequest(t, env.engine, "/dashboard/v1/chat/completions", map[string]any{
-			"model":    "allowed-model",
+		w := doProxyRequest(t, env.engine, "/dashboard/v1/chat/completions", map[string]any{
+			"model":    "allowed",
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		}, map[string]string{"Authorization": "Bearer " + webSession})
 		if w.Code != http.StatusOK || hits.Load() != 1 {

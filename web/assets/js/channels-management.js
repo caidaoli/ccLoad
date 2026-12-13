@@ -54,7 +54,7 @@ let managementCheckinOperationSequence = 0;
 let managementAccountAuthType = 'api_key';
 let managementAccountChannelURLs = [];
 let managementAccountSavedProfile = '';
-let managementAccountSavedBaseURL = '';
+let managementAccountSavedDraft = null;
 let managementAccountUserIDConfigured = false;
 let managementAccountCredentialConfigured = false;
 let managementAccountState = null;
@@ -352,7 +352,6 @@ function resetManagementAccountDraft(view, channelURLs, authType) {
   managementAccountChannelURLs = Array.isArray(channelURLs) ? channelURLs : [];
   const account = managementAccountAuthType === 'api_key' && view ? view : null;
   managementAccountSavedProfile = normalizeManagementProfile(account && account.profile);
-  managementAccountSavedBaseURL = String((account && account.base_url) || '').trim();
   managementAccountUserIDConfigured = Boolean(account && account.user_id_configured === true);
   managementAccountCredentialConfigured = Boolean(account && account.credential_configured === true);
   clearManagementPendingSession();
@@ -374,6 +373,7 @@ function resetManagementAccountDraft(view, channelURLs, authType) {
     daily_checkin_time: String((account && account.daily_checkin_time) || '').trim(),
     session: null
   };
+  managementAccountSavedDraft = managementAccountState;
   renderManagementAccountFields(managementAccountState);
   syncManagementSaveAction();
   return managementAccountState;
@@ -470,23 +470,43 @@ function validateManagementAccountDraft() {
   return false;
 }
 
+/**
+ * @brief 判断当前草稿是否仍使用建立会话时的管理账户配置。
+ * @param draft 当前草稿。
+ * @param session 登录时或上次保存时的账户配置。
+ * @return 会话凭据与草稿一致时为 true。
+ */
+function managementLoginMatchesDraft(draft, session) {
+  return draft.profile === session.profile && draft.refresh_token === session.refresh_token &&
+    draft.email === session.email && draft.password === session.password &&
+    managementBaseURLKey(draft.base_url) === managementBaseURLKey(session.base_url);
+}
+
+/**
+ * @brief 获取与当前草稿一致的待保存 Sub2API 登录会话。
+ * @param draft 当前草稿。
+ * @return 对应的会话，缺失或管理账户已修改时为 null。
+ */
 function matchingManagementPendingSession(draft) {
   const session = managementAccountPendingSession || (draft && draft.session) ||
     (managementAccountState && managementAccountState.session) || null;
   if (!session || !draft) return null;
-  if (session.refresh_token !== draft.refresh_token) return null;
-  if (managementBaseURLKey(session.base_url) !== managementBaseURLKey(draft.base_url)) return null;
+  if (!managementLoginMatchesDraft(draft, session)) return null;
   if (!session.access_token || !session.expires_at || !session.account_id) return null;
   return session;
 }
 
+/**
+ * @brief 敲定 Sub2API 草稿前检查管理账户是否已登录。
+ * @param draft 当前草稿。
+ * @param fields 当前管理类型的字段配置。
+ * @return 需要重新登录时返回错误文案键，否则为 null。
+ */
 function managementSessionError(draft, fields) {
   if (!fields.login) return null;
   if (matchingManagementPendingSession(draft)) return null;
-  const savedSession = managementAccountCredentialConfigured &&
-    normalizeManagementProfile(draft.profile) === managementAccountSavedProfile &&
-    managementBaseURLKey(draft.base_url) === managementBaseURLKey(managementAccountSavedBaseURL) &&
-    Boolean(draft.refresh_token);
+  const savedSession = managementAccountCredentialConfigured && draft.refresh_token &&
+    managementLoginMatchesDraft(draft, managementAccountSavedDraft);
   return savedSession ? null : 'channels.management.errSessionRequired';
 }
 
@@ -557,7 +577,7 @@ function completeManagementAccountSave() {
   const fields = managementProfileFields(managementAccountState.profile);
   if (!fields.login && !hasPendingManagementSession()) return;
   managementAccountSavedProfile = normalizeManagementProfile(managementAccountState.profile);
-  managementAccountSavedBaseURL = String(managementAccountState.base_url || '').trim();
+  managementAccountSavedDraft = managementAccountState;
   managementAccountCredentialConfigured = Boolean(managementAccountState.refresh_token) ||
     managementAccountCredentialConfigured;
   managementAccountState.totp_code = '';
@@ -628,6 +648,7 @@ function applyManagementLoginSession(draft, session) {
   clearManagementBalancePreview();
   const refreshToken = String(session.refresh_token || '').trim();
   managementAccountPendingSession = {
+    profile: draft.profile,
     base_url: String(draft.base_url || '').trim(),
     email: draft.email,
     password: draft.password,
@@ -772,8 +793,7 @@ async function previewManagementBalance(fetcher = fetchDataWithAuth) {
     }
   } else {
     const session = matchingManagementPendingSession(draft);
-    if (session && session.email === draft.email && session.password === draft.password &&
-        !draft.totp_code && Date.parse(session.expires_at) > Date.now()) {
+    if (session && !draft.totp_code && Date.parse(session.expires_at) > Date.now()) {
       payload.access_token = session.access_token;
       payload.refresh_token = session.refresh_token;
       payload.expires_at = session.expires_at;

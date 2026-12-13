@@ -99,9 +99,16 @@ func (s *Server) antigravityCreditsCandidatePool(ctx context.Context, modelName 
 	if err != nil {
 		return nil, err
 	}
+	var restriction model.ModelRestriction
+	if tokenHash := channelRestrictionTokenFromContext(ctx); tokenHash != "" {
+		restriction = s.authService.getModelRestriction(tokenHash)
+	}
 	paid := make([]*model.Config, 0)
 	for _, cfg := range source {
 		if cfg == nil || !cfg.Enabled || !cfg.UsesAntigravityOAuth() || !s.configSupportsModelWithFuzzyMatch(cfg, modelName) {
+			continue
+		}
+		if s.fuzzyModelDenied(cfg, modelName, restriction) {
 			continue
 		}
 		eligible := false

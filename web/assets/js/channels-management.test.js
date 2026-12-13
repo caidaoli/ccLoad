@@ -523,12 +523,14 @@ test('编辑管理凭据后旧预览无法覆盖新结果，查询错误不回�
   }
 });
 
-test('Sub2API 预览复用同一账户的登录会话，更改邮箱后用新草稿登录', async () => {
+test('Sub2API 预览和保存都使用当前邮箱对应的会话', async () => {
   const dom = installManagementDOM();
   try {
     const mod = loadManagementModule();
-    mod.resetManagementAccountDraft(null, ['https://panel.example.com'], 'api_key');
-    selectProfile(dom, mod, 'sub2api');
+    mod.resetManagementAccountDraft({
+      profile: 'sub2api', base_url: 'https://panel.example.com',
+      refresh_token: 'saved-refresh', credential_configured: true
+    }, [], 'api_key');
     const email = dom.el('channelManagementEmail');
     email.value = 'before@example.test';
     dom.el('channelManagementPassword').value = 'login-password';
@@ -550,6 +552,22 @@ test('Sub2API 预览复用同一账户的登录会话，更改邮箱后用新草
     assert.equal(bodies[1].access_token, undefined);
     assert.equal(bodies[1].email, 'after@example.test');
     assert.equal(bodies[1].password, 'login-password');
+    assert.equal(mod.commitManagementAccountDraft(), false);
+    assert.deepEqual(mod.collectManagementAccountForSubmit(), {
+      profile: 'sub2api', base_url: 'https://panel.example.com'
+    });
+
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    assert.equal(await mod.loginManagementAccount(async (_url, options) => {
+      assert.equal(JSON.parse(options.body).email, 'after@example.test');
+      return { access_token: 'current-access', refresh_token: 'current-refresh', expires_at: expiresAt, account_id: 84 };
+    }), true);
+    assert.equal(mod.commitManagementAccountDraft(), true);
+    assert.deepEqual(mod.collectManagementAccountForSubmit(), {
+      profile: 'sub2api', base_url: 'https://panel.example.com', email: 'after@example.test',
+      password: 'login-password', access_token: 'current-access', refresh_token: 'current-refresh',
+      expires_at: expiresAt, account_id: 84
+    });
   } finally {
     dom.restore();
   }

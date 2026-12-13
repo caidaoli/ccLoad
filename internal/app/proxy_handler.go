@@ -707,6 +707,10 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 	}
 	if err != nil {
 		if errors.Is(err, errGenerationModelDenied) {
+			if countTokensRequest {
+				s.handleLocalCountTokens(c, all, localCountTokensLog("model restricted"))
+				return
+			}
 			writeLocalProxyError(c, http.StatusForbidden, fmt.Sprintf("model '%s' is not allowed for this token", originalModel))
 			return
 		}
@@ -1082,6 +1086,9 @@ func (s *Server) runProxyAttemptPass(
 			cfg = current.Clone()
 			cfg.AntigravityCredits = true
 			cfg.CooldownFallback = false
+			if reqCtx.tokenHash != "" && s.fuzzyModelDenied(cfg, reqCtx.originalModel, s.authService.getModelRestriction(reqCtx.tokenHash)) {
+				continue
+			}
 			if len(s.applicableModelRows(cfg, reqCtx.originalModel, time.Now())) == 0 {
 				continue
 			}

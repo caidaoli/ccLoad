@@ -36,3 +36,18 @@ func (s *Server) configSupportsModelWithFuzzyMatch(cfg *modelpkg.Config, model s
 
 	return false
 }
+
+/**
+ * @brief 校验模糊匹配解析出的公开模型名，保留精确匹配与显式别名的权限语义。
+ * @param cfg 候选渠道。
+ * @param name 请求已归一化的路由模型。
+ * @param restriction 令牌模型权限快照。
+ * @return 模糊匹配的实际公开模型在黑名单中时返回 true。
+ */
+func (s *Server) fuzzyModelDenied(cfg *modelpkg.Config, name string, restriction modelpkg.ModelRestriction) bool {
+	if !s.modelFuzzyMatch || !restriction.IsDenyList() || name == "*" || cfg.SupportsModel(name) {
+		return false
+	}
+	matched, ok := cfg.FuzzyMatchModel(name)
+	return ok && !restriction.Allows(matched)
+}

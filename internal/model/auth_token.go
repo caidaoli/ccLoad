@@ -129,11 +129,11 @@ func NewModelRestriction(mode string, names []string) (ModelRestriction, error) 
 	if len(names) == 0 {
 		return ModelRestriction{}, nil
 	}
-	listed := make(map[string]struct{}, len(names))
+	restriction := ModelRestriction{deny: normalizedMode == ModelRestrictionModeDeny, names: make(map[string]struct{}, len(names))}
 	for _, name := range names {
-		listed[strings.ToLower(name)] = struct{}{}
+		restriction.names[restriction.modelKey(name)] = struct{}{}
 	}
-	return ModelRestriction{deny: normalizedMode == ModelRestrictionModeDeny, names: listed}, nil
+	return restriction, nil
 }
 
 /**
@@ -145,6 +145,26 @@ func (r ModelRestriction) Restricted() bool {
 }
 
 /**
+ * @brief 报告策略是否包含需要屏蔽的模型。
+ * @return 非空黑名单返回 true。
+ */
+func (r ModelRestriction) IsDenyList() bool {
+	return r.deny
+}
+
+/**
+ * @brief 生成大小写无关的模型匹配键。黑名单覆盖同一模型的思考后缀变体。
+ * @param name 公开模型名。
+ * @return 对应策略的模型匹配键。
+ */
+func (r ModelRestriction) modelKey(name string) string {
+	if r.deny {
+		name = RoutingModelName(name)
+	}
+	return strings.ToLower(name)
+}
+
+/**
  * @brief 以大小写无关方式匹配公开模型名。
  * @param name 已按调用协议解析的模型名。
  * @return 模型符合策略或没有限制时为 true。
@@ -153,7 +173,7 @@ func (r ModelRestriction) Allows(name string) bool {
 	if !r.Restricted() {
 		return true
 	}
-	_, listed := r.names[strings.ToLower(name)]
+	_, listed := r.names[r.modelKey(name)]
 	return listed != r.deny
 }
 

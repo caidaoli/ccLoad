@@ -136,6 +136,14 @@ func TestReachabilityCooldownRecovery(t *testing.T) {
 	assertCandidates(1)
 	check(3)
 	assertCandidates(0)
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPut, "/", map[string]any{
+		"name": "renamed", "enabled": true, "urls": cfg.URLs, "models": cfg.ModelEntries, "api_key": "sk-test", "weight": 3,
+	}))
+	srv.handleUpdateChannel(c, cfg.ID)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	assertCandidates(0)
 	online.Store(true)
 	check(0)
 	assertCandidates(1)
@@ -152,7 +160,7 @@ func TestReachabilityCooldownRecovery(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestScheduledReachability(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newInMemoryServerWithSettings(t, map[string]string{"cooldown_fallback_enabled": "false"})
 	var probes atomic.Int32
 	srv.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodHead {
@@ -167,7 +175,7 @@ func TestScheduledReachability(t *testing.T) {
 	})}
 	cfg := createScheduledCheckChannel(t, srv, &model.Config{
 		Name: "two endpoints", Enabled: true, ReachabilityEnabled: true, ReachabilityIntervalMinutes: 5,
-		URLs:         model.ChannelURLs{{URL: "https://bad.test"}, {URL: "https://good.test", Protocols: []string{"openai"}}},
+		URLs:         model.ChannelURLs{{URL: "https://bad.test", Protocols: []string{"codex"}}, {URL: "https://good.test", Protocols: []string{"openai"}}},
 		ModelEntries: []model.ModelEntry{{Model: "test-model"}},
 	}, &model.APIKey{APIKey: "sk-test"})
 	start := time.Now().Truncate(time.Minute).Add(time.Minute)
@@ -178,6 +186,9 @@ func TestScheduledReachability(t *testing.T) {
 	}
 	if probes.Load() != 6 {
 		t.Fatalf("HEAD calls = %d, want 6", probes.Load())
+	}
+	if candidates, err := srv.selectAlphaSearchCandidates(t.Context(), "test-model"); err != nil || len(candidates) != 0 {
+		t.Fatalf("Alpha Search should skip the only Codex endpoint while it is unreachable, got %v err %v", candidates, err)
 	}
 	if logs, err := srv.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, nil); err != nil || len(logs) != 0 {
 		t.Fatalf("unexpected logs %v, %v", logs, err)

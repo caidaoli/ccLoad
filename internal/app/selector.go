@@ -232,7 +232,14 @@ func (s *Server) modelConfigured(ctx context.Context, model string, clientProtoc
 	return err != nil || len(candidates) > 0
 }
 
-// selectCandidatesByModelAndClientProtocol 按模型选择候选渠道；clientProtocol 仅表示客户端协议，不过滤上游主协议。
+/**
+ * @brief 按模型选择通过令牌策略和冷却规则的候选渠道。
+ * @param ctx 请求上下文，包含令牌身份。
+ * @param model 已归一化的路由模型。
+ * @param clientProtocol 客户端协议，参与冷却判定。
+ * @return 排序后的可用渠道，无可用渠道时为空。
+ * @return 读库失败或全部模糊候选因模型黑名单被排除时返回错误，后者为 errGenerationModelDenied。
+ */
 func (s *Server) selectCandidatesByModelAndClientProtocol(ctx context.Context, model string, clientProtocol string) ([]*modelpkg.Config, error) {
 	normalizedType := normalizeOptionalProtocol(clientProtocol)
 
@@ -256,6 +263,17 @@ func (s *Server) selectCandidatesByModelAndClientProtocol(ctx context.Context, m
 	allCandidates, err := s.fuzzyModelCandidates(ctx, model)
 	if err != nil {
 		return nil, err
+	}
+	if len(allCandidates) > 0 {
+		if tokenHash := channelRestrictionTokenFromContext(ctx); tokenHash != "" {
+			restriction := s.authService.getModelRestriction(tokenHash)
+			allCandidates = slices.DeleteFunc(allCandidates, func(cfg *modelpkg.Config) bool {
+				return s.fuzzyModelDenied(cfg, model, restriction)
+			})
+			if len(allCandidates) == 0 {
+				return nil, errGenerationModelDenied
+			}
+		}
 	}
 
 	// 再次过滤，但仍不触发“全冷却兜底”：先把可用的候选尽可能找出来。

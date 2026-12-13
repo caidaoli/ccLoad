@@ -139,7 +139,9 @@ func (s *URLSelector) PruneChannel(channelID int64, keepURLs []string) {
 	defer s.mu.Unlock()
 
 	keep := make(map[string]struct{}, len(keepURLs))
-	delete(s.reachability, channelID)
+	if len(keepURLs) == 0 {
+		delete(s.reachability, channelID)
+	}
 	for _, u := range keepURLs {
 		keep[u] = struct{}{}
 	}
@@ -490,7 +492,6 @@ func (s *URLSelector) DisableURL(channelID int64, url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.disabled[key] = true
-	delete(s.reachability, channelID)
 }
 
 // EnableURL 重新启用手动禁用的URL
@@ -499,7 +500,6 @@ func (s *URLSelector) EnableURL(channelID int64, url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.disabled, key)
-	delete(s.reachability, channelID)
 }
 
 // LoadDisabled 用持久化快照替换手动禁用URL集合。
