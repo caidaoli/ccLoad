@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -489,70 +488,6 @@ func TestShouldStopTryingChannels(t *testing.T) {
 // ============================================================================
 // handleSpecialRoutes 测试
 // ============================================================================
-
-// TestHandleSpecialRoutes_OpenAIModels 测试 GET /v1/models 路由匹配
-func TestHandleSpecialRoutes_OpenAIModels(t *testing.T) {
-	srv := newInMemoryServer(t)
-
-	req := newRequest(http.MethodGet, "/v1/models", nil)
-	c, w := newTestContext(t, req)
-
-	handled := srv.handleSpecialRoutes(c)
-	if !handled {
-		t.Fatal("GET /v1/models 应被 handleSpecialRoutes 处理")
-	}
-	if w.Code != http.StatusOK {
-		t.Fatalf("期望 200, 实际 %d", w.Code)
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("响应解析失败: %v", err)
-	}
-	if resp["object"] != "list" {
-		t.Fatalf("期望 object=list, 实际=%v", resp["object"])
-	}
-}
-
-// TestHandleSpecialRoutes_GeminiModels 测试 GET /v1beta/models 路由匹配
-func TestHandleSpecialRoutes_GeminiModels(t *testing.T) {
-	srv := newInMemoryServer(t)
-
-	req := newRequest(http.MethodGet, "/v1beta/models", nil)
-	c, w := newTestContext(t, req)
-
-	handled := srv.handleSpecialRoutes(c)
-	if !handled {
-		t.Fatal("GET /v1beta/models 应被 handleSpecialRoutes 处理")
-	}
-	if w.Code != http.StatusOK {
-		t.Fatalf("期望 200, 实际 %d", w.Code)
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("响应解析失败: %v", err)
-	}
-	if _, ok := resp["models"]; !ok {
-		t.Fatal("Gemini models 响应应包含 models 字段")
-	}
-}
-
-// TestHandleSpecialRoutes_CountTokensFallsThrough verifies that token counting
-// now enters the regular upstream routing path.
-func TestHandleSpecialRoutes_CountTokensFallsThrough(t *testing.T) {
-	srv := newInMemoryServer(t)
-
-	body := `{"model":"claude-sonnet-4-20250514","messages":[{"role":"user","content":"hello"}]}`
-	req := newRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	c, _ := newTestContext(t, req)
-
-	handled := srv.handleSpecialRoutes(c)
-	if handled {
-		t.Fatal("POST /v1/messages/count_tokens 应进入代理选路")
-	}
-}
 
 // TestHandleSpecialRoutes_Fallthrough 测试不匹配的路由返回 false
 func TestHandleSpecialRoutes_Fallthrough(t *testing.T) {

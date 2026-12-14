@@ -11,6 +11,10 @@ import (
 	"ccLoad/internal/storage"
 )
 
+/**
+ * @brief 验证不同统计类型和时间口径的缓存数据彼此独立。
+ * @param t 测试上下文。
+ */
 func TestStatsCache_SeparatesTodayRPM(t *testing.T) {
 	server, store, cleanup := setupAdminTestServer(t)
 	defer cleanup()
@@ -32,7 +36,7 @@ func TestStatsCache_SeparatesTodayRPM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, tc := range []struct {
+	loaders := []struct {
 		name string
 		load func(*StatsCache, bool) (float64, error)
 	}{
@@ -66,13 +70,13 @@ func TestStatsCache_SeparatesTodayRPM(t *testing.T) {
 			}
 			return stats[token.ID].RecentRPM, nil
 		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, firstToday := range []bool{false, true} {
-				cache := NewStatsCache(store)
-				t.Cleanup(cache.Close)
-				// 两种请求顺序均验证，并再次读取两种口径的缓存结果。
-				for _, today := range []bool{firstToday, !firstToday, firstToday, !firstToday} {
+	}
+	for _, firstToday := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first_today=%t", firstToday), func(t *testing.T) {
+			cache := NewStatsCache(store)
+			t.Cleanup(cache.Close)
+			for _, today := range []bool{firstToday, !firstToday, firstToday, !firstToday} {
+				for _, tc := range loaders {
 					got, err := tc.load(cache, today)
 					if err != nil {
 						t.Fatal(err)
@@ -82,7 +86,7 @@ func TestStatsCache_SeparatesTodayRPM(t *testing.T) {
 						want = 1
 					}
 					if got != want {
-						t.Fatalf("firstToday=%v today=%v: RecentRPM=%v, want %v", firstToday, today, got, want)
+						t.Fatalf("%s today=%v: RecentRPM=%v, want %v", tc.name, today, got, want)
 					}
 				}
 			}
@@ -157,25 +161,6 @@ func TestStatsCache_HashFilter(t *testing.T) {
 			t.Fatalf("影响统计结果的 filter 字段未进入 hash: %s", h)
 		}
 		seen[h] = true
-	}
-}
-
-func TestStatsCache_BuildCacheKey(t *testing.T) {
-	startTime := time.Unix(1000000, 0)
-	endTime := time.Unix(2000000, 0)
-
-	key1 := buildCacheKey("stats", startTime, endTime, nil)
-	key2 := buildCacheKey("rpm", startTime, endTime, nil)
-
-	// 不同类型应产生不同 key
-	if key1 == key2 {
-		t.Error("不同类型应产生不同的 key")
-	}
-
-	// 相同参数应产生相同 key
-	key3 := buildCacheKey("stats", startTime, endTime, nil)
-	if key1 != key3 {
-		t.Error("相同参数应产生相同的 key")
 	}
 }
 

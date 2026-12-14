@@ -105,38 +105,6 @@ func TestSelectRouteCandidates_NormalRequest(t *testing.T) {
 	}
 }
 
-func TestSelectRouteCandidates_ClientProtocolDoesNotFilterUpstreamProtocol(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	server := newTestServer(&Server{store: store, channelBalancer: NewSmoothWeightedRR()})
-	ctx := context.Background()
-
-	_, err := store.CreateConfig(ctx, &model.Config{
-		Name:     "gemini-upstream",
-		URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority: 100,
-		Enabled:  true,
-		ModelEntries: []model.ModelEntry{
-			{Model: "gemini-2.5-pro", RedirectModel: ""},
-		},
-	})
-	if err != nil {
-		t.Fatalf("创建测试渠道失败: %v", err)
-	}
-
-	candidates, err := server.selectCandidatesByModelAndClientProtocol(ctx, "gemini-2.5-pro", "openai")
-	if err != nil {
-		t.Fatalf("selectCandidates失败: %v", err)
-	}
-	if len(candidates) != 1 {
-		t.Fatalf("期望1个候选渠道，实际%d个", len(candidates))
-	}
-	if candidates[0].Name != "gemini-upstream" {
-		t.Fatalf("期望命中 Gemini 上游渠道，实际 %s", candidates[0].Name)
-	}
-}
-
 // TestSelectRouteCandidates_CooledDownChannels 测试冷却渠道过滤
 func TestSelectRouteCandidates_CooledDownChannels(t *testing.T) {
 	store, cleanup := setupTestStore(t)
@@ -578,47 +546,10 @@ func TestSelectRouteCandidates_DisabledChannels(t *testing.T) {
 	}
 }
 
-// TestSelectRouteCandidates_PriorityGrouping 测试优先级分组和轮询
-func TestSelectRouteCandidates_PriorityGrouping(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	server := newTestServer(&Server{store: store, channelBalancer: NewSmoothWeightedRR()})
-	ctx := context.Background()
-
-	// 创建相同优先级的多个渠道
-	samePriorityChannels := []*model.Config{
-		{Name: "channel-a", URLs: model.ChannelURLs{{URL: "https://api1.com"}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}}, Enabled: true},
-		{Name: "channel-b", URLs: model.ChannelURLs{{URL: "https://api2.com"}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}}, Enabled: true},
-		{Name: "channel-c", URLs: model.ChannelURLs{{URL: "https://api3.com"}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "test-model", RedirectModel: ""}}, Enabled: true},
-	}
-
-	for _, cfg := range samePriorityChannels {
-		_, err := store.CreateConfig(ctx, cfg)
-		if err != nil {
-			t.Fatalf("创建测试渠道失败: %v", err)
-		}
-	}
-
-	// 查询渠道
-	candidates, err := server.selectCandidatesByModelAndClientProtocol(ctx, "test-model", "")
-	if err != nil {
-		t.Fatalf("selectCandidates失败: %v", err)
-	}
-
-	// 验证所有相同优先级的渠道都被返回
-	if len(candidates) != 3 {
-		t.Errorf("期望3个相同优先级的渠道，实际%d个", len(candidates))
-	}
-
-	// 验证所有渠道优先级相同
-	for i, c := range candidates {
-		if c.Priority != 100 {
-			t.Errorf("渠道%d优先级错误: 期望100，实际%d", i, c.Priority)
-		}
-	}
-}
-
+/**
+ * @brief 验证模型路由的候选渠道不受客户端协议限制。
+ * @param t 测试上下文。
+ */
 func TestSelectCandidates_ClientProtocolDoesNotFilterUpstreamType(t *testing.T) {
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
@@ -627,8 +558,8 @@ func TestSelectCandidates_ClientProtocolDoesNotFilterUpstreamType(t *testing.T) 
 	ctx := context.Background()
 
 	channels := []*model.Config{
-		{Name: "anthropic-channel", URLs: model.ChannelURLs{{URL: "https://anthropic.example.com"}}, Priority: 50, ModelEntries: []model.ModelEntry{{Model: "gpt-4", RedirectModel: ""}}, Enabled: true},
-		{Name: "codex-channel", URLs: model.ChannelURLs{{URL: "https://openai.example.com"}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "gpt-4", RedirectModel: ""}}, Enabled: true},
+		{Name: "anthropic-channel", URLs: model.ChannelURLs{{URL: "https://anthropic.example.com", Protocols: []string{"anthropic"}}}, Priority: 50, ModelEntries: []model.ModelEntry{{Model: "gpt-4", RedirectModel: ""}}, Enabled: true},
+		{Name: "codex-channel", URLs: model.ChannelURLs{{URL: "https://openai.example.com", Protocols: []string{"codex"}}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "gpt-4", RedirectModel: ""}}, Enabled: true},
 	}
 
 	for _, cfg := range channels {
@@ -637,42 +568,22 @@ func TestSelectCandidates_ClientProtocolDoesNotFilterUpstreamType(t *testing.T) 
 		}
 	}
 
-	allCandidates, err := server.selectCandidatesByModelAndClientProtocol(ctx, "gpt-4", "")
-	if err != nil {
-		t.Fatalf("selectCandidates失败: %v", err)
-	}
-	if len(allCandidates) != 2 {
-		t.Fatalf("预期返回2个候选渠道，实际%d个", len(allCandidates))
-	}
-
-	filtered, err := server.selectCandidatesByModelAndClientProtocol(ctx, "gpt-4", "codex")
-	if err != nil {
-		t.Fatalf("selectCandidatesByModelAndClientProtocol失败: %v", err)
-	}
-	if len(filtered) != 2 {
-		t.Fatalf("客户端协议不应过滤上游主协议，返回结果: %+v", filtered)
-	}
-
-	// 保证类型过滤支持大小写输入
-	filteredUpper, err := server.selectCandidatesByModelAndClientProtocol(ctx, "gpt-4", "CODEX")
-	if err != nil {
-		t.Fatalf("selectCandidatesByModelAndClientProtocol(大写)失败: %v", err)
-	}
-	if len(filteredUpper) != 2 {
-		t.Fatalf("客户端协议大小写不应改变候选集合，返回结果: %+v", filteredUpper)
-	}
-
-	// 客户端协议即使与所有上游主协议不同，也不应缩小候选集合。
-	filteredNone, err := server.selectCandidatesByModelAndClientProtocol(ctx, "gpt-4", "gemini")
-	if err != nil {
-		t.Fatalf("selectCandidatesByModelAndClientProtocol(无匹配)失败: %v", err)
-	}
-	if len(filteredNone) != 2 {
-		t.Fatalf("客户端协议不应过滤候选，实际返回%d个", len(filteredNone))
+	for _, clientProtocol := range []string{"codex", "CODEX", "gemini", "openai", ""} {
+		candidates, err := server.selectCandidatesByModelAndClientProtocol(ctx, "gpt-4", clientProtocol)
+		if err != nil {
+			t.Fatalf("selectCandidatesByModelAndClientProtocol(gpt-4, %q) failed: %v", clientProtocol, err)
+		}
+		if len(candidates) != 2 {
+			t.Fatalf("protocol %q returned %d candidates, want 2", clientProtocol, len(candidates))
+		}
 	}
 }
 
-func TestSelectCandidatesByClientProtocol_GeminiClientCanUseAllUpstreamProtocols(t *testing.T) {
+/**
+ * @brief 验证候选渠道不随客户端协议变化，包括没有同协议上游、协议大写和协议为空。
+ * @param t 测试上下文。
+ */
+func TestSelectCandidatesByClientProtocol_DoesNotFilterUpstreamProtocols(t *testing.T) {
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
 
@@ -681,9 +592,9 @@ func TestSelectCandidatesByClientProtocol_GeminiClientCanUseAllUpstreamProtocols
 
 	// 创建不同类型的渠道
 	channels := []*model.Config{
-		{Name: "gemini-channel", URLs: model.ChannelURLs{{URL: "https://gemini.com"}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "gemini-pro", RedirectModel: ""}}, Enabled: true},
-		{Name: "anthropic-channel", URLs: model.ChannelURLs{{URL: "https://api.anthropic.com"}}, Priority: 90, ModelEntries: []model.ModelEntry{{Model: "claude-3", RedirectModel: ""}}, Enabled: true},
-		{Name: "codex-channel", URLs: model.ChannelURLs{{URL: "https://api.openai.com"}}, Priority: 80, ModelEntries: []model.ModelEntry{{Model: "gpt-4", RedirectModel: ""}}, Enabled: true},
+		{Name: "openai-channel", URLs: model.ChannelURLs{{URL: "https://openai.example.com", Protocols: []string{"openai"}}}, Priority: 100, ModelEntries: []model.ModelEntry{{Model: "gpt-4o"}}, Enabled: true},
+		{Name: "anthropic-channel", URLs: model.ChannelURLs{{URL: "https://api.anthropic.com", Protocols: []string{"anthropic"}}}, Priority: 90, ModelEntries: []model.ModelEntry{{Model: "claude-3", RedirectModel: ""}}, Enabled: true},
+		{Name: "codex-channel", URLs: model.ChannelURLs{{URL: "https://api.openai.com", Protocols: []string{"codex"}}}, Priority: 80, ModelEntries: []model.ModelEntry{{Model: "gpt-4", RedirectModel: ""}}, Enabled: true},
 	}
 
 	for _, cfg := range channels {
@@ -693,14 +604,14 @@ func TestSelectCandidatesByClientProtocol_GeminiClientCanUseAllUpstreamProtocols
 		}
 	}
 
-	// 查询Gemini类型渠道
-	candidates, err := server.selectCandidatesByClientProtocol(ctx, "gemini")
-	if err != nil {
-		t.Fatalf("selectCandidatesByClientProtocol失败: %v", err)
-	}
-
-	if len(candidates) != 3 {
-		t.Fatalf("期望全部3个上游协议渠道，实际%d个", len(candidates))
+	for _, clientProtocol := range []string{"gemini", "CODEX", "openai", ""} {
+		candidates, err := server.selectCandidatesByClientProtocol(ctx, clientProtocol)
+		if err != nil {
+			t.Fatalf("selectCandidatesByClientProtocol(%q) failed: %v", clientProtocol, err)
+		}
+		if len(candidates) != 3 {
+			t.Fatalf("protocol %q returned %d candidates, want 3", clientProtocol, len(candidates))
+		}
 	}
 }
 
@@ -1291,88 +1202,6 @@ func TestSelectCandidatesByClientProtocol_AllCooledFallback(t *testing.T) {
 	}
 	if candidates[0].Name != "gemini-cooled" {
 		t.Errorf("Expected gemini-cooled, got %s", candidates[0].Name)
-	}
-}
-
-// TestSelectCandidatesByClientProtocol_ProtocolNormalization 测试协议归一化（大小写）。
-func TestSelectCandidatesByClientProtocol_ProtocolNormalization(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	server := newTestServer(&Server{store: store, channelBalancer: NewSmoothWeightedRR()})
-	ctx := context.Background()
-
-	_, err := store.CreateConfig(ctx, &model.Config{
-		Name: "codex-ch", URLs: model.ChannelURLs{{URL: "https://codex.com"}}, Priority: 100,
-		ModelEntries: []model.ModelEntry{{Model: "gpt-4"}}, Enabled: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateConfig failed: %v", err)
-	}
-
-	// 大写输入应匹配小写存储
-	candidates, err := server.selectCandidatesByClientProtocol(ctx, "CODEX")
-	if err != nil {
-		t.Fatalf("selectCandidatesByClientProtocol failed: %v", err)
-	}
-	if len(candidates) != 1 {
-		t.Fatalf("Expected 1 channel, got %d", len(candidates))
-	}
-	if candidates[0].Name != "codex-ch" {
-		t.Errorf("Expected codex-ch, got %s", candidates[0].Name)
-	}
-}
-
-// TestSelectCandidatesByClientProtocol_EmptyProtocol 测试空协议不会过滤候选。
-func TestSelectCandidatesByClientProtocol_EmptyProtocol(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	server := newTestServer(&Server{store: store, channelBalancer: NewSmoothWeightedRR()})
-	ctx := context.Background()
-
-	// 创建一个普通渠道。
-	_, err := store.CreateConfig(ctx, &model.Config{
-		Name: "default-ch", URLs: model.ChannelURLs{{URL: "https://default.com"}}, Priority: 100,
-		ModelEntries: []model.ModelEntry{{Model: "claude"}}, Enabled: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateConfig failed: %v", err)
-	}
-
-	// 空客户端协议不会过滤候选。
-	candidates, err := server.selectCandidatesByClientProtocol(ctx, "")
-	if err != nil {
-		t.Fatalf("selectCandidatesByClientProtocol failed: %v", err)
-	}
-	if len(candidates) != 1 {
-		t.Fatalf("Expected 1 enabled channel, got %d", len(candidates))
-	}
-}
-
-func TestSelectCandidatesByClientProtocol_WithoutNativeUpstreamStillRoutes(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	server := newTestServer(&Server{store: store, channelBalancer: NewSmoothWeightedRR()})
-	ctx := context.Background()
-
-	// 只创建 anthropic 渠道
-	_, err := store.CreateConfig(ctx, &model.Config{
-		Name: "anthropic-only", URLs: model.ChannelURLs{{URL: "https://a.com"}}, Priority: 100,
-		ModelEntries: []model.ModelEntry{{Model: "claude"}}, Enabled: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateConfig failed: %v", err)
-	}
-
-	// 没有 Gemini 主协议渠道也不影响 Gemini 客户端使用模型兼容渠道。
-	candidates, err := server.selectCandidatesByClientProtocol(ctx, "gemini")
-	if err != nil {
-		t.Fatalf("selectCandidatesByClientProtocol failed: %v", err)
-	}
-	if len(candidates) != 1 || candidates[0].Name != "anthropic-only" {
-		t.Errorf("Expected anthropic channel for Gemini client, got %+v", candidates)
 	}
 }
 

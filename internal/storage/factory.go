@@ -59,19 +59,13 @@ func NewStore() (Store, error) {
 	}
 
 	enableHybrid := os.Getenv("CCLOAD_ENABLE_SQLITE_REPLICA") == "1"
-	primaryName := "PostgreSQL"
+	primaryName, primaryDSN, createPrimary := "PostgreSQL", pgDSN, createPostgresStore
 	if mysqlDSN != "" {
-		primaryName = "MySQL"
+		primaryName, primaryDSN, createPrimary = "MySQL", mysqlDSN, createMySQLStore
 	}
 
 	if !enableHybrid {
-		var primary *sqlstore.SQLStore
-		var err error
-		if mysqlDSN != "" {
-			primary, err = createMySQLStore(mysqlDSN)
-		} else {
-			primary, err = createPostgresStore(pgDSN)
-		}
+		primary, err := createPrimary(primaryDSN)
 		if err != nil {
 			return nil, fmt.Errorf("%s 初始化失败: %w", primaryName, err)
 		}
@@ -102,12 +96,7 @@ func NewStore() (Store, error) {
 	}
 
 	logDays := getLogSyncDays()
-	var primary *sqlstore.SQLStore
-	if mysqlDSN != "" {
-		primary, err = createMySQLStore(mysqlDSN)
-	} else {
-		primary, err = createPostgresStore(pgDSN)
-	}
+	primary, err := createPrimary(primaryDSN)
 	if err != nil {
 		_ = sqlite.Close()
 		return nil, fmt.Errorf("%s 初始化失败: %w", primaryName, err)
@@ -219,100 +208,65 @@ func sqliteFileHasData(path string) bool {
 	return err == nil && info.Size() > 0
 }
 
-type primaryStoreInitializer func(context.Context) error
-
-// openMySQLStore 创建连接池，并将 Ping 与迁移作为独立初始化步骤返回。
-func openMySQLStore(dsn string) (*sqlstore.SQLStore, primaryStoreInitializer, error) {
-	if dsn == "" {
-		return nil, nil, fmt.Errorf("MySQL DSN不能为空")
-	}
-
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("打开MySQL连接失败: %w", err)
-	}
-
-	// 连接池配置
-	db.SetMaxOpenConns(config.SQLiteMaxOpenConnsFile * 2) // MySQL可以更高并发
-	db.SetMaxIdleConns(config.SQLiteMaxIdleConnsFile * 2)
-	db.SetConnMaxLifetime(config.SQLiteConnMaxLifetime)
-
-	store := sqlstore.NewSQLStore(db, "mysql")
-	initialize := func(ctx context.Context) error {
-		pingCtx, pingCancel := context.WithTimeout(ctx, config.StartupDBPingTimeout)
-		err := db.PingContext(pingCtx)
-		pingCancel()
-		if err != nil {
-			return fmt.Errorf("MySQL连接测试失败（超时%v）: %w", config.StartupDBPingTimeout, err)
-		}
-		migrateCtx, migrateCancel := context.WithTimeout(ctx, config.StartupMigrationTimeout)
-		err = migrateMySQL(migrateCtx, db)
-		migrateCancel()
-		if err != nil {
-			return fmt.Errorf("MySQL迁移失败（超时%v）: %w", config.StartupMigrationTimeout, err)
-		}
-		return nil
-	}
-	return store, initialize, nil
-}
-
-// createMySQLStore creates and fully initializes a primary-only or bootstrap store.
+/**
+ * @brief 按 MySQL 方言创建并迁移主库。
+ * @param dsn MySQL 连接串
+ * @return 初始化完成的主库，失败时为 nil，使用后须 Close
+ * @return 连接串为空、连接失败或迁移失败时返回错误
+ */
 func createMySQLStore(dsn string) (*sqlstore.SQLStore, error) {
-	store, initialize, err := openMySQLStore(dsn)
-	if err != nil {
-		return nil, err
-	}
-	if err := initialize(context.Background()); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	return store, nil
+	return createPrimaryStore(dsn, "MySQL", "mysql", "mysql", migrateMySQL)
 }
 
-func openPostgresStore(dsn string) (*sqlstore.SQLStore, primaryStoreInitializer, error) {
+/**
+ * @brief 通过 pgx 连接并按 PostgreSQL 方言迁移主库。
+ * @param dsn PostgreSQL 连接串
+ * @return 初始化完成的主库，失败时为 nil，使用后须 Close
+ * @return 连接串为空、连接失败或迁移失败时返回错误
+ */
+func createPostgresStore(dsn string) (*sqlstore.SQLStore, error) {
+	return createPrimaryStore(dsn, "PostgreSQL", "pgx", "postgres", migratePostgres)
+}
+
+/**
+ * @brief 创建主库连接池，连接检查与迁移分别计时，任一步失败时关闭连接池。
+ * @param dsn 数据库连接串
+ * @param name 错误信息中的数据库名称
+ * @param driver database/sql 注册的驱动名
+ * @param dialect 存储层识别的 SQL 方言名
+ * @param migrateSchema 对应方言的迁移入口
+ * @return 初始化完成的主库，失败时为 nil，使用后须 Close
+ * @return 连接串为空时返回错误，连接或迁移失败时包装底层错误
+ */
+func createPrimaryStore(dsn, name, driver, dialect string, migrateSchema func(context.Context, *sql.DB) error) (*sqlstore.SQLStore, error) {
 	if dsn == "" {
-		return nil, nil, fmt.Errorf("PostgreSQL DSN不能为空")
+		return nil, fmt.Errorf("%s DSN不能为空", name)
 	}
 
-	db, err := sql.Open("pgx", dsn)
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return nil, nil, fmt.Errorf("打开PostgreSQL连接失败: %w", err)
+		return nil, fmt.Errorf("打开%s连接失败: %w", name, err)
 	}
-
 	db.SetMaxOpenConns(config.SQLiteMaxOpenConnsFile * 2)
 	db.SetMaxIdleConns(config.SQLiteMaxIdleConnsFile * 2)
 	db.SetConnMaxLifetime(config.SQLiteConnMaxLifetime)
 
-	store := sqlstore.NewSQLStore(db, "postgres")
-	initialize := func(ctx context.Context) error {
-		pingCtx, pingCancel := context.WithTimeout(ctx, config.StartupDBPingTimeout)
-		err := db.PingContext(pingCtx)
-		pingCancel()
-		if err != nil {
-			return fmt.Errorf("PostgreSQL连接测试失败（超时%v）: %w", config.StartupDBPingTimeout, err)
-		}
-		migrateCtx, migrateCancel := context.WithTimeout(ctx, config.StartupMigrationTimeout)
-		err = migratePostgres(migrateCtx, db)
-		migrateCancel()
-		if err != nil {
-			return fmt.Errorf("PostgreSQL迁移失败（超时%v）: %w", config.StartupMigrationTimeout, err)
-		}
-		return nil
-	}
-	return store, initialize, nil
-}
-
-// createPostgresStore 创建并完成 PostgreSQL 初始化。
-func createPostgresStore(dsn string) (*sqlstore.SQLStore, error) {
-	store, initialize, err := openPostgresStore(dsn)
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), config.StartupDBPingTimeout)
+	err = db.PingContext(pingCtx)
+	pingCancel()
 	if err != nil {
-		return nil, err
+		_ = db.Close()
+		return nil, fmt.Errorf("%s连接测试失败（超时%v）: %w", name, config.StartupDBPingTimeout, err)
 	}
-	if err := initialize(context.Background()); err != nil {
-		_ = store.Close()
-		return nil, err
+
+	migrateCtx, migrateCancel := context.WithTimeout(context.Background(), config.StartupMigrationTimeout)
+	err = migrateSchema(migrateCtx, db)
+	migrateCancel()
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%s迁移失败（超时%v）: %w", name, config.StartupMigrationTimeout, err)
 	}
-	return store, nil
+	return sqlstore.NewSQLStore(db, dialect), nil
 }
 
 // CreatePostgresStoreForTest 直接创建 PostgreSQL 存储实例（测试辅助）

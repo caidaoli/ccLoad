@@ -2037,16 +2037,6 @@ test('Escape closes the reasoning modal even when focus left the modal', async (
   assert.equal(page.inputs.reasoning_auto.value, original);
 });
 
-test('reasoning decision models come from the server list and keep a stored model the server no longer lists', async (t) => {
-  const page = await loadReasoningPage(t, { ...reasoningConfigured, decision_model: 'retired-judge' }, {
-    reasoningDecisionModels: ['judge', 'other-judge']
-  });
-  await page.openReasoning();
-  const select = page.reasoningField('reasoningDecisionModel');
-  assert.deepEqual(select.options.map(option => option.value), ['', 'retired-judge', 'judge', 'other-judge']);
-  assert.equal(select.value, 'retired-judge');
-});
-
 test('reasoning decision model is required when enabled and can change across channels', async (t) => {
   const page = await loadReasoningPage(t);
   await page.openReasoning();
@@ -2059,11 +2049,13 @@ test('reasoning decision model is required when enabled and can change across ch
   assert.deepEqual(JSON.parse(page.inputs.reasoning_auto.value), { ...reasoningConfigured, decision_model: 'other-judge' });
 });
 
-test('reasoning preserves a stored decision model absent from enabled channels and saves without a channel ID', async (t) => {
-  const page = await loadReasoningPage(t, { ...reasoningConfigured, decision_channel_id: 99, decision_model: 'retired-judge' });
+test('reasoning lists server decision models, keeps the stored choice and saves without a channel ID', async (t) => {
+  const page = await loadReasoningPage(t, { ...reasoningConfigured, decision_channel_id: 99, decision_model: 'retired-judge' }, {
+    reasoningDecisionModels: ['new-judge']
+  });
   await page.openReasoning();
   const select = page.reasoningField('reasoningDecisionModel');
-  assert.deepEqual(select.options.map(option => option.value), ['', 'retired-judge', 'judge', 'other-judge']);
+  assert.deepEqual(select.options.map(option => option.value), ['', 'retired-judge', 'new-judge']);
   assert.equal(select.value, 'retired-judge');
   assert.equal(page.hasUnsavedChanges(), false);
   page.editReasoningField('timeout_ms', 3);

@@ -55,50 +55,6 @@ func BenchmarkSmoothWeightedRRSelectWithCooldownInPlace3000(b *testing.B) {
 	}
 }
 
-func TestSmoothWeightedRR_ExactDistribution(t *testing.T) {
-	// 测试平滑加权轮询的精确分布
-	// 权重 A:3, B:1，期望严格的 3:1 分布
-
-	rr := NewSmoothWeightedRR()
-
-	iterations := 100
-	firstPositionCount := make(map[string]int)
-
-	for range iterations {
-		channels := []*modelpkg.Config{
-			{ID: 1, Name: "channel-A", Priority: 10, KeyCount: 3},
-			{ID: 2, Name: "channel-B", Priority: 10, KeyCount: 1},
-		}
-		weights := []int{3, 1}
-
-		result := rrSelect(rr, channels, weights)
-		firstPositionCount[result[0].Name]++
-	}
-
-	ratioA := float64(firstPositionCount["channel-A"]) / float64(iterations) * 100
-	ratioB := float64(firstPositionCount["channel-B"]) / float64(iterations) * 100
-
-	t.Logf("[STATS] 平滑加权轮询统计（%d次）:", iterations)
-	t.Logf("  - channel-A (权重3) 首位: %d次 (%.1f%%), 期望75%%",
-		firstPositionCount["channel-A"], ratioA)
-	t.Logf("  - channel-B (权重1) 首位: %d次 (%.1f%%), 期望25%%",
-		firstPositionCount["channel-B"], ratioB)
-
-	// 平滑加权轮询是确定性的，应该精确匹配
-	// 100次中：A应该75次，B应该25次
-	expectedA := 75
-	expectedB := 25
-
-	if firstPositionCount["channel-A"] != expectedA {
-		t.Errorf("平滑加权轮询分布错误: channel-A出现%d次，期望%d次",
-			firstPositionCount["channel-A"], expectedA)
-	}
-	if firstPositionCount["channel-B"] != expectedB {
-		t.Errorf("平滑加权轮询分布错误: channel-B出现%d次，期望%d次",
-			firstPositionCount["channel-B"], expectedB)
-	}
-}
-
 func TestSmoothWeightedRR_SequencePattern(t *testing.T) {
 	// 验证 Nginx 平滑加权轮询的序列模式
 	// 权重 A:3, B:1 的序列应该是: A, A, B, A, A, A, B, A...（平滑分布）

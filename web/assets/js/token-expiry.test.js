@@ -15,22 +15,13 @@ function withTimezone(timezone, fn) {
   }
 }
 
-test('stored token expiry is displayed in the browser local timezone', () => {
-  withTimezone('Asia/Shanghai', () => {
-    const expiresAt = Date.UTC(2026, 7, 13, 16, 1, 37, 456);
-    const controlValue = TokenExpiry.formatDateTimeLocal(expiresAt);
-
-    assert.equal(controlValue, '2026-08-14T00:01');
-  });
-});
-
-test('unchanged custom expiry is omitted from the update payload', () => {
+test('stored token expiry is displayed in local time and omitted from an unchanged update', () => {
   withTimezone('Asia/Shanghai', () => {
     const expiresAt = Date.UTC(2026, 7, 13, 16, 1, 37, 456);
     const controlValue = TokenExpiry.formatDateTimeLocal(expiresAt);
     const parsedValue = new Date(controlValue).getTime();
 
-    assert.notEqual(parsedValue, expiresAt);
+    assert.equal(controlValue, '2026-08-14T00:01');
     assert.deepEqual(TokenExpiry.buildUpdatePayload(
       { type: 'custom', value: controlValue },
       { type: 'custom', value: controlValue },

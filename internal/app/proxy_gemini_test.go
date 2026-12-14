@@ -601,9 +601,14 @@ func TestProxyGemini_CodexModelsOnlyResponsesCapable(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 OpenAI 和 Gemini 模型列表的响应与模型可见性。
+ * @param t 测试上下文。
+ */
 func TestProxyGemini_ListModelsHandlers(t *testing.T) {
 	server, store, cleanup := setupAdminTestServer(t)
 	defer cleanup()
+	server.concurrencySem = make(chan struct{}, 1)
 
 	ctx := context.Background()
 
@@ -698,7 +703,7 @@ func TestProxyGemini_ListModelsHandlers(t *testing.T) {
 	t.Run("handleListGeminiModels", func(t *testing.T) {
 		c, w := newTestContext(t, newRequest(http.MethodGet, "/v1beta/models", nil))
 
-		server.handleListGeminiModels(c)
+		server.HandleProxyRequest(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
 		}
@@ -733,7 +738,7 @@ func TestProxyGemini_ListModelsHandlers(t *testing.T) {
 	t.Run("handleListOpenAIModels", func(t *testing.T) {
 		c, w := newTestContext(t, newRequest(http.MethodGet, "/v1/models", nil))
 
-		server.handleListOpenAIModels(c)
+		server.HandleProxyRequest(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
 		}

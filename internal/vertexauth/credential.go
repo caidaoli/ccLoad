@@ -81,16 +81,6 @@ func ParseCredential(raw []byte) (*Credential, error) {
 	return credential, nil
 }
 
-// IsCredentialType reports whether a credential file's type field belongs to Vertex.
-func IsCredentialType(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case ChannelType, serviceAccountType:
-		return true
-	default:
-		return false
-	}
-}
-
 // Normalize validates the credential and canonicalizes it in place.
 func (c *Credential) Normalize() error {
 	serviceAccount, err := NormalizeServiceAccountMap(c.ServiceAccount)

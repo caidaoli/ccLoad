@@ -491,13 +491,6 @@ func (s *Service) loadCodeAssist(ctx context.Context, accessToken string) ([]byt
 	return body, nil
 }
 
-// FetchPaidTier returns the current paid subscription tier from the daily
-// loadCodeAssist endpoint. A missing paidTier means the account has no paid tier.
-func (s *Service) FetchPaidTier(ctx context.Context, accessToken string) (*PaidTier, error) {
-	tier, _, err := s.FetchSubscription(ctx, accessToken)
-	return tier, err
-}
-
 /**
  * @brief Fetches the paid tier and Google One AI credit snapshot from loadCodeAssist.
  * @param ctx Request context.

@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,204 +13,75 @@ import (
 	"ccLoad/internal/util"
 )
 
-// TestAuthErrorInitialCooldown 验证401/403错误的初始冷却时间为5分钟
-func TestAuthErrorInitialCooldown(t *testing.T) {
-	tests := []struct {
-		name           string
-		statusCode     int
-		expectedMinDur time.Duration
-		expectedMaxDur time.Duration
-	}{
-		{
-			name:           "401未认证错误-初始冷却5分钟",
-			statusCode:     401,
-			expectedMinDur: 5 * time.Minute,
-			expectedMaxDur: 5 * time.Minute,
-		},
-		{
-			name:           "403禁止访问错误-初始冷却5分钟",
-			statusCode:     403,
-			expectedMinDur: 5 * time.Minute,
-			expectedMaxDur: 5 * time.Minute,
-		},
-		{
-			name:           "429限流错误-初始冷却1分钟",
-			statusCode:     429,
-			expectedMinDur: time.Minute,
-			expectedMaxDur: time.Minute,
-		},
-		{
-			name:           "500服务器错误-初始冷却2分钟",
-			statusCode:     500,
-			expectedMinDur: 2 * time.Minute,
-			expectedMaxDur: 2 * time.Minute,
-		},
+/**
+ * @brief 验证渠道与独立多 Key 渠道的冷却时长、持久化截止时间及退避上限一致。
+ * @param t 测试上下文
+ */
+func TestChannelAndKeyCooldown(t *testing.T) {
+	store, err := storage.CreateSQLiteStore(t.TempDir() + "/cooldown.db")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer func() { _ = store.Close() }()
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// 创建临时测试数据库
-			store, cleanup := setupSQLiteTestStore(t)
-			defer cleanup()
-
-			ctx := context.Background()
-			now := time.Now()
-
-			// 创建测试渠道
-			cfg := &model.Config{
-				Name:    "test-channel",
-				URLs:    model.ChannelURLs{{URL: "https://api.example.com"}},
-				Enabled: true,
+	for _, tc := range []struct {
+		status    int
+		durations []time.Duration
+	}{
+		{401, []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute}},
+		{403, []time.Duration{5 * time.Minute}},
+		{429, []time.Duration{time.Minute}},
+		{500, []time.Duration{2 * time.Minute}},
+		{502, []time.Duration{2 * time.Minute}},
+	} {
+		status := strconv.Itoa(tc.status)
+		t.Run(status, func(t *testing.T) {
+			ctx := t.Context()
+			createChannel := func(name string) int64 {
+				t.Helper()
+				cfg, err := store.CreateConfig(ctx, &model.Config{
+					Name:    name + "-" + status,
+					URLs:    model.ChannelURLs{{URL: "https://api.example.com"}},
+					Enabled: true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cfg.ID
 			}
-			created, err := store.CreateConfig(ctx, cfg)
-			if err != nil {
-				t.Fatalf("创建测试渠道失败: %v", err)
-			}
-
-			// 触发首次错误冷却
-			duration, err := store.BumpChannelCooldown(ctx, created.ID, now, tt.statusCode)
-			if err != nil {
-				t.Fatalf("BumpCooldownOnError失败: %v", err)
-			}
-
-			// 验证冷却时长
-			if duration < tt.expectedMinDur || duration > tt.expectedMaxDur {
-				t.Errorf("状态码%d的初始冷却时间错误: 期望%v，实际%v",
-					tt.statusCode, tt.expectedMinDur, duration)
-			}
-
-			// 验证数据库中的冷却截止时间
-			until, exists := getChannelCooldownUntil(ctx, store, created.ID)
-			if !exists {
-				t.Fatal("冷却记录不存在")
+			channelID := createChannel("channel")
+			keyChannelID := createChannel("key")
+			if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{
+				{ChannelID: keyChannelID, KeyIndex: 0, APIKey: "first", KeyStrategy: model.KeyStrategySequential},
+				{ChannelID: keyChannelID, KeyIndex: 1, APIKey: "second", KeyStrategy: model.KeyStrategySequential},
+			}); err != nil {
+				t.Fatal(err)
 			}
 
-			actualDuration := until.Sub(now)
-			tolerance := 1 * time.Second // 允许1秒误差（考虑测试执行耗时）
-
-			if actualDuration < tt.expectedMinDur-tolerance || actualDuration > tt.expectedMaxDur+tolerance {
-				t.Errorf("数据库冷却时间错误: 期望%v，实际%v",
-					tt.expectedMinDur, actualDuration)
+			now := time.Now().Truncate(time.Second)
+			for i, want := range tc.durations {
+				channelDuration, err := store.BumpChannelCooldown(ctx, channelID, now, tc.status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				keyDuration, err := store.BumpKeyCooldown(ctx, keyChannelID, 0, now, tc.status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if channelDuration != want || keyDuration != want {
+					t.Fatalf("第%d次冷却时长，渠道=%v，Key=%v，期望=%v", i+1, channelDuration, keyDuration, want)
+				}
+				until := now.Add(want)
+				if got, ok := getChannelCooldownUntil(ctx, store, channelID); !ok || !got.Equal(until) {
+					t.Fatalf("第%d次渠道冷却截止时间=%v，期望=%v", i+1, got, until)
+				}
+				if got, ok := getKeyCooldownUntil(ctx, store, keyChannelID, 0); !ok || !got.Equal(until) {
+					t.Fatalf("第%d次 Key 冷却截止时间=%v，期望=%v", i+1, got, until)
+				}
+				now = until.Add(time.Second)
 			}
-
-			t.Logf("[INFO] 状态码%d: 初始冷却时间=%v（期望%v）",
-				tt.statusCode, duration, tt.expectedMinDur)
 		})
 	}
-}
-
-// TestAuthErrorExponentialBackoff 验证401/403错误的指数退避机制
-func TestAuthErrorExponentialBackoff(t *testing.T) {
-	store, cleanup := setupSQLiteTestStore(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	now := time.Now()
-
-	// 创建测试渠道
-	cfg := &model.Config{
-		Name:    "test-channel-backoff",
-		URLs:    model.ChannelURLs{{URL: "https://api.example.com"}},
-		Enabled: true,
-	}
-	created, err := store.CreateConfig(ctx, cfg)
-	if err != nil {
-		t.Fatalf("创建测试渠道失败: %v", err)
-	}
-
-	// 预期的退避序列：5min -> 10min -> 20min -> 30min (上限)
-	expectedSequence := []time.Duration{
-		5 * time.Minute,  // 首次401错误
-		10 * time.Minute, // 第二次错误（5min * 2）
-		20 * time.Minute, // 第三次错误（10min * 2）
-		30 * time.Minute, // 第四次错误（20min * 2，但达到上限）
-		30 * time.Minute, // 第五次错误（保持上限）
-	}
-
-	for i, expected := range expectedSequence {
-		// 触发401错误
-		duration, err := store.BumpChannelCooldown(ctx, created.ID, now, 401)
-		if err != nil {
-			t.Fatalf("第%d次BumpCooldownOnError失败: %v", i+1, err)
-		}
-
-		// 验证冷却时长
-		tolerance := 100 * time.Millisecond
-		if duration < expected-tolerance || duration > expected+tolerance {
-			t.Errorf("第%d次错误的冷却时间错误: 期望%v，实际%v",
-				i+1, expected, duration)
-		}
-
-		t.Logf("[INFO] 第%d次401错误: 冷却时间=%v（期望%v）",
-			i+1, duration, expected)
-
-		// 更新now模拟时间推移（否则会被当作同一次错误）
-		now = now.Add(expected + 1*time.Second)
-	}
-}
-
-// TestKeyLevelAuthErrorCooldown 验证Key级别的401/403错误冷却
-func TestKeyLevelAuthErrorCooldown(t *testing.T) {
-	store, cleanup := setupSQLiteTestStore(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	now := time.Now()
-
-	// 创建多Key渠道
-	cfg := &model.Config{
-		Name:    "multi-key-channel",
-		URLs:    model.ChannelURLs{{URL: "https://api.example.com"}},
-		Enabled: true,
-	}
-	created, err := store.CreateConfig(ctx, cfg)
-	if err != nil {
-		t.Fatalf("创建测试渠道失败: %v", err)
-	}
-
-	// 创建3个API Keys
-	keyNames := []string{"sk-key1", "sk-key2", "sk-key3"}
-	keys := make([]*model.APIKey, len(keyNames))
-	for i, key := range keyNames {
-		keys[i] = &model.APIKey{
-			ChannelID:   created.ID,
-			KeyIndex:    i,
-			APIKey:      key,
-			KeyStrategy: model.KeyStrategySequential,
-		}
-	}
-	if err = store.CreateAPIKeysBatch(ctx, keys); err != nil {
-		t.Fatalf("批量创建API Keys失败: %v", err)
-	}
-
-	// 测试Key 0的401错误冷却
-	duration, err := store.BumpKeyCooldown(ctx, created.ID, 0, now, 401)
-	if err != nil {
-		t.Fatalf("BumpKeyCooldownOnError失败: %v", err)
-	}
-
-	// 验证初始冷却时间为5分钟
-	expectedDuration := 5 * time.Minute
-	tolerance := 1 * time.Second // 允许1秒误差（考虑测试执行耗时）
-	if duration < expectedDuration-tolerance || duration > expectedDuration+tolerance {
-		t.Errorf("Key级401错误初始冷却时间错误: 期望%v，实际%v",
-			expectedDuration, duration)
-	}
-
-	// 验证数据库中的Key冷却记录
-	until, exists := getKeyCooldownUntil(ctx, store, created.ID, 0)
-	if !exists {
-		t.Fatal("Key冷却记录不存在")
-	}
-
-	actualDuration := until.Sub(now)
-	if actualDuration < expectedDuration-tolerance || actualDuration > expectedDuration+tolerance {
-		t.Errorf("数据库Key冷却时间错误: 期望%v，实际%v",
-			expectedDuration, actualDuration)
-	}
-
-	t.Logf("[INFO] Key级401错误: 初始冷却时间=%v（期望%v）",
-		duration, expectedDuration)
 }
 
 // TestMixedErrorCodesCooldown 验证不同错误码混合场景的冷却行为
@@ -450,8 +322,6 @@ func TestRaceConditionDetection(t *testing.T) {
 	t.Log("[INFO] 竞态检测测试通过（使用 go test -race 运行以检测竞态条件）")
 }
 
-// setupAuthErrorTestStore 创建临时测试数据库（专用于认证错误测试）
-// setupSQLiteTestStore 见 test_store_helpers_test.go
 // getChannelCooldownUntil 获取渠道冷却截止时间（测试辅助函数）
 func getChannelCooldownUntil(ctx context.Context, store storage.Store, channelID int64) (time.Time, bool) {
 	cfg, err := store.GetConfig(ctx, channelID)

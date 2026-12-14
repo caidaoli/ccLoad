@@ -2429,35 +2429,25 @@ test('model submit payload includes disabled state', () => {
   ]);
 });
 
-test('model rows keep channel pricing through fetch merge and submit', () => {
-  const previousWindow = global.window;
-  global.window = { ChannelModelPricing: require('./channels-model-pricing.js') };
-  try {
-    const { areModelRowsEqual, collectModelsForSubmit, mergeModelRowsWithFetchedModels } = loadChannelsModals();
-    const pricing = { input_price: 1, output_price: 2 };
-    const merged = mergeModelRowsWithFetchedModels([{ model: 'priced', pricing }], [{ model: 'priced' }, { model: 'fresh' }]);
-    assert.deepEqual(collectModelsForSubmit(merged.rows), [
-      { model: 'fresh', redirect_model: 'fresh', disabled: false },
-      { model: 'priced', redirect_model: '', disabled: false, pricing }
-    ]);
-    assert.equal(areModelRowsEqual(merged.rows, merged.rows.map(row => ({ ...row, pricing: null }))), false);
-  } finally {
-    global.window = previousWindow;
-  }
-});
-
 test('fetch merge keeps both targets in one model group with their state and price', () => {
   const previousWindow = global.window;
   global.window = { ChannelModelPricing: require('./channels-model-pricing.js') };
   try {
-    const { collectModelsForSubmit, mergeModelRowsWithFetchedModels } = loadChannelsModals();
+    const { areModelRowsEqual, collectModelsForSubmit, mergeModelRowsWithFetchedModels } = loadChannelsModals();
     const current = [
       { model: 'auto', redirect_model: 'target-b', disabled: true, pricing: { input_price: 1, output_price: 2 } },
-      { model: 'auto', redirect_model: 'target-a', disabled: false, pricing: { input_price: 3, output_price: 4 } }
+      { model: 'auto', redirect_model: 'target-a', disabled: false, pricing: { input_price: 3, output_price: 4 } },
+      { model: 'priced', redirect_model: '', disabled: false, pricing: { input_price: 5, output_price: 6 } }
     ];
-    const merged = mergeModelRowsWithFetchedModels(current, [{ model: 'AUTO' }, { model: 'fresh' }]);
+    const merged = mergeModelRowsWithFetchedModels(current, [{ model: 'AUTO' }, { model: 'priced' }, { model: 'fresh' }]);
     assert.equal(merged.added, 1);
-    assert.deepEqual(collectModelsForSubmit(merged.rows).filter(row => row.model === 'auto'), current);
+    assert.deepEqual(collectModelsForSubmit(merged.rows), [
+      current[0],
+      current[1],
+      { model: 'fresh', redirect_model: 'fresh', disabled: false },
+      current[2]
+    ]);
+    assert.equal(areModelRowsEqual(merged.rows, merged.rows.map(row => ({ ...row, pricing: null }))), false);
   } finally {
     global.window = previousWindow;
   }
