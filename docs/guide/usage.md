@@ -200,17 +200,17 @@ System setting `model_multimodal_fallback` maps non-vision models to fallback mo
 
 ## Privacy Redaction
 
+Open **Settings → Privacy redaction**, next to **Dynamic reasoning effort**. Masking is off by default. Enable it, select **Apply to settings** to validate the draft, then **Save All Changes** to put it into effect immediately without restarting.
+
+- **Basic rules** has group switches for **Keys and passwords** (such as API keys, private keys, and JWTs) and **Personal information** (such as email addresses, Chinese mobile and ID numbers, and bank cards). Choose whether to redact or block each detected type. Extended types with independent detection can also be turned off. Home-directory usernames and `user@host` have separate detection switches and share the same action for username matches. Hostname matches have their own action. The allow list matches whole values case-insensitively and exempts them from both redaction and blocking.
+- **Custom rules** lets you configure the word list and prefix or RE2 rules. Set an action for the word list and for each custom type. All rules that produce the same type share its blocking action, including built-in rules.
+- **Test preview** uses the draft as if privacy redaction were enabled, even before you apply it. This ccLoad instance processes the sample locally to show the blocking decision, redacted text, and replaced values. The editor keeps the sample in memory, reruns it when you return to the tab, and clears it when you close the editor.
+
+Matches are redacted by default. A match set to block stops the outbound request. HTTP requests return 400, and the admin log records the rejection without a channel. The error and log list the blocked types in the first matching text or tool result, without the original values. For example, `request blocked by privacy policy: PRIVATE_KEY, API_KEY`. Clients can see custom type names, so keep sensitive information out of those names. If a type selected for blocking can no longer be detected, the editor flags it. Restore a rule that can detect it or remove the invalid blocking action before applying. English password fields use `SECRET`. Connection string passwords and Chinese, Japanese, and Korean password labels use `PASSWORD`.
+
+Custom words and rules work independently of the two built-in switches. The word list supports case-insensitive and whole-word matching. To import rules, paste a JSON array, one prefix per line, or tab-separated rows with the type, `prefix` or `regex`, and the pattern. Preview the additions and skipped duplicates, append them to the draft, then apply and save. Copy the rules as JSON to export them.
+
 Each **API Token** follows the global switch by default. Force masking on to use the configured rules even when global masking is off. **Forcing it off skips both masking and blocking for new content.** Existing mappings can still restore replies. Changes apply to subsequent requests and WebSocket turns.
-
-By default, matches are replaced. Select types to block outbound requests when an enabled rule matches. HTTP requests then return 400, and the admin log records the rejection without a channel. Only types produced by enabled detection can be selected; for example, `WORD` requires a non-empty word list. Exact values on the allow list are exempt. The sample dialog shows both the blocking decision and a masked preview. Password fields in English use `SECRET`. Connection string passwords and Chinese, Japanese, and Korean password labels use `PASSWORD`.
-
-To import custom rules, paste a JSON array, one prefix per line, or tab-separated rows with the type, `prefix` or `regex`, and the pattern. Validate and preview the additions and skipped duplicates, append them to the draft, then apply and save. Copy the rules as JSON to export them.
-
-Open **Settings → Privacy redaction**, next to **Dynamic reasoning effort**. Masking is off by default. Enable it, apply the dialog (the server validates the rules on apply and the dialog shows any error), then save all changes; the setting takes effect immediately without restarting.
-
-Click **Test** next to **Reset to default** at the bottom of the dialog to open a test dialog, paste sample text, and see what the upstream would receive under the dialog's current settings (including unapplied changes, treated as enabled), plus each replaced value. The sample is not saved or sent upstream, and closing the test dialog clears the input and results.
-
-The dialog contains built-in secret/password detection, optional personal-data categories, custom words (case-insensitive or whole-word matching), prefix/RE2 rules, and an allow list. Custom words and rules work independently of the secret and personal-data switches. Common API keys, private keys, JWTs, connection-string passwords, emails, Chinese mobile/identity numbers, bank cards, and optional identity/network categories are supported.
 
 Matched text becomes a stable placeholder before being sent upstream and is restored in HTTP, SSE, and Responses WebSocket replies. Reversible mappings are isolated by caller API token and held only in this process. Existing mappings continue restoring replies after masking is disabled; they expire after 24 idle hours or a process restart. When mapping capacity is full, values unused for over an hour are evicted, least recently used first; if capacity is still insufficient, the request is rejected rather than sent in clear. A client must replay full history if hidden upstream history still references placeholders that are no longer mapped.
 

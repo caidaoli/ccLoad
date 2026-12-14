@@ -1228,7 +1228,7 @@ func TestPrivacyTokenPolicyAndBlocking(t *testing.T) {
 			w := doProxyRequest(t, env.engine, "/v1/chat/completions", body, map[string]string{"Authorization": "Bearer privacy-client-" + mode})
 			if mode == model.TokenPrivacyModeOn || mode == model.TokenPrivacyModeInherit && enabled {
 				message := gjson.GetBytes(w.Body.Bytes(), "error").Str
-				if w.Code != http.StatusBadRequest || message != privacy.ErrBlocked.Error() || calls.Load() != before {
+				if w.Code != http.StatusBadRequest || message != "request blocked by privacy policy: WORD" || calls.Load() != before {
 					t.Fatalf("enabled=%t mode=%q, expected local block, got %d %s", enabled, mode, w.Code, w.Body)
 				}
 			} else if w.Code != http.StatusOK || calls.Load() != before+1 {
@@ -1238,6 +1238,32 @@ func TestPrivacyTokenPolicyAndBlocking(t *testing.T) {
 	}
 	if metrics := readPrivacyRuntime(t, env.server); metrics.BlockedRequests != 3 || metrics.MaskedRequests != 0 {
 		t.Fatalf("unexpected privacy metrics: %+v", metrics)
+	}
+}
+
+/**
+ * @brief 多类型拦截沿用 Claude 错误格式，响应和日志仅展示命中类型。
+ * @param t 测试上下文。
+ */
+func TestPrivacyBlockReportsKinds(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	upstream := privacyCompletionServer(t, func() int {
+		calls.Add(1)
+		return http.StatusOK
+	})
+	config := `{"enabled":true,"words":["private-project"],"rules":[{"kind":"ACCOUNT","prefix":"acct_"}],"block_kinds":["ACCOUNT","WORD"]}`
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-block", upstreamProtocol: "anthropic", models: "claude-test"}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: config})
+	body := json.RawMessage(`{"model":"claude-test","max_tokens":32,"messages":[{"role":"user","content":"private-project acct_12345678 private-project"}]}`)
+	w := privacyRequest(t, env, "/v1/messages", body)
+	const want = "request blocked by privacy policy: WORD, ACCOUNT"
+	result := gjson.ParseBytes(w.Body.Bytes())
+	if w.Code != http.StatusBadRequest || calls.Load() != 0 || result.Get("type").Str != "error" ||
+		result.Get("error.type").Str != "invalid_request_error" || result.Get("error.message").Str != want {
+		t.Fatalf("status=%d upstream calls=%d body=%s", w.Code, calls.Load(), w.Body)
+	}
+	if entry := waitForProxyLogs(t, env, 1)[0]; entry.Message != "local: "+want || entry.ChannelID != 0 {
+		t.Fatalf("unexpected local block log: %+v", entry)
 	}
 }
 
@@ -1256,7 +1282,7 @@ func TestPrivacyBlocksInjectedBody(t *testing.T) {
 	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "injected", models: "gpt-privacy", customRequestRules: rules}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["private-project"],"block_kinds":["WORD"]}`})
 	const secret = "sk-proj-" + "testFixture0123456789ABCDEFG"
 	w := privacyRequest(t, env, "/v1/chat/completions", json.RawMessage(`{"model":"gpt-privacy","messages":[{"role":"user","content":"use `+secret+`"}]}`))
-	if w.Code != http.StatusBadRequest || gjson.GetBytes(w.Body.Bytes(), "error").Str != privacy.ErrBlocked.Error() || calls.Load() != 0 {
+	if w.Code != http.StatusBadRequest || gjson.GetBytes(w.Body.Bytes(), "error").Str != "request blocked by privacy policy: WORD" || calls.Load() != 0 {
 		t.Fatalf("status=%d upstream calls=%d body=%s", w.Code, calls.Load(), w.Body)
 	}
 	if metrics := readPrivacyRuntime(t, env.server); metrics.BlockedRequests != 1 || metrics.DictionaryEntries != 0 {

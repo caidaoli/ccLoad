@@ -65,13 +65,13 @@ func (s *Server) privacySession(c *gin.Context) *privacy.Session {
 }
 
 /**
- * @brief 仅向客户端区分策略拦截和处理失败，不回显输入或内部错误。
+ * @brief 仅保留拦截类型，丢弃可能包含原文的外层错误和内部错误。
  * @param err 脱敏阶段返回的错误。
  * @return 可安全返回给客户端的错误。
  */
 func privacyRequestError(err error) error {
-	if errors.Is(err, privacy.ErrBlocked) {
-		return privacy.ErrBlocked
+	if blocked, ok := errors.AsType[*privacy.BlockedError](err); ok {
+		return blocked
 	}
 	return errPrivacyMasking
 }
@@ -226,7 +226,7 @@ func privacySessionFromContext(ctx context.Context) *privacy.Session {
  * @param body 准备外发的正文。
  * @param contentType 正文的 Content-Type，省略时按 JSON 处理。
  * @return 处理后的正文；禁用脱敏时直接返回正文。
- * @return 策略拒绝时返回 privacy.ErrBlocked，其他处理失败返回 errPrivacyMasking，成功为 nil。
+ * @return 策略拒绝时返回可匹配 privacy.ErrBlocked 的错误，其他处理失败返回 errPrivacyMasking，成功为 nil。
  */
 func maskPrivacyBodyFromContext(ctx context.Context, body []byte, contentType string) ([]byte, error) {
 	session := privacySessionFromContext(ctx)

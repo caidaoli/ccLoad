@@ -2060,9 +2060,18 @@ func TestBlockKinds(t *testing.T) {
 	cfg.BlockKinds = []string{"API_KEY", "PROJECT"}
 	cfg.Allow = []string{"project_public123"}
 	session := newSession(t, privacy.NewEngine(), "client", cfg)
-	overlap, err := privacy.Preview(cfg, "project "+key+" project_private123 "+key+" project_public123")
+	text := "project " + key + " project_private123 " + key + " project_public123"
+	overlap, err := privacy.Preview(cfg, text)
 	if err != nil || !slices.Equal(overlap.BlockedKinds, []string{"API_KEY", "PROJECT"}) || len(overlap.Hits) == 0 || overlap.Hits[0].Kind != "WORD" {
 		t.Fatalf("blocking kinds must include hidden matches once in encounter order: %+v %v", overlap, err)
+	}
+	if masked, err := session.MaskText(text); !errors.Is(err, privacy.ErrBlocked) || err.Error() != "request blocked by privacy policy: API_KEY, PROJECT" || masked != "" {
+		t.Fatalf("unexpected overlap block: %q %v", masked, err)
+	}
+	tool := fmt.Sprintf(`{"allowed":"project_public123","key":%q,"project":"project_private123","again":%q}`, key, key)
+	body := fmt.Sprintf(`{"messages":[{"role":"tool","content":%q}]}`, tool)
+	if masked, err := session.MaskJSON([]byte(body)); !errors.Is(err, privacy.ErrBlocked) || err.Error() != "request blocked by privacy policy: API_KEY, PROJECT" || len(masked) != 0 {
+		t.Fatalf("unexpected tool result block: %s %v", masked, err)
 	}
 	for _, text := range []string{"project " + key, "project_private123"} {
 		if masked, err := session.MaskText(text); !errors.Is(err, privacy.ErrBlocked) || masked != "" {
@@ -2077,7 +2086,7 @@ func TestBlockKinds(t *testing.T) {
 		fmt.Sprintf(`{"arguments":{"password":%q}}`, key),
 		fmt.Sprintf(`{"messages":[{"role":"tool","content":%q}]}`, fmt.Sprintf(`{"password":%q}`, key)),
 	} {
-		if masked, err := session.MaskJSON([]byte(body)); !errors.Is(err, privacy.ErrBlocked) || len(masked) != 0 {
+		if masked, err := session.MaskJSON([]byte(body)); !errors.Is(err, privacy.ErrBlocked) || err.Error() != "request blocked by privacy policy: API_KEY" || len(masked) != 0 {
 			t.Fatalf("expected tool field block, got %s %v", masked, err)
 		}
 	}

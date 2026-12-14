@@ -204,53 +204,49 @@
       <div class="modal-header settings-dialog-header">
         <div>
           <h2 id="privacyRedactionTitle" class="modal-title" data-i18n="settings.privacyRedaction.title">隐私脱敏</h2>
-          <p id="privacyRedactionDescription" class="modal-description" data-i18n="settings.privacyRedaction.description">在本地将请求中的敏感文本替换为占位符，回复返回后还原。默认关闭。应用后请点击“保存所有更改”，保存后立即生效。</p>
+          <p id="privacyRedactionDescription" class="modal-description" data-i18n="settings.privacyRedaction.description">发送前替换敏感内容，收到回复后还原。选为拦截的类型命中时，整个请求不会发出。</p>
         </div>
         <button type="button" class="close-btn" data-action="close-privacy-redaction"
           data-i18n-aria-label="common.close" aria-label="关闭">&times;</button>
       </div>
-      <section class="settings-dialog-body" role="region" aria-labelledby="privacyRedactionTitle">
+      <div class="privacy-tabs" role="tablist" aria-labelledby="privacyRedactionTitle">
+        <button type="button" role="tab" id="privacyTabBasic" aria-controls="privacyPanelBasic" aria-selected="true"
+          data-action="privacy-tab" data-privacy-tab="Basic" data-i18n="settings.privacyRedaction.basic">基础规则</button>
+        <button type="button" role="tab" id="privacyTabCustom" aria-controls="privacyPanelCustom" aria-selected="false" tabindex="-1"
+          data-action="privacy-tab" data-privacy-tab="Custom" data-i18n="settings.privacyRedaction.rules">自定义规则</button>
+        <button type="button" role="tab" id="privacyTabTest" aria-controls="privacyPanelTest" aria-selected="false" tabindex="-1"
+          data-action="privacy-tab" data-privacy-tab="Test" data-i18n="settings.privacyRedaction.testTitle">测试预览</button>
+      </div>
+      <div class="settings-dialog-body">
         <div id="privacyRedactionContent"></div>
-        <div id="privacyRedactionError" class="custom-rules-error" role="alert" hidden></div>
-      </section>
+        <section id="privacyPanelTest" class="privacy-redaction-test" role="tabpanel" aria-labelledby="privacyTabTest" hidden>
+          <p class="privacy-redaction-help" id="privacyTestHelp" data-i18n="settings.privacyRedaction.testHelp">按当前草稿模拟开启效果。样例发送到当前 ccLoad 服务，不保存、不发往上游。切回本页会自动重测，关闭弹窗后清空。</p>
+          <textarea id="privacyTestInput" class="form-input" rows="6" spellcheck="false" aria-describedby="privacyTestHelp"
+            data-i18n-aria-label="settings.privacyRedaction.testInput" aria-label="样例文本"
+            data-i18n-placeholder="settings.privacyRedaction.testPlaceholder" placeholder="粘贴要检查的文本，例如包含密钥、邮箱或自定义词的片段"></textarea>
+          <div class="privacy-redaction-actions">
+            <button type="button" id="privacyTestRun" class="btn btn-primary" data-action="test-privacy-redaction"
+              data-i18n="settings.privacyRedaction.testRun" disabled>运行测试</button>
+          </div>
+          <p id="privacyTestStatus" class="privacy-redaction-help" role="status"></p>
+          <div id="privacyTestWarnings" class="privacy-redaction-warnings" role="status" hidden></div>
+          <div id="privacyTestResult" class="privacy-redaction-test-result" hidden></div>
+        </section>
+      </div>
+      <div class="privacy-conflict" id="privacyConflict" hidden>
+        <span id="privacyConflictText" role="alert"></span>
+        <button type="button" id="privacyClearConflict" class="btn btn-secondary" data-action="clear-privacy-conflicts"
+          data-i18n="settings.privacyRedaction.clearConflicts">移除失效拦截</button>
+      </div>
+      <div id="privacyRedactionError" class="custom-rules-error" role="alert" hidden></div>
       <div class="settings-dialog-footer">
         <button type="button" class="btn btn-secondary" data-action="reset-privacy-redaction"
           data-i18n="settings.privacyRedaction.reset">恢复默认值</button>
-        <button type="button" id="privacyTestOpen" class="btn btn-secondary settings-dialog-footer-start" data-action="open-privacy-test"
-          data-i18n="settings.privacyRedaction.testOpen">测试</button>
+        <span class="privacy-save-hint" data-i18n="settings.privacyRedaction.saveHint">应用后需点击“保存所有更改”</span>
         <button type="button" class="btn btn-secondary" data-action="close-privacy-redaction"
           data-i18n="common.cancel">取消</button>
         <button type="button" class="btn btn-primary" data-action="apply-privacy-redaction"
           data-i18n="settings.privacyRedaction.apply">应用到设置</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 隐私脱敏测试：叠在隐私脱敏弹窗之上，使用其未应用的草稿 -->
-  <div id="privacyTestModal" class="modal" role="dialog" aria-modal="true"
-    aria-labelledby="privacyTestTitle" aria-describedby="privacyTestHelp" aria-hidden="true">
-    <div class="modal-content settings-dialog settings-dialog--md">
-      <div class="modal-header settings-dialog-header">
-        <div>
-          <h2 id="privacyTestTitle" class="modal-title" data-i18n="settings.privacyRedaction.testTitle">测试隐私脱敏</h2>
-          <p id="privacyTestHelp" class="modal-description" data-i18n="settings.privacyRedaction.testHelp">按隐私脱敏弹窗当前的设置（含未应用的修改）检查样例文本，按已启用处理。样例不会保存或发往上游，也不进入正式还原映射。</p>
-        </div>
-        <button type="button" class="close-btn" data-action="close-privacy-test"
-          data-i18n-aria-label="common.close" aria-label="关闭">&times;</button>
-      </div>
-      <section class="settings-dialog-body privacy-redaction-test" role="region" aria-labelledby="privacyTestTitle">
-        <textarea id="privacyTestInput" class="form-input" rows="6" spellcheck="false"
-          data-i18n-aria-label="settings.privacyRedaction.testInput" aria-label="样例文本"
-          data-i18n-placeholder="settings.privacyRedaction.testPlaceholder" placeholder="粘贴要检查的文本，例如包含密钥、邮箱或自定义词的片段"></textarea>
-        <p id="privacyTestStatus" class="privacy-redaction-help" role="status"></p>
-        <div id="privacyTestWarnings" class="privacy-redaction-warnings" role="status" hidden></div>
-        <div id="privacyTestResult" class="privacy-redaction-test-result" hidden></div>
-      </section>
-      <div class="settings-dialog-footer">
-        <button type="button" class="btn btn-secondary" data-action="close-privacy-test"
-          data-i18n="common.close">关闭</button>
-        <button type="button" id="privacyTestRun" class="btn btn-primary" data-action="test-privacy-redaction"
-          data-i18n="settings.privacyRedaction.testRun" disabled>运行测试</button>
       </div>
     </div>
   </div>

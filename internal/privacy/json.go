@@ -571,12 +571,10 @@ func (s *Session) maskToolResult(text string) (string, error) {
 		}
 		candidates = append(candidates, known...)
 	}
-	for _, m := range candidates {
-		if slices.Contains(s.policy.config.BlockKinds, m.kind) {
-			return "", ErrBlocked
-		}
+	selected, blocked := s.selectJSONMatches(text, candidates)
+	if len(blocked) > 0 {
+		return "", &BlockedError{kinds: blocked}
 	}
-	selected := s.selectJSONMatches(text, candidates)
 	if len(selected) > maxMatches {
 		return "", errTooManyMatches
 	}
@@ -728,9 +726,10 @@ func (s *Session) collectToolMatches(text string, known bool) ([]jsonTextMatch, 
  * @param text 原始工具结果 JSON。
  * @param candidates 已过滤受保护区域和允许项的候选命中。
  * @return 按原文顺序排列的非重叠命中，无命中时为空。
+ * @return 裁剪重叠范围前按首次命中顺序去重的拦截类型。
  * @note 就地重排 candidates。
  */
-func (s *Session) selectJSONMatches(text string, candidates []jsonTextMatch) []jsonTextMatch {
+func (s *Session) selectJSONMatches(text string, candidates []jsonTextMatch) ([]jsonTextMatch, []string) {
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].start != candidates[j].start {
 			return candidates[i].start < candidates[j].start
@@ -738,8 +737,10 @@ func (s *Session) selectJSONMatches(text string, candidates []jsonTextMatch) []j
 		return candidates[i].end > candidates[j].end
 	})
 	selected := candidates[:0]
+	var blocked []string
 	end := 0
 	for _, m := range candidates {
+		blocked = s.policy.appendBlockedKind(blocked, m.kind)
 		if m.start < end {
 			previous := len(selected) - 1
 			// A complete match remains preferred when clipping exposed its start.
@@ -758,7 +759,7 @@ func (s *Session) selectJSONMatches(text string, candidates []jsonTextMatch) []j
 		selected = append(selected, m)
 		end = m.end
 	}
-	return selected
+	return selected, blocked
 }
 
 /**

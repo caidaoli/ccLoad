@@ -33,6 +33,27 @@ var errTooManyMatches = errors.New("privacy text has too many sensitive spans")
 var ErrBlocked = errors.New("request blocked by privacy policy")
 
 /**
+ * @brief 拒绝外发时只携带策略中已校验的类型，不保留命中值。
+ */
+type BlockedError struct {
+	kinds []string ///< 触发拦截的类型，按首次命中顺序去重。
+}
+
+/**
+ * @brief 生成可直接展示给客户端和管理员的拦截原因。
+ * @return 通用拦截消息和类型标识。
+ */
+func (e *BlockedError) Error() string {
+	return ErrBlocked.Error() + ": " + strings.Join(e.kinds, ", ")
+}
+
+/**
+ * @brief 允许调用方用 errors.Is 判断策略拒绝。
+ * @return 统一的拦截错误 ErrBlocked。
+ */
+func (e *BlockedError) Unwrap() error { return ErrBlocked }
+
+/**
  * @brief 为已编译策略分配进程内版本，字典无需持有旧策略及其缓存。
  */
 var policyVersion atomic.Uint64
@@ -87,6 +108,19 @@ func (p *Policy) Enabled() bool { return p != nil && p.config.Enabled }
 func (p Policy) WithEnabled(enabled bool) *Policy {
 	p.config.Enabled = enabled
 	return &p
+}
+
+/**
+ * @brief 按检测顺序收集首次触发拦截的类型。
+ * @param blocked 本次扫描已收集的类型。
+ * @param kind 已排除允许名单和占位符的命中类型。
+ * @return 仅包含策略指定类型的去重列表。
+ */
+func (p *Policy) appendBlockedKind(blocked []string, kind string) []string {
+	if slices.Contains(p.config.BlockKinds, kind) && !slices.Contains(blocked, kind) {
+		return append(blocked, kind)
+	}
+	return blocked
 }
 
 func (p *Policy) allowed(value string) bool {

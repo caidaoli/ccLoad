@@ -257,7 +257,7 @@ func (s *Session) addMaskTime(start time.Time) {
  * @param text 明文。
  * @param namedSecret 是否按工具字段名遮蔽整个值。
  * @return 遮蔽后文本，出错时为空。
- * @return 命中拦截类型返回 ErrBlocked，检测或字典容量超限返回对应错误。
+ * @return 命中拦截类型返回可匹配 ErrBlocked 的 BlockedError，检测或字典容量超限返回对应错误。
  */
 func (s *Session) maskText(text string, namedSecret bool) (string, error) {
 	if len(text) > maxTextBytes {
@@ -316,9 +316,7 @@ func (s *Session) selectMatches(text string, found []match, onClip func(original
 		if m.end <= m.start || p < len(protected) && protected[p][0] < m.end || s.policy.allowed(text[m.start:m.end]) {
 			continue
 		}
-		if slices.Contains(s.policy.config.BlockKinds, m.kind) && !slices.Contains(blocked, m.kind) {
-			blocked = append(blocked, m.kind)
-		}
+		blocked = s.policy.appendBlockedKind(blocked, m.kind)
 		if m.start < end {
 			previous := len(selected) - 1
 			// A complete match remains preferred when clipping exposed its start.
@@ -365,12 +363,12 @@ func (m match) keepsTailAfter(previous match) bool {
  * @param text 原始文本。
  * @param found 规则和已知值命中，会就地重排。
  * @return 遮蔽后文本，失败时为空。
- * @return ErrBlocked 或字典容量错误。
+ * @return 包含命中类型的 BlockedError 或字典容量错误。
  */
 func (s *Session) apply(text string, found []match) (string, error) {
 	selected, blocked := s.selectMatches(text, found, nil)
 	if len(blocked) > 0 {
-		return "", ErrBlocked
+		return "", &BlockedError{kinds: blocked}
 	}
 	return s.replaceSelected(text, selected)
 }

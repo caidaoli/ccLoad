@@ -157,6 +157,11 @@ test('debug log copy works when the native Clipboard API is unavailable', async 
   }
 });
 
+/**
+ * @brief 在浏览器桩环境中加载日志页并等待已获取日志完成渲染。
+ * @param options 日志数据、筛选、权限与语言设置。
+ * @param assertions 对日志页面的请求和渲染结果进行断言。
+ */
 async function withLoadedLogsPage(options, assertions) {
   const previousGlobals = new Map();
   const setGlobal = (key, value) => {
@@ -167,8 +172,12 @@ async function withLoadedLogsPage(options, assertions) {
     isTokenRole = false,
     showChannels = false,
     logSource = 'proxy',
-    entries = []
+    entries = [],
+    locale
   } = options;
+  const localeScripts = ['../locales/zh-CN.js', '../locales/en.js', './i18n.js'];
+  let escapeHtml = (value) => String(value ?? '');
+  if (locale) withUiFormatters(ui => { escapeHtml = ui.escapeHtml; });
   const windowListeners = {};
   const requestedURLs = [];
   const sourceGroup = { hidden: false };
@@ -235,12 +244,13 @@ async function withLoadedLogsPage(options, assertions) {
     addEventListener() {},
     getElementById: (id) => elements[id] || null,
     querySelector: () => null,
-    querySelectorAll: () => []
+    querySelectorAll: () => [],
+    documentElement: {}
   });
-  setGlobal('localStorage', { getItem: () => null });
+  setGlobal('localStorage', { getItem: key => key === 'ccload_locale' ? locale ?? null : null });
   setGlobal('location', { search: '', pathname: '/web/logs.html' });
   setGlobal('TemplateEngine', { render: () => null });
-  setGlobal('escapeHtml', (value) => String(value ?? ''));
+  setGlobal('escapeHtml', escapeHtml);
   setGlobal('calculateTokenSpeed', () => null);
   setGlobal('getCostDisplayInfo', (standardCost, effectiveCost) => ({standardCost, effectiveCost, hasMultiplier: false}));
   setGlobal('formatCost', value => '$' + value);
@@ -257,12 +267,14 @@ async function withLoadedLogsPage(options, assertions) {
   });
 
   try {
+    if (locale) localeScripts.forEach(script => require(script));
     delete require.cache[require.resolve('./logs.js')];
     require('./logs.js');
     await windowListeners.pageshow({ persisted: true });
     await new Promise(resolve => setImmediate(resolve));
     await assertions({ requestedURLs, sourceGroup, sourceSelect, tbody });
   } finally {
+    if (locale) localeScripts.forEach(script => delete require.cache[require.resolve(script)]);
     delete require.cache[require.resolve('./logs.js')];
     for (const [key, descriptor] of previousGlobals) {
       if (descriptor === undefined) delete global[key];
@@ -322,6 +334,29 @@ test('channelless count_tokens logs link to their debug-log entry', async () => 
   }, ({ tbody }) => {
     assert.match(tbody.innerHTML, /debug-log-link has-upstream-detail[^>]*data-log-id="42"/);
   });
+});
+
+test('local privacy block logs display translated rule types and escape the message', async () => {
+  const blocked = 'local: request blocked by privacy policy';
+  const messages = [
+    `${blocked}: PRIVATE_KEY, API_KEY, CUSTOM_TOKEN`,
+    blocked,
+    `${blocked}: <custom>"`,
+    'upstream: request blocked by privacy policy: API_KEY'
+  ];
+  const entries = messages.map(message => ({
+    time: Date.now(), status_code: 400, duration: 0, log_source: 'proxy', message
+  }));
+  for (const [locale, expected] of [
+    ['zh-CN', ['隐私策略拦截，命中私钥、API 密钥、CUSTOM_TOKEN', '隐私策略拦截', '隐私策略拦截，命中&lt;custom&gt;&quot;']],
+    ['en', ['Blocked by privacy policy. Matched Private key, API key, CUSTOM_TOKEN', 'Blocked by privacy policy', 'Blocked by privacy policy. Matched &lt;custom&gt;&quot;']]
+  ]) {
+    await withLoadedLogsPage({ entries, locale }, ({ tbody }) => {
+      const rendered = [...tbody.innerHTML.matchAll(/logs-message-text[^>]* title="([^"]*)">([^<]*)<\/span>/g)]
+        .map(([, title, label]) => [title, label]);
+      assert.deepEqual(rendered, [...expected, messages[3]].map(message => [message, message]));
+    });
+  }
 });
 
 test('token channel visibility also controls actual model text and hover', async () => {
