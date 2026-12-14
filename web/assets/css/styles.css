@@ -523,10 +523,10 @@ html[data-resolved-theme="dark"] ::selection {
 }
 
 .brand-mark {
+  position: relative;
   display: block;
   width: 54px;
   height: 36px;
-  filter: drop-shadow(0 4px 10px rgba(59, 130, 246, 0.2));
 }
 
 /* viewBox 只框字母；副标题溢出到下外边距里显示，外边距让两行整体与图标垂直居中 */
@@ -574,7 +574,11 @@ html[data-resolved-theme="dark"] .login-brand-wordmark {
   width: 17px;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(96, 165, 250, 0.08), rgba(96, 165, 250, 0.72));
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.22), rgba(59, 130, 246, 0.96));
+}
+
+html[data-resolved-theme="dark"] .brand-speed-lines i {
+  background: linear-gradient(90deg, rgba(96, 165, 250, 0.28), rgba(96, 165, 250, 0.96));
 }
 
 .brand-speed-lines i:nth-child(1) {
@@ -612,9 +616,12 @@ html[data-resolved-theme="dark"] .login-brand-wordmark {
   height: 3px;
   margin-top: -1.5px;
   border-radius: 50%;
-  background: #60a5fa;
-  box-shadow: 0 0 5px rgba(59, 130, 246, 0.65);
+  background: #468ff8;
   opacity: 0;
+}
+
+html[data-resolved-theme="dark"] .brand-flow-dots i {
+  background: #87c1ff;
 }
 
 /* 轨道按图标高度百分比落在 C 的空心范围内，窄屏无需另配；
@@ -724,16 +731,16 @@ html[data-resolved-theme="dark"] .login-brand-wordmark {
 
 @keyframes brand-dot-flow {
   0% {
-    transform: translateX(0) scale(0.65);
+    transform: translateX(0);
     opacity: 0;
   }
 
   18%, 72% {
-    opacity: 0.85;
+    opacity: 0.96;
   }
 
   100% {
-    transform: translateX(-48px) scale(1);
+    transform: translateX(-48px);
     opacity: 0;
   }
 }
