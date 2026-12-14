@@ -2584,6 +2584,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'settings.privacyRedaction.rulePrefix': '前缀',
   'settings.privacyRedaction.ruleRegex': 'RE2 正则',
   'settings.privacyRedaction.ruleActions': '操作',
+  'settings.privacyRedaction.rulesEmpty': '暂无规则。点击“添加规则”或展开下方批量导入。',
   'settings.privacyRedaction.removeRule': '删除',
   'settings.privacyRedaction.allow': '允许名单',
   'settings.privacyRedaction.allowHelp': '完整匹配时忽略大小写，原样发送，不脱敏也不拦截。每行一项，最多 256 项，每项最多 512 个字符。忽略空行和首尾空格。',

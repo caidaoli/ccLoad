@@ -900,7 +900,10 @@ function renderPrivacyRedactionEditor(value) {
   const disabled = privacyRedactionLocked ? ' disabled' : '';
   const label = privacyRedactionLabel;
   const checkbox = (field, checked, key = field) => `<label class="privacy-redaction-checkbox"><input type="checkbox" data-privacy-field="${field}"${checked ? ' checked' : ''}${disabled}>${label(key)}</label>`;
-  const summary = (name, key) => `<summary><span id="privacy${name}Title">${label(key)}</span><span class="privacy-count" id="privacy${name}Count"></span></summary>`;
+  const toggle = (field, key) => `<label class="channel-editor-switch privacy-card-switch"><input type="checkbox" data-privacy-field="${field}"${config[field] ? ' checked' : ''}${disabled}
+    aria-label="${escapeHtml(t('settings.privacyRedaction.' + key))}" data-i18n-aria-label="settings.privacyRedaction.${key}"><span class="channel-editor-switch__track" aria-hidden="true"></span></label>`;
+  const head = (name, key, extra = '') => `<div class="privacy-card-head"><div class="privacy-card-title"><h3 id="privacy${name}Title">${label(key)}</h3>
+    <span class="privacy-count" id="privacy${name}Count"></span></div>${extra}</div>`;
   document.getElementById('privacyRedactionContent').innerHTML = `<div id="privacyRedactionEditor">
     ${privacyRedactionLocked ? `<p class="custom-rules-error" role="alert">${label('locked')} <code>${escapeHtml(value)}</code></p>` : ''}
     <section id="privacyPanelBasic" role="tabpanel" aria-labelledby="privacyTabBasic">
@@ -911,59 +914,45 @@ function renderPrivacyRedactionEditor(value) {
         </label>
         <p class="privacy-redaction-help">${label('globalHelp')}</p>
       </div>
-      <details class="privacy-group" open>
-        ${summary('Secrets', 'secrets')}
-        <div class="privacy-group-body">
-          ${checkbox('secrets', config.secrets, 'detectSecrets')}
-          <div id="privacySecretsOptions">
-            <div class="privacy-modes" id="privacySecretModes"></div>
+      <section class="privacy-card" aria-labelledby="privacySecretsTitle">
+        ${head('Secrets', 'secrets', toggle('secrets', 'detectSecrets'))}
+        <div class="privacy-card-body" id="privacySecretsOptions">
+          <div class="privacy-modes" id="privacySecretModes"></div>
+        </div>
+      </section>
+      <section class="privacy-card" aria-labelledby="privacyPersonalTitle">
+        ${head('Personal', 'personal', toggle('personal', 'detectPersonal'))}
+        <div class="privacy-card-body" id="privacyPersonalOptions">
+          <div class="privacy-modes" id="privacyPersonalModes"></div>
+          <h4 class="privacy-subtitle">${label('device')}</h4>
+          <div class="privacy-modes" id="privacyDeviceModes"></div>
+          <div class="privacy-redaction-inline">
+            ${checkbox('kinds.home', config.kinds.home, 'kind.home')}
+            ${checkbox('kinds.userhost', config.kinds.userhost, 'kind.userhost')}
           </div>
+          <div class="privacy-modes" id="privacyIdentityModes"></div>
         </div>
-      </details>
-      <details class="privacy-group"${config.personal ? ' open' : ''}>
-        ${summary('Personal', 'personal')}
-        <div class="privacy-group-body">
-          ${checkbox('personal', config.personal, 'detectPersonal')}
-          <div id="privacyPersonalOptions">
-            <div class="privacy-modes" id="privacyPersonalModes"></div>
-            <h4 class="privacy-subtitle">${label('device')}</h4>
-            <div class="privacy-modes" id="privacyDeviceModes"></div>
-            <div class="privacy-redaction-inline">
-              ${checkbox('kinds.home', config.kinds.home, 'kind.home')}
-              ${checkbox('kinds.userhost', config.kinds.userhost, 'kind.userhost')}
-            </div>
-            <div class="privacy-modes" id="privacyIdentityModes"></div>
-          </div>
-        </div>
-      </details>
-      <details class="privacy-group">
-        ${summary('Allow', 'allow')}
-        <div class="privacy-group-body">
-          <p class="privacy-redaction-help" id="privacyAllowHelp">${label('allowHelp')}</p>
-          <textarea id="privacyAllow" class="form-input" rows="4" data-privacy-field="allow" aria-labelledby="privacyAllowTitle" aria-describedby="privacyAllowHelp" spellcheck="false"${disabled}>${escapeHtml(config.allow.join('\n'))}</textarea>
-        </div>
-      </details>
+      </section>
     </section>
     <section id="privacyPanelCustom" role="tabpanel" aria-labelledby="privacyTabCustom" hidden>
-      <p class="privacy-redaction-help">${label('customHelp')}</p>
-      <details class="privacy-group"${config.words.length ? ' open' : ''}>
-        ${summary('Words', 'wordsTitle')}
-        <div class="privacy-group-body">
+      <p class="privacy-panel-note">${label('customHelp')}</p>
+      <section class="privacy-card" aria-labelledby="privacyWordsTitle">
+        ${head('Words', 'wordsTitle')}
+        <div class="privacy-card-body">
           <p class="privacy-redaction-help" id="privacyWordsHelp">${label('wordsHelp')}</p>
-          <textarea id="privacyWords" class="form-input" rows="4" data-privacy-field="words" aria-labelledby="privacyWordsTitle" aria-describedby="privacyWordsHelp"
+          <textarea id="privacyWords" class="form-input" rows="3" data-privacy-field="words" aria-labelledby="privacyWordsTitle" aria-describedby="privacyWordsHelp"
             placeholder="${escapeHtml(t('settings.privacyRedaction.words'))}" data-i18n-placeholder="settings.privacyRedaction.words" spellcheck="false"${disabled}>${escapeHtml(config.words.join('\n'))}</textarea>
           <div class="privacy-redaction-inline">${checkbox('words_any_case', config.words_any_case)}${checkbox('words_whole', config.words_whole)}</div>
           <div class="privacy-modes" id="privacyWordModes"></div>
         </div>
-      </details>
-      <details class="privacy-group" open>
-        ${summary('Rules', 'patterns')}
-        <div class="privacy-group-body">
-          <div class="privacy-redaction-actions">
-            <button type="button" id="privacyAddRule" class="btn btn-secondary" data-action="add-privacy-rule"${disabled}>${label('addRule')}</button>
-            <button type="button" id="privacyCopyRules" class="btn btn-secondary" data-action="copy-privacy-rules"${disabled}>${label('copyRules')}</button>
-          </div>
-          <details class="privacy-rule-help">
+      </section>
+      <section class="privacy-card" aria-labelledby="privacyRulesTitle">
+        ${head('Rules', 'patterns', `<div class="privacy-redaction-actions">
+          <button type="button" id="privacyCopyRules" class="btn btn-secondary" data-action="copy-privacy-rules"${disabled}>${label('copyRules')}</button>
+          <button type="button" id="privacyAddRule" class="btn btn-primary" data-action="add-privacy-rule"${disabled}>${label('addRule')}</button>
+        </div>`)}
+        <div class="privacy-card-body">
+          <details class="privacy-disclosure">
             <summary>${label('ruleGuide')}</summary>
             <p class="privacy-redaction-help" id="privacyRulesHelp">${label('rulesHelp')}</p>
             <p class="privacy-redaction-help">${label('ruleMatchingHelp')}</p>
@@ -972,8 +961,9 @@ function renderPrivacyRedactionEditor(value) {
             <thead><tr><th>${label('ruleKind')}</th><th>${label('rulePrefix')}</th><th>${label('ruleRegex')}</th><th>${label('ruleActions')}</th></tr></thead>
             <tbody id="privacyRuleRows"></tbody>
           </table></div>
+          <p class="privacy-rules-empty">${label('rulesEmpty')}</p>
           <div class="privacy-modes" id="privacyCustomModes"></div>
-          <details class="privacy-redaction-import">
+          <details class="privacy-disclosure">
             <summary>${label('importRules')}</summary>
             <div class="privacy-redaction-import-body">
               <p class="privacy-redaction-help" id="privacyImportHelp">${label('importHelp')}</p>
@@ -987,7 +977,14 @@ function renderPrivacyRedactionEditor(value) {
             </div>
           </details>
         </div>
-      </details>
+      </section>
+      <section class="privacy-card" aria-labelledby="privacyAllowTitle">
+        ${head('Allow', 'allow')}
+        <div class="privacy-card-body">
+          <p class="privacy-redaction-help" id="privacyAllowHelp">${label('allowHelp')}</p>
+          <textarea id="privacyAllow" class="form-input" rows="3" data-privacy-field="allow" aria-labelledby="privacyAllowTitle" aria-describedby="privacyAllowHelp" spellcheck="false"${disabled}>${escapeHtml(config.allow.join('\n'))}</textarea>
+        </div>
+      </section>
     </section>
   </div>`;
   renderPrivacyRedactionRules();

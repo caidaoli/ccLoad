@@ -2584,6 +2584,7 @@ window.I18N_LOCALES['en'] = {
   'settings.privacyRedaction.rulePrefix': 'Prefix',
   'settings.privacyRedaction.ruleRegex': 'RE2 expression',
   'settings.privacyRedaction.ruleActions': 'Actions',
+  'settings.privacyRedaction.rulesEmpty': 'No rules yet. Click “Add rule” or use bulk import below.',
   'settings.privacyRedaction.removeRule': 'Delete',
   'settings.privacyRedaction.allow': 'Allow list',
   'settings.privacyRedaction.allowHelp': 'Whole values match ignoring case and bypass redaction and blocking. One per line, up to 256 entries of 512 characters each. Blank lines and surrounding spaces are ignored.',

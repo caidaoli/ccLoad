@@ -220,15 +220,17 @@
       <div class="settings-dialog-body">
         <div id="privacyRedactionContent"></div>
         <section id="privacyPanelTest" class="privacy-redaction-test" role="tabpanel" aria-labelledby="privacyTabTest" hidden>
-          <p class="privacy-redaction-help" id="privacyTestHelp" data-i18n="settings.privacyRedaction.testHelp">按当前草稿模拟开启效果。样例发送到当前 ccLoad 服务，不保存、不发往上游。切回本页会自动重测，关闭弹窗后清空。</p>
-          <textarea id="privacyTestInput" class="form-input" rows="6" spellcheck="false" aria-describedby="privacyTestHelp"
-            data-i18n-aria-label="settings.privacyRedaction.testInput" aria-label="样例文本"
-            data-i18n-placeholder="settings.privacyRedaction.testPlaceholder" placeholder="粘贴要检查的文本，例如包含密钥、邮箱或自定义词的片段"></textarea>
-          <div class="privacy-redaction-actions">
-            <button type="button" id="privacyTestRun" class="btn btn-primary" data-action="test-privacy-redaction"
-              data-i18n="settings.privacyRedaction.testRun" disabled>运行测试</button>
+          <p class="privacy-panel-note" id="privacyTestHelp" data-i18n="settings.privacyRedaction.testHelp">按当前草稿模拟开启效果。样例发送到当前 ccLoad 服务，不保存、不发往上游。切回本页会自动重测，关闭弹窗后清空。</p>
+          <div class="privacy-card privacy-card-body">
+            <textarea id="privacyTestInput" class="form-input" rows="6" spellcheck="false" aria-describedby="privacyTestHelp"
+              data-i18n-aria-label="settings.privacyRedaction.testInput" aria-label="样例文本"
+              data-i18n-placeholder="settings.privacyRedaction.testPlaceholder" placeholder="粘贴要检查的文本，例如包含密钥、邮箱或自定义词的片段"></textarea>
+            <div class="privacy-test-bar">
+              <p id="privacyTestStatus" class="privacy-redaction-help" role="status"></p>
+              <button type="button" id="privacyTestRun" class="btn btn-primary" data-action="test-privacy-redaction"
+                data-i18n="settings.privacyRedaction.testRun" disabled>运行测试</button>
+            </div>
           </div>
-          <p id="privacyTestStatus" class="privacy-redaction-help" role="status"></p>
           <div id="privacyTestWarnings" class="privacy-redaction-warnings" role="status" hidden></div>
           <div id="privacyTestResult" class="privacy-redaction-test-result" hidden></div>
         </section>
