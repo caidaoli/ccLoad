@@ -28,7 +28,8 @@
 
 - `qoder_oauth` 使用显式 `region=cn|global`，支持 PKCE、PAT、canonical JSON；账号按地区与用户区分。网页保留 device-token 单对；PAT 的 job refresh 被401/403拒绝后可重新兑换并核对身份，发布复用共享刷新/CAS。canonical到期时间仍存Unix秒，上游期限兼容见 [来源及分支表](../../internal/qoderauth/UPSTREAM.md)。
 - 参照 Magpie 插件 `52e31c4a1fdb857d673c6e92c90ef4a6c1294c68`。国内门户 `qoder.cn`、国际 `qoder.com`，带官方client_id；国内推理/目录在gateway.qoder.com.cn，国际统一api3.qoder.sh。App身份、COSY1.1.69、ClientType10；推理不伪造机器风控token，也不运行/安装UMID。
-- 目录App优先、Chat补充，同key取App；过滤禁用与auto/default，保留旧显示名归一的公开ID，同名后续条目用原生key。缓存绑定渠道/地区/用户/访问令牌，一小时失效；缺项重取，确认额度耗尽的禁用模型返回429，异常免费视图最多每五分钟尝试一次刷新。
+- 目录App优先、Chat补充，同key取App；过滤禁用与auto/default，保留旧显示名归一的公开ID，同名后续条目用原生key。缓存绑定渠道/地区/用户/访问令牌，一小时失效；缺项重取，异常免费视图最多每五分钟尝试一次刷新。
+- 目录明确禁用请求模型且查询确认积分耗尽时返回 429，仅冷却该账号的实际请求模型。没有有效恢复提示时从首次起每次冷却 30 分钟；所有已配置的启用模型均冷却时才升级渠道冷却。普通限流和其他额度错误沿用通用策略。
 - 渠道BodyRules及system/developer零宽处理之后，前置Qoder默认身份并合并原system/developer；用户/工具内容不做敏感词改写。COSY 对编码后的原始正文签名；推理上传在签名后使用 HTTP zstd 压缩，Cosy-Bodyhash 和 Cosy-Bodylength 仍对应解压后的字节。正常代理与管理测试共用此入口。
 - 请求支持稳定会话、用户轮任务复用、business.model_key和原生缓存标记；任务缓存账号隔离、512项/空闲2小时。按目录选思考档/输出上限，短预算默认关闭或最低思考档；上下文粗估包括输出预算。工具历史ID、图片、推理别名及schema按来源分支表处理。
 - 原生SSE归一后进入已有转换器；工具文本仅匹配已声明工具，保留代码示例；处理迟到名称和同index不同ID，纯无名调用报502。保留多choices、严格帧校验和无终态EOF报错；输出后不重放。非流式复用Chat聚合器。

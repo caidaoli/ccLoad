@@ -39,6 +39,15 @@ type qoderModelCatalog struct {
 type qoderToolsContextKey struct{}
 
 /**
+ * @brief 生成目录禁用且积分耗尽时的错误消息，供代理和渠道检测区分普通额度错误。
+ * @param name 请求的上游模型名。
+ * @return 保留模型名的 Qoder 额度错误消息。
+ */
+func qoderDisabledQuotaMessage(name string) string {
+	return fmt.Sprintf("Qoder credits are used up and model %q is disabled", name)
+}
+
+/**
  * @brief 获取目录并对明确认证错误或免费视图执行受限刷新
  * @param ctx 请求上下文
  * @param cfg 渠道配置
@@ -166,7 +175,7 @@ func (s *Server) prepareQoderWire(cfg *model.Config, req *http.Request) (*http.R
 		service.Client = s.getClientForChannel(cfg)
 		usage, usageErr := service.FetchUsage(req.Context(), c)
 		if usageErr == nil && usage.Remaining <= 0 {
-			return nil, &qoderauth.APIError{StatusCode: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota", Message: fmt.Sprintf("Qoder credits are used up and model %q is disabled", name)}
+			return nil, &qoderauth.APIError{StatusCode: http.StatusTooManyRequests, Type: "insufficient_quota", Code: "insufficient_quota", Message: qoderDisabledQuotaMessage(name)}
 		}
 	}
 	if item == nil || !enabled {

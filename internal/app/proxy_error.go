@@ -249,6 +249,18 @@ func (s *Server) completeCooldownInput(cfg *model.Config, in cooldown.ErrorInput
 			in.ModelCooldownUntil = until
 		}
 	}
+	if cfg.UsesQoderOAuth() && in.StatusCode == http.StatusTooManyRequests {
+		failure := gjson.GetBytes(in.ErrorBody, "error")
+		if failure.Get("code").Str == "insufficient_quota" && failure.Get("message").Str == qoderDisabledQuotaMessage(in.Model) {
+			in.ModelScoped = true
+			now := time.Now()
+			until, ok := util.ParseRetryAfter(in.Headers, now)
+			if !ok {
+				until = now.Add(30 * time.Minute)
+			}
+			in.ModelCooldownUntil = until
+		}
+	}
 	if cfg.UsesCodeBuddyOAuth() && (in.StatusCode == http.StatusTooManyRequests || in.StatusCode == http.StatusServiceUnavailable) {
 		if matched, until := codeBuddyFailureRecovery(in.ErrorBody, in.Headers, in.StatusCode, time.Now()); matched {
 			in.ModelScoped = true

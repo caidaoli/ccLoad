@@ -1168,14 +1168,14 @@ func TestQoderProxyRepairsOutputLimit(t *testing.T) {
 }
 
 /**
- * @brief 免费视图只在额度未耗尽时刷新，确认耗尽的禁用模型返回 429
+ * @brief 免费视图只在额度未耗尽时刷新，确认耗尽的禁用模型单独冷却 30 分钟。
  * @param t 测试上下文
  */
 func TestQoderProxyRecoversFreeViewAndClassifiesDisabledQuota(t *testing.T) {
 	for _, exhausted := range []bool{false, true} {
 		t.Run(fmt.Sprint(exhausted), func(t *testing.T) {
 			credential := qoderIntegrationCredential(t, "cn", "dt-free-view")
-			env := setupProxyTestEnv(t, []testChannel{{name: "qoder", authType: model.AuthTypeQoderOAuth, oauthCredential: qoderIntegrationJSON(t, credential), models: "QwenTest", upstreamProtocol: "openai"}}, map[int]string{0: "https://gateway.qoder.com.cn/v1/chat/completions"})
+			env := setupProxyTestEnv(t, []testChannel{{name: "qoder", authType: model.AuthTypeQoderOAuth, oauthCredential: qoderIntegrationJSON(t, credential), models: "QwenTest,Free", upstreamProtocol: "openai"}}, map[int]string{0: "https://gateway.qoder.com.cn/v1/chat/completions"})
 			catalogs, refreshes, chats := 0, 0, 0
 			qoderIntegrationClient(env.server, func(r *http.Request) (*http.Response, error) {
 				switch r.URL.Path {
@@ -1199,13 +1199,35 @@ func TestQoderProxyRecoversFreeViewAndClassifiesDisabledQuota(t *testing.T) {
 					return qoderIntegrationResponse(r, 200, `{"token":"dt-free-renewed","refresh_token":"refresh-new","expires_in":3600}`), nil
 				default:
 					chats++
+					if exhausted && r.Header.Get("X-Model-Key") != "free" {
+						t.Errorf("X-Model-Key=%q, want free", r.Header.Get("X-Model-Key"))
+					}
 					return qoderIntegrationResponse(r, 200, qoderIntegrationEvent(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "ok"}, "finish_reason": "stop"}}})), nil
 				}
 			})
-			w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "QwenTest", "messages": []any{map[string]any{"role": "user", "content": "hello"}}}, nil)
+			messages := []any{map[string]any{"role": "user", "content": "hello"}}
+			before := time.Now().Truncate(time.Second)
+			w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "QwenTest", "messages": messages}, nil)
 			if exhausted {
-				if w.Code != 429 || refreshes != 0 || chats != 0 {
+				if w.Code != http.StatusTooManyRequests || gjson.GetBytes(w.Body.Bytes(), "error.code").String() != "insufficient_quota" || refreshes != 0 || chats != 0 {
 					t.Fatalf("status=%d refreshes=%d chats=%d body=%s", w.Code, refreshes, chats, w.Body.String())
+				}
+				modelCooldowns, err := env.store.GetAllModelCooldowns(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				models := modelCooldowns[proxyTestChannelID(t, env, "qoder")]
+				until := models["QwenTest"]
+				wantCooldown := 30 * time.Minute
+				if len(models) != 1 || until.Before(before.Add(wantCooldown)) || until.After(time.Now().Add(wantCooldown+time.Second)) {
+					t.Fatalf("model cooldowns=%v, want only QwenTest cooled for 30 minutes", modelCooldowns)
+				}
+				if channels, err := env.store.GetAllChannelCooldowns(t.Context()); err != nil || len(channels) != 0 {
+					t.Fatalf("unexpected channel cooldowns=%v err=%v", channels, err)
+				}
+				free := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "Free", "messages": messages}, nil)
+				if free.Code != http.StatusOK || gjson.GetBytes(free.Body.Bytes(), "choices.0.message.content").String() != "ok" || chats != 1 {
+					t.Fatalf("Free status=%d chats=%d body=%s", free.Code, chats, free.Body.String())
 				}
 			} else if w.Code != 200 || refreshes != 1 || catalogs != 2 || chats != 1 {
 				t.Fatalf("status=%d catalogs=%d refreshes=%d chats=%d body=%s", w.Code, catalogs, refreshes, chats, w.Body.String())
@@ -1347,6 +1369,7 @@ func TestQoderProxyClassifiesHTTPBusinessErrors(t *testing.T) {
 		{"embedded forbidden", `{"statusCodeValue":403,"body":{"message":"Forbidden"}}`, "permission_denied", 200, 403},
 		{"entitlement", `{"message":"Upgrade required","pricingUrl":"https://example.com/pricing"}`, "insufficient_quota", 403, 429},
 		{"embedded quota", `{"statusCodeValue":200,"body":"{\"code\":112}"}`, "insufficient_quota", 200, 429},
+		{"upstream quota", `{"error":{"type":"insufficient_quota","code":"insufficient_quota"}}`, "insufficient_quota", 429, 429},
 		{"embedded auth", `{"statusCodeValue":403,"body":{"code":105,"message":"Login expired"}}`, "", 200, 200},
 		{"expired token while service unavailable", `{"code":105,"serviceAvailable":false}`, "", 403, 200},
 		{"SSE nested auth", `data: {"statusCodeValue":200,"body":{"error":{"status":401,"message":"Unauthorized"}}}` + "\n\n", "", 200, 200},
@@ -1370,6 +1393,7 @@ func TestQoderProxyClassifiesHTTPBusinessErrors(t *testing.T) {
 					return qoderIntegrationResponse(r, 200, qoderIntegrationEvent(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "recovered"}, "finish_reason": "stop"}}})), nil
 				}
 			})
+			before := time.Now().Truncate(time.Second)
 			w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "QwenTest", "messages": []any{map[string]any{"role": "user", "content": "hello"}}}, nil)
 			if w.Code != tc.want {
 				t.Fatalf("status=%d want=%d body=%s", w.Code, tc.want, w.Body.String())
@@ -1380,6 +1404,19 @@ func TestQoderProxyClassifiesHTTPBusinessErrors(t *testing.T) {
 				}
 			} else if chats != 1 || refreshes != 0 || gjson.GetBytes(w.Body.Bytes(), "error.code").String() != tc.code {
 				t.Fatalf("chats=%d refreshes=%d body=%s", chats, refreshes, w.Body.String())
+			}
+			if tc.want == http.StatusTooManyRequests {
+				channels, err := env.store.GetAllChannelCooldowns(t.Context())
+				if err != nil || len(channels) != 1 {
+					t.Fatalf("channel cooldowns=%v err=%v, want whole channel cooled for 1 minute", channels, err)
+				}
+				until := channels[proxyTestChannelID(t, env, "qoder")]
+				if until.Before(before.Add(time.Minute)) || until.After(time.Now().Add(time.Minute+time.Second)) {
+					t.Fatalf("channel cooldowns=%v, want whole channel cooled for 1 minute", channels)
+				}
+				if models, err := env.store.GetAllModelCooldowns(t.Context()); err != nil || len(models) != 0 {
+					t.Fatalf("unexpected model cooldowns=%v err=%v", models, err)
+				}
 			}
 		})
 	}
