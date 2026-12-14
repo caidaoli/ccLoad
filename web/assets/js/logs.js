@@ -815,7 +815,8 @@ function formatDebugSettingValue(setting) {
   }
 }
 
-function buildDebugLogUnavailableHtml(data) {
+function buildDebugLogUnavailableHtml(data, privacyMaskNS) {
+  const duration = formatLogPrivacyDuration(privacyMaskNS);
   const enabledSetting = data?.debug_log_enabled || null;
   const retentionSetting = data?.debug_log_retention_minutes || null;
   const enabledValue = String(enabledSetting?.value || '').trim().toLowerCase();
@@ -828,6 +829,7 @@ function buildDebugLogUnavailableHtml(data) {
   return `
     <div class="debug-log-unavailable">
       <div class="debug-log-unavailable__title">${escapeHtml(t('logs.debugUnavailableTitle'))}</div>
+      ${duration ? `<div>${escapeHtml(t('logs.privacyMaskDuration', { duration }))}</div>` : ''}
       <div class="debug-log-unavailable__hint">${escapeHtml(t(hintKey))}</div>
       <div class="debug-log-unavailable__settings-title">${escapeHtml(t('logs.debugUnavailableSettingsTitle'))}</div>
       <div class="debug-log-unavailable__settings">
@@ -2696,9 +2698,8 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
     if (!payload.success) {
       if (res.status === 404) {
         loading.style.display = 'none';
-        error.innerHTML = buildDebugLogUnavailableHtml(payload.data || null);
+        error.innerHTML = buildDebugLogUnavailableHtml(payload.data || null, opts.privacyMaskNS);
         error.style.display = '';
-        renderDebugPrivacySummary(null, opts.privacyMaskNS);
         return;
       }
       throw new Error(payload.error || t('logs.loadFailed'));
@@ -2766,7 +2767,7 @@ function renderDebugPrivacySummary(data, privacyMaskNS) {
   }
   if (stats?.values > 0) {
     const text = document.createElement('span');
-    text.textContent = t('logs.debugPrivacySummary', { values: stats.values, count: stats.occurrences });
+    text.textContent = t('logs.debugPrivacySummary', { count: stats.occurrences });
     const kinds = document.createElement('span');
     kinds.className = 'debug-privacy-summary__kinds';
     for (const [kind, count] of stats.kinds) {

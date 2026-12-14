@@ -225,13 +225,13 @@
         <span data-i18n="logs.loading">加载中...</span>
       </div>
       <div id="debugLogError" style="text-align: center; padding: 2rem; color: var(--error-600); display: none;"></div>
-      <div id="debugPrivacySummary" class="debug-privacy-summary" hidden></div>
       <div id="debugLogContent" style="display: none; flex: 1; min-height: 0; flex-direction: column;">
         <div class="upstream-detail-tabs">
           <button type="button" id="debugRequestTabBtn" class="upstream-tab active" data-tab="request" data-i18n="logs.debugRequest">Request</button>
           <button type="button" id="debugTranslatedRequestTabBtn" class="upstream-tab" data-tab="translated-request" data-i18n="logs.debugTranslatedRequest" hidden>Translated Request</button>
           <button type="button" id="debugResponseTabBtn" class="upstream-tab" data-tab="response" data-i18n="logs.debugResponse">Response</button>
           <button type="button" id="debugTranslatedResponseTabBtn" class="upstream-tab" data-tab="translated-response" data-i18n="logs.debugTranslatedResponse" hidden>Translated Response</button>
+          <div id="debugPrivacySummary" class="debug-privacy-summary" hidden></div>
           <button type="button" id="debugWrapBtn" class="upstream-copy-btn upstream-wrap-btn active" data-action="toggle-debug-wrap" data-i18n="logs.debugWrap" aria-pressed="true">换行</button>
           <button type="button" class="upstream-copy-btn upstream-copy-btn--tabs" data-copy-target="debugReqRaw" data-i18n="common.copy">复制</button>
           <button type="button" id="debugMergeBtn" class="upstream-copy-btn upstream-merge-btn" data-action="merge-debug-response" data-i18n="logs.debugMerge" aria-pressed="false" hidden>合并</button>

@@ -617,18 +617,19 @@
       border: 1px solid var(--neutral-200);
     }
 
+    #debugLogContent .upstream-detail-tabs {
+      flex-wrap: wrap;
+      row-gap: 6px;
+    }
+
     /* 隐私脱敏统计：与代码块中占位符高亮同色，提示两者对应 */
     .debug-privacy-summary {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 6px 12px;
-      margin-bottom: 12px;
-      padding: 8px 12px;
-      border: 1px solid var(--primary-100);
-      border-radius: 8px;
-      background: var(--primary-50);
-      color: var(--color-text);
+      gap: 4px 10px;
+      margin-right: 12px;
+      color: var(--neutral-600);
       font-size: var(--text-sm);
       line-height: 1.5;
     }
@@ -1020,6 +1021,16 @@
     }
 
     @media (max-width: 560px) {
+      #debugLogContent .upstream-tab {
+        padding-inline: 10px;
+      }
+
+      .debug-privacy-summary {
+        order: 1;
+        flex-basis: 100%;
+        margin: 0 0 6px;
+      }
+
       .logs-filter-group {
         grid-template-columns: minmax(0, 1fr);
         gap: 4px;

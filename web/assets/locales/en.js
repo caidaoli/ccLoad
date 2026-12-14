@@ -1309,7 +1309,7 @@ window.I18N_LOCALES['en'] = {
   'logs.debugMerge': 'Merge',
   'logs.debugRaw': 'Raw',
   'logs.debugRefreshing': 'Refreshing…',
-  'logs.debugPrivacySummary': 'Privacy redaction: {values} value(s) masked in the upstream request, {count} occurrence(s)',
+  'logs.debugPrivacySummary': 'Privacy redaction: {count} occurrence(s)',
   'logs.debugPrivacyJump': 'Locate {kind} in the request; click again for the next occurrence',
   'logs.debugRequestFinished': 'Request finished',
   'logs.debugUnavailableTitle': 'No debug log is available for this record',
