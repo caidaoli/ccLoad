@@ -1066,6 +1066,7 @@ func TestSelectRouteCandidates_MixedPriorities(t *testing.T) {
 
 // TestBalanceSamePriorityChannels 测试相同优先级渠道的负载均衡（确定性轮询）
 func TestBalanceSamePriorityChannels(t *testing.T) {
+	t.Parallel()
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
 

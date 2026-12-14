@@ -723,14 +723,42 @@ function bindReasoningAutoModal() {
   });
 }
 
+/**
+ * @brief 与后端空 JSON 配置相同的隐私设置。
+ */
 const privacyRedactionDefaults = {
   enabled: false, secrets: true, personal: false,
   kinds: { ssn: true, passport: true, iban: true, birthday: true, mac: true, serial: true, home: false, userhost: false, ip: false, bucket: false },
-  words: [], words_any_case: false, words_whole: false, rules: [], allow: []
+  words: [], words_any_case: false, words_whole: false, rules: [], allow: [], block_kinds: []
 };
+/**
+ * @brief 内置拦截类型与其可用条件，与服务端 Policy.covers 一致。
+ * @details 密钥类依赖 secrets；个人信息类依赖 personal，其中可单独开关的类型还要求对应 kinds 项；WORD 依赖非空词表。
+ */
+const privacyBuiltinBlockKinds = (() => {
+  const secret = config => config.secrets;
+  const personal = config => config.personal;
+  const detected = (...keys) => config => config.personal && keys.some(key => config.kinds[key]);
+  return {
+    API_KEY: secret, PRIVATE_KEY: secret, PASSWORD: secret, SECRET: secret, TOKEN: secret,
+    EMAIL: personal, PHONE: personal, ID_CARD: personal, BANK_CARD: personal,
+    SSN: detected('ssn'), PASSPORT: detected('passport'), IBAN: detected('iban'), BIRTHDAY: detected('birthday'),
+    MAC: detected('mac'), SERIAL: detected('serial'), USERNAME: detected('home', 'userhost'),
+    HOSTNAME: detected('userhost'), IP: detected('ip'), BUCKET: detected('bucket'),
+    WORD: config => config.words.length > 0
+  };
+})();
+/**
+ * @brief 后端允许的自定义类型名称格式。
+ */
+const privacyRuleKindPattern = /^[A-Z][A-Z0-9_]{0,23}$/;
 let privacyRedactionDraft = null;
 let privacyRedactionLocked = false;
 let privacyRedactionPreviousFocus = null;
+/**
+ * @brief 当前导入预览及其已校验规则，源数据变化后清除。
+ */
+let privacyRuleImport = null;
 let privacyTestSample = ''; // 只在编辑弹窗打开期间保留，不进入草稿或设置
 let privacyTestSeq = 0;
 let privacyTestPreviousFocus = null;
@@ -738,6 +766,65 @@ let privacyTestPreviousFocus = null;
 // 与服务端 privacy.ParseConfig 一致：类型去掉首尾空白，留空即 CUSTOM。调用方先确认是字符串或未填。
 const privacyRuleKind = kind => (kind ?? '').trim() || 'CUSTOM';
 
+/**
+ * @brief 检查规则字段和长度，RE2 语法由后端校验。
+ * @param rule 待检查的规则。
+ * @return 规则对象符合配置结构时为 true。
+ */
+function validPrivacyRule(rule) {
+  const fields = ['kind', 'prefix', 'regex'];
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)
+    || Object.keys(rule).some(key => !fields.includes(key))
+    || fields.some(key => rule[key] !== undefined && typeof rule[key] !== 'string')
+    || !privacyRuleKindPattern.test(privacyRuleKind(rule.kind))) return false;
+  const prefix = rule.prefix || '';
+  const regex = rule.regex || '';
+  return Boolean(prefix) !== Boolean(regex)
+    && (prefix ? [...prefix].length >= 3 && [...prefix].length <= 64 : [...regex].length <= 300);
+}
+
+/**
+ * @brief 将规则转换为可持久化和导出的标准结构。
+ * @param rule UI 草稿或已通过结构校验的规则。
+ * @return 标准化类型并省略不用的匹配字段后的规则。
+ */
+function formatPrivacyRule(rule) {
+  const result = { kind: privacyRuleKind(rule.kind) };
+  if (rule.prefix) result.prefix = rule.prefix;
+  if (rule.regex) result.regex = rule.regex;
+  return result;
+}
+
+/**
+ * @brief 获取草稿中可拦截的命中类型。
+ * @param config 已补全默认值的隐私配置草稿。
+ * @return 检测已启用的内置类型，以及符合命名约束的自定义规则类型（与内置同名时仍可用）。
+ */
+function privacyBlockKinds(config) {
+  const kinds = new Set(Object.keys(privacyBuiltinBlockKinds).filter(kind => privacyBuiltinBlockKinds[kind](config)));
+  for (const rule of config.rules) {
+    const kind = privacyRuleKind(rule.kind);
+    if (privacyRuleKindPattern.test(kind)) kinds.add(kind);
+  }
+  return kinds;
+}
+
+/**
+ * @brief 格式化可在编辑器和预览中识别的拦截类型。
+ * @param kind 拦截类型标识。
+ * @return 内置类型的翻译及标识，或自定义类型名称。
+ */
+function privacyBlockKindName(kind) {
+  if (!Object.hasOwn(privacyBuiltinBlockKinds, kind)) return kind;
+  const label = t('settings.privacyRedaction.blockKind.' + kind);
+  return label === kind ? kind : `${label} (${kind})`;
+}
+
+/**
+ * @brief 校验隐私配置的前端结构及选定拦截项。
+ * @param value 待保存的 JSON 设置。
+ * @return 已翻译的校验提示，空字符串表示通过。
+ */
 function validatePrivacyRedaction(value) {
   const invalid = key => t('settings.privacyRedaction.' + key);
   const object = item => item && typeof item === 'object' && !Array.isArray(item);
@@ -753,44 +840,48 @@ function validatePrivacyRedaction(value) {
     if (!Array.isArray(config[field]) || config[field].length > 256
       || config[field].some(item => typeof item !== 'string' || !item.trim() || [...item].length > 512 || /[\r\n]/.test(item))) return invalid('invalidList');
   }
-  if (!Array.isArray(config.rules) || config.rules.length > 32) return invalid('invalidRules');
-  const ruleFields = ['kind', 'prefix', 'regex'];
-  for (const rule of config.rules) {
-    if (!object(rule) || Object.keys(rule).some(key => !ruleFields.includes(key))
-      || ruleFields.some(key => rule[key] !== undefined && typeof rule[key] !== 'string')
-      || !/^[A-Z][A-Z0-9_]{0,23}$/.test(privacyRuleKind(rule.kind))) return invalid('invalidRules');
-    const prefix = rule.prefix || '';
-    const regex = rule.regex || '';
-    if (Boolean(prefix) === Boolean(regex) || (prefix && ([...prefix].length < 3 || [...prefix].length > 64))
-      || (regex && [...regex].length > 300)) return invalid('invalidRules');
-  }
+  if (!Array.isArray(config.rules) || config.rules.length > 32 || !config.rules.every(validPrivacyRule)) return invalid('invalidRules');
+  const blockKinds = privacyBlockKinds({ ...config, kinds: { ...privacyRedactionDefaults.kinds, ...config.kinds } });
+  if (!Array.isArray(config.block_kinds) || new Set(config.block_kinds).size !== config.block_kinds.length
+    || !config.block_kinds.every(kind => blockKinds.has(kind))) return invalid('invalidBlockKinds');
   return '';
 }
 
+/**
+ * @brief 以独立的草稿读取隐私配置并填入遗漏的默认值。
+ * @param value 已存的隐私配置 JSON。
+ * @return 可编辑草稿，无效配置以默认值初始化并由调用者锁定。
+ */
 function parsePrivacyRedaction(value) {
   const config = validatePrivacyRedaction(value) ? {} : JSON.parse(value);
   return {
     ...privacyRedactionDefaults, ...config,
     kinds: { ...privacyRedactionDefaults.kinds, ...config.kinds },
     words: [...(config.words || [])], allow: [...(config.allow || [])],
-    rules: (config.rules || []).map(rule => ({ ...rule, kind: privacyRuleKind(rule.kind) }))
+    rules: (config.rules || []).map(formatPrivacyRule),
+    block_kinds: [...(config.block_kinds || [])].sort()
   };
 }
 
+/**
+ * @brief 按稳定顺序编码草稿，忽略拦截类型的选择顺序。
+ * @param config 隐私配置草稿。
+ * @return 可用于比较与提交的 JSON 字符串。
+ */
 function formatPrivacyRedaction(config) {
-  return JSON.stringify({ ...config, rules: config.rules.map(rule => {
-    const result = { kind: privacyRuleKind(rule.kind) };
-    if (rule.prefix) result.prefix = rule.prefix;
-    if (rule.regex) result.regex = rule.regex;
-    return result;
-  }) });
+  return JSON.stringify({ ...config, rules: config.rules.map(formatPrivacyRule), block_kinds: [...config.block_kinds].sort() });
 }
 
 function privacyRedactionLabel(key) {
   return `<span data-i18n="settings.privacyRedaction.${key}">${escapeHtml(t('settings.privacyRedaction.' + key))}</span>`;
 }
 
+/**
+ * @brief 从待保存的配置生成隐私编辑弹窗并清除旧导入预览。
+ * @param value 系统设置表单中的隐私配置 JSON。
+ */
 function renderPrivacyRedactionEditor(value) {
+  privacyRuleImport = null;
   privacyRedactionLocked = Boolean(validatePrivacyRedaction(value));
   privacyRedactionDraft = parsePrivacyRedaction(value);
   const config = privacyRedactionDraft;
@@ -829,16 +920,39 @@ function renderPrivacyRedactionEditor(value) {
     <section class="privacy-redaction-section" aria-labelledby="privacyRulesTitle">
       <div class="settings-dialog-toolbar privacy-redaction-toolbar">
         ${heading('privacyRulesTitle', 'rules', ['privacyRulesHelp', 'rulesHelp'], ['', 'ruleMatchingHelp'])}
-        <button type="button" id="privacyAddRule" class="btn btn-secondary" data-action="add-privacy-rule"${disabled}>${privacyRedactionLabel('addRule')}</button>
+        <div class="privacy-redaction-actions">
+          <button type="button" id="privacyAddRule" class="btn btn-secondary" data-action="add-privacy-rule"${disabled}>${privacyRedactionLabel('addRule')}</button>
+          <button type="button" id="privacyCopyRules" class="btn btn-secondary" data-action="copy-privacy-rules"${disabled}>${privacyRedactionLabel('copyRules')}</button>
+        </div>
       </div>
       <div class="table-container privacy-redaction-rules-container"><table class="modern-table privacy-redaction-rules" aria-labelledby="privacyRulesTitle" aria-describedby="privacyRulesHelp">
         <thead><tr><th>${privacyRedactionLabel('ruleKind')}</th><th>${privacyRedactionLabel('rulePrefix')}</th><th>${privacyRedactionLabel('ruleRegex')}</th><th>${privacyRedactionLabel('ruleActions')}</th></tr></thead>
         <tbody id="privacyRuleRows"></tbody>
       </table></div>
+      <details class="privacy-redaction-import">
+        <summary>${privacyRedactionLabel('importRules')}</summary>
+        <div class="privacy-redaction-import-body">
+          <p class="privacy-redaction-help" id="privacyImportHelp">${privacyRedactionLabel('importHelp')}</p>
+          <textarea id="privacyImportInput" class="form-input" rows="4" aria-describedby="privacyImportHelp" data-i18n-aria-label="settings.privacyRedaction.importRules" aria-label="${escapeHtml(t('settings.privacyRedaction.importRules'))}" spellcheck="false"${disabled}></textarea>
+          <div class="privacy-redaction-actions">
+            <button type="button" id="privacyPreviewImport" class="btn btn-secondary" data-action="preview-privacy-import" disabled>${privacyRedactionLabel('previewImport')}</button>
+            <button type="button" id="privacyAppendImport" class="btn btn-primary" data-action="append-privacy-import" disabled>${privacyRedactionLabel('appendImport')}</button>
+          </div>
+          <div id="privacyImportStatus" class="privacy-redaction-help privacy-redaction-import-status" role="status"></div>
+          <pre id="privacyImportPreview" class="privacy-redaction-test-output" hidden></pre>
+        </div>
+      </details>
     </section>
     <section class="privacy-redaction-section" aria-labelledby="privacyAllowTitle">
       ${heading('privacyAllowTitle', 'allow', ['privacyAllowHelp', 'allowHelp'])}
       <textarea id="privacyAllow" class="form-input" rows="4" data-privacy-field="allow" aria-labelledby="privacyAllowTitle" aria-describedby="privacyAllowHelp" spellcheck="false"${disabled}>${escapeHtml(config.allow.join('\n'))}</textarea>
+    </section>
+    <section class="privacy-redaction-section" aria-labelledby="privacyBlockKindsTitle">
+      ${heading('privacyBlockKindsTitle', 'blockKinds', ['privacyBlockKindsHelp', 'blockKindsHelp'])}
+      <input id="privacyBlockKindsSearch" class="form-input" type="search" data-i18n-aria-label="settings.privacyRedaction.searchBlockKinds" aria-label="${escapeHtml(t('settings.privacyRedaction.searchBlockKinds'))}"
+        data-i18n-placeholder="settings.privacyRedaction.searchBlockKinds" placeholder="${escapeHtml(t('settings.privacyRedaction.searchBlockKinds'))}"${disabled}>
+      <div id="privacyBlockKinds" class="privacy-redaction-kinds privacy-redaction-block-kinds" role="group" aria-labelledby="privacyBlockKindsTitle" aria-describedby="privacyBlockKindsHelp"></div>
+      <p id="privacyBlockKindsEmpty" class="privacy-redaction-help" role="status" hidden>${privacyRedactionLabel('noBlockKinds')}</p>
     </section>
     <p class="settings-dialog-note">${privacyRedactionLabel('note')}</p>
   </div>`;
@@ -912,14 +1026,24 @@ function renderPrivacyRedactionWarnings(id, warnings = []) {
   element.hidden = !messages.length;
 }
 
-function renderPrivacyRedactionTestResult({ masked = '', hits = [], warnings = [] }) {
+/**
+ * @brief 展示样例命中、替换文本和实际策略会做出的拦截决定。
+ * @param result 隐私预览接口返回的数据。
+ */
+function renderPrivacyRedactionTestResult({ masked = '', hits = [], warnings = [], blocked = false, blocked_kinds: blockedKinds = [] }) {
   const result = document.getElementById('privacyTestResult');
   renderPrivacyRedactionWarnings('privacyTestWarnings', warnings);
   if (!hits.length) {
     setPrivacyRedactionTestStatus(t('settings.privacyRedaction.testNoHits'));
     return;
   }
-  setPrivacyRedactionTestStatus(t('settings.privacyRedaction.testHits', { count: hits.length }));
+  let status = blocked ? 'testBlocked' : 'testHits';
+  const params = { count: hits.length };
+  if (blocked && blockedKinds.length) {
+    status = 'testBlockedKinds';
+    params.kinds = blockedKinds.map(privacyBlockKindName).join(t('settings.msg.listSeparator'));
+  }
+  setPrivacyRedactionTestStatus(t('settings.privacyRedaction.' + status, params), blocked);
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -946,6 +1070,9 @@ function renderPrivacyRedactionTestResult({ masked = '', hits = [], warnings = [
   result.hidden = false;
 }
 
+/**
+ * @brief 用当前草稿检查样例并丢弃已经过期的结果。
+ */
 async function runPrivacyRedactionTest() {
   if (!privacyRedactionDraft || privacyRedactionLocked || !privacyTestSample) return;
   clearPrivacyRedactionTest();
@@ -962,11 +1089,7 @@ async function runPrivacyRedactionTest() {
   const seq = privacyTestSeq;
   syncPrivacyRedactionTestButton(true);
   try {
-    const result = await fetchDataWithAuth('/admin/privacy-redaction/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ config, text: privacyTestSample })
-    });
+    const result = await fetchPrivacyRedactionPreview(config, privacyTestSample);
     if (seq === privacyTestSeq) renderPrivacyRedactionTestResult(result || {});
   } catch (err) {
     if (seq === privacyTestSeq) setPrivacyRedactionTestStatus(t('settings.privacyRedaction.testFailed') + ': ' + err.message, true);
@@ -975,6 +1098,9 @@ async function runPrivacyRedactionTest() {
   }
 }
 
+/**
+ * @brief 刷新规则编辑行及依赖规则列表的操作。
+ */
 function renderPrivacyRedactionRules() {
   const disabled = privacyRedactionLocked ? ' disabled' : '';
   document.getElementById('privacyRuleRows').innerHTML = privacyRedactionDraft.rules.map((rule, index) => `<tr>
@@ -983,6 +1109,169 @@ function renderPrivacyRedactionRules() {
   </tr>`).join('');
   const addButton = document.getElementById('privacyAddRule');
   if (addButton) addButton.disabled = privacyRedactionLocked || privacyRedactionDraft.rules.length >= 32;
+  document.getElementById('privacyCopyRules').disabled = privacyRedactionLocked || !privacyRedactionDraft.rules.length;
+  renderPrivacyBlockKinds();
+}
+
+/**
+ * @brief 显示可选的拦截类型，并保留因检测关闭或规则编辑而失效的已选项供管理员取消。
+ */
+function renderPrivacyBlockKinds() {
+  const selected = privacyRedactionDraft.block_kinds;
+  const available = privacyBlockKinds(privacyRedactionDraft);
+  const query = document.getElementById('privacyBlockKindsSearch').value.toLowerCase().trim();
+  const choices = [];
+  for (const kind of new Set([...available, ...selected])) {
+    const name = privacyBlockKindName(kind);
+    if (query && !name.toLowerCase().includes(query)) continue;
+    const checked = selected.includes(kind) ? ' checked' : '';
+    const disabled = privacyRedactionLocked ? ' disabled' : '';
+    const text = available.has(kind) ? name : t('settings.privacyRedaction.unavailableBlockKind', { kind });
+    choices.push(`<label class="privacy-redaction-checkbox"><input type="checkbox" data-privacy-field="block_kinds.${kind}"${checked}${disabled}><span>${escapeHtml(text)}</span></label>`);
+  }
+  const group = document.getElementById('privacyBlockKinds');
+  group.innerHTML = choices.join('');
+  group.hidden = !choices.length;
+  document.getElementById('privacyBlockKindsEmpty').hidden = choices.length > 0;
+}
+
+/**
+ * @brief 复用服务端配置校验及隔离的样例检查接口。
+ * @param config 隐私配置 JSON。
+ * @param text 待检查文本，空字符串只校验配置。
+ * @return 服务端预览结果，配置无效时拒绝。
+ */
+function fetchPrivacyRedactionPreview(config, text) {
+  return fetchDataWithAuth('/admin/privacy-redaction/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config, text })
+  });
+}
+
+/**
+ * @brief 更新内嵌导入提示。
+ * @param message 已翻译提示，空字符串清除提示。
+ * @param isError 是否用错误样式显示。
+ */
+function setPrivacyImportStatus(message, isError = false) {
+  const status = document.getElementById('privacyImportStatus');
+  status.textContent = message;
+  status.classList.toggle('is-error', isError);
+}
+
+/**
+ * @brief 丢弃源内容已改变的导入预览并允许重新校验。
+ */
+function clearPrivacyRuleImport() {
+  privacyRuleImport = null;
+  const previewButton = document.getElementById('privacyPreviewImport');
+  previewButton.disabled = privacyRedactionLocked || !document.getElementById('privacyImportInput').value.trim();
+  previewButton.removeAttribute('aria-busy');
+  document.getElementById('privacyAppendImport').disabled = true;
+  const preview = document.getElementById('privacyImportPreview');
+  preview.textContent = '';
+  preview.hidden = true;
+  setPrivacyImportStatus('');
+}
+
+/**
+ * @brief 解析规则数组或逐行的前缀和 TSV 规则。
+ * @param source 用户粘贴的导入内容。
+ * @return 待校验的规则；合法 JSON 但不是数组时返回 null。
+ * @details 以 [ 或 { 开头但不是合法 JSON 的内容视为逐行前缀。
+ */
+function parsePrivacyRuleImport(source) {
+  const trimmed = source.trim();
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch (_) {
+      // 非合法 JSON 时按逐行前缀处理，如 [ACME]_ 或 {tenant}_
+    }
+  }
+  return source.split(/\r?\n/).filter(line => line.trim()).map(line => {
+    if (!line.includes('\t')) return { prefix: line.trim() };
+    const [kind, field, ...value] = line.split('\t');
+    return value.length && ['prefix', 'regex'].includes(field.trim()) ? { kind, [field.trim()]: value.join('\t') } : null;
+  });
+}
+
+/**
+ * @brief 对追加候选去重并调用服务端校验，只有当前输入可进入确认阶段。
+ */
+async function previewPrivacyRuleImport() {
+  const source = document.getElementById('privacyImportInput').value;
+  const button = document.getElementById('privacyPreviewImport');
+  if (button.disabled) return;
+  clearPrivacyRuleImport();
+  const invalid = key => setPrivacyImportStatus(t('settings.privacyRedaction.' + key), true);
+  if (new TextEncoder().encode(source).length > 2 * 1024 * 1024) return invalid('importTooLarge');
+  const parsed = parsePrivacyRuleImport(source);
+  if (!parsed) return invalid('importInvalidFormat');
+  const invalidIndex = parsed.findIndex(rule => !validPrivacyRule(rule));
+  if (invalidIndex !== -1) {
+    setPrivacyImportStatus(t('settings.privacyRedaction.importInvalidRule', { index: invalidIndex + 1 }), true);
+    return;
+  }
+  const currentRules = privacyRedactionDraft.rules;
+  const seen = new Set(currentRules.map(rule => JSON.stringify(formatPrivacyRule(rule))));
+  const rules = [];
+  for (const input of parsed) {
+    const rule = formatPrivacyRule(input);
+    const key = JSON.stringify(rule);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rules.push(rule);
+  }
+  const duplicates = parsed.length - rules.length;
+  if (currentRules.length + rules.length > 32) return invalid('importRuleLimit');
+  if (!rules.length) {
+    setPrivacyImportStatus(t('settings.privacyRedaction.importReady', { count: 0, duplicates }));
+    return;
+  }
+  const request = { rules };
+  privacyRuleImport = request;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    await fetchPrivacyRedactionPreview(JSON.stringify({ rules }), '');
+    if (privacyRuleImport !== request) return;
+    const preview = document.getElementById('privacyImportPreview');
+    preview.textContent = JSON.stringify(rules, null, 2);
+    preview.hidden = false;
+    document.getElementById('privacyAppendImport').disabled = false;
+    setPrivacyImportStatus(t('settings.privacyRedaction.importReady', { count: rules.length, duplicates }));
+  } catch (err) {
+    if (privacyRuleImport === request) {
+      setPrivacyImportStatus(err.message, true);
+    }
+  } finally {
+    if (privacyRuleImport === request) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+
+/**
+ * @brief 将格式有效的草稿规则复制为可直接导入的 JSON 数组。
+ */
+async function copyPrivacyRules() {
+  const { rules } = privacyRedactionDraft;
+  if (!rules.length) return;
+  if (!rules.every(validPrivacyRule)) {
+    showPrivacyRedactionError(t('settings.privacyRedaction.invalidRules'));
+    return;
+  }
+  showPrivacyRedactionError(null);
+  try {
+    await window.copyToClipboard(JSON.stringify(rules.map(formatPrivacyRule), null, 2));
+    window.showNotification(t('settings.privacyRedaction.rulesCopied'), 'success');
+  } catch (_) {
+    window.showNotification(t('settings.privacyRedaction.copyRulesFailed'), 'error');
+  }
 }
 
 function showPrivacyRedactionError(message) {
@@ -1006,6 +1295,9 @@ function openPrivacyRedactionModal(trigger) {
   modal.querySelector('.close-btn')?.focus();
 }
 
+/**
+ * @brief 关闭隐私编辑弹窗并丢弃未应用的草稿和粘贴内容。
+ */
 function closePrivacyRedactionModal() {
   const modal = document.getElementById('privacyRedactionModal');
   modal.classList.remove('show');
@@ -1014,11 +1306,15 @@ function closePrivacyRedactionModal() {
   if (privacyRedactionPreviousFocus?.isConnected) privacyRedactionPreviousFocus.focus();
   privacyRedactionPreviousFocus = null;
   privacyRedactionDraft = null;
+  privacyRuleImport = null;
+  document.getElementById('privacyRedactionContent').innerHTML = '';
   privacyTestSample = '';
 }
 
-// 本地校验通过后再交服务端按保存时的同一 ParseConfig 校验（RE2 语法、匹配空串等前端无法复现的规则），
-// 失败时弹窗保持打开并显示服务端原因，避免拖到“保存所有更改”才收到不指明规则的批量 400。
+/**
+ * @brief 将草稿通过保存时的服务端规则校验后应用到设置表单。
+ * @note 校验失败时保留草稿并显示原因，期间关闭或继续编辑则丢弃过期结果。
+ */
 async function applyPrivacyRedaction() {
   const draft = privacyRedactionDraft;
   if (!draft || privacyRedactionLocked) return;
@@ -1036,11 +1332,7 @@ async function applyPrivacyRedaction() {
   const current = () => privacyRedactionDraft === draft && formatPrivacyRedaction(draft) === value;
   let preview;
   try {
-    preview = await fetchDataWithAuth('/admin/privacy-redaction/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ config: value, text: '' })
-    });
+    preview = await fetchPrivacyRedactionPreview(value, '');
   } catch (err) {
     if (current()) showPrivacyRedactionError(err.message);
     return;
@@ -1059,6 +1351,9 @@ async function applyPrivacyRedaction() {
   closePrivacyRedactionModal();
 }
 
+/**
+ * @brief 将规则、拦截配置与预览操作绑定到当前编辑草稿。
+ */
 function bindPrivacyRedactionModal() {
   const modal = document.getElementById('privacyRedactionModal');
   if (!modal || modal.dataset.bound) return;
@@ -1075,11 +1370,26 @@ function bindPrivacyRedactionModal() {
     } else if (privacyRedactionDraft && !privacyRedactionLocked) {
       if (action === 'add-privacy-rule' && privacyRedactionDraft.rules.length < 32) {
         privacyRedactionDraft.rules.push({ kind: '', prefix: '', regex: '' });
+        clearPrivacyRuleImport();
         renderPrivacyRedactionRules();
         document.getElementById('privacyRuleRows').querySelector('tr:last-child input')?.focus();
       } else if (action === 'remove-privacy-rule') {
         privacyRedactionDraft.rules.splice(Number(button.dataset.privacyIndex), 1);
+        clearPrivacyRuleImport();
         renderPrivacyRedactionRules();
+      } else if (action === 'preview-privacy-import') {
+        previewPrivacyRuleImport();
+      } else if (action === 'append-privacy-import' && privacyRuleImport && !document.getElementById('privacyAppendImport').disabled) {
+        const { rules } = privacyRuleImport;
+        privacyRedactionDraft.rules.push(...rules);
+        const input = document.getElementById('privacyImportInput');
+        input.value = '';
+        clearPrivacyRuleImport();
+        renderPrivacyRedactionRules();
+        setPrivacyImportStatus(t('settings.privacyRedaction.importAppended', { count: rules.length }));
+        input.focus();
+      } else if (action === 'copy-privacy-rules') {
+        copyPrivacyRules();
       }
     }
   });
@@ -1090,12 +1400,27 @@ function bindPrivacyRedactionModal() {
     const ruleField = input.dataset.privacyRule;
     if (ruleField) {
       privacyRedactionDraft.rules[Number(input.dataset.privacyIndex)][ruleField] = input.value;
+      clearPrivacyRuleImport();
+      if (ruleField === 'kind') renderPrivacyBlockKinds();
+    } else if (input.id === 'privacyImportInput') {
+      clearPrivacyRuleImport();
+    } else if (input.id === 'privacyBlockKindsSearch') {
+      renderPrivacyBlockKinds();
     } else if (field === 'words' || field === 'allow') {
       privacyRedactionDraft[field] = input.value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+      if (field === 'words') renderPrivacyBlockKinds();
     } else if (field?.startsWith('kinds.')) {
       privacyRedactionDraft.kinds[field.slice(6)] = input.checked;
+      renderPrivacyBlockKinds();
+    } else if (field?.startsWith('block_kinds.')) {
+      const kind = field.slice('block_kinds.'.length);
+      const selected = new Set(privacyRedactionDraft.block_kinds);
+      if (input.checked) selected.add(kind);
+      else selected.delete(kind);
+      privacyRedactionDraft.block_kinds = [...selected];
     } else if (field && typeof privacyRedactionDraft[field] === 'boolean') {
       privacyRedactionDraft[field] = input.checked;
+      if (field === 'secrets' || field === 'personal') renderPrivacyBlockKinds();
     }
   };
   modal.addEventListener('input', updateDraft);

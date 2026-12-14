@@ -221,31 +221,21 @@ type Server struct {
 
 // NewServer 创建并初始化一个新的 Server 实例
 func NewServer(store storage.Store) *Server {
-	return newServer(store, config.LogBatchTimeout)
+	return newServer(NewConfigService(store), config.LogBatchTimeout)
 }
 
 /**
  * @brief 从持久配置构建服务并启动共享后台工作流程。
- * @param store 配置、凭证、日志及调度状态使用的存储实现。
+ * @param configService 绑定服务存储的启动配置。
  * @param logBatchTimeout 日志批量写入的最大等待时长，单位为 time.Duration。
  * @return 返回完成初始化并已启动后台任务的服务实例。
  * @note 调用方负责关闭服务；关键配置初始化失败会终止进程。
  */
-func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
+func newServer(configService *ConfigService, logBatchTimeout time.Duration) *Server {
 	startedAt := time.Now()
-	// 初始化ConfigService（优先从数据库加载配置,环境变量作Fallback）
-	configService := NewConfigService(store)
-	loadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := configService.LoadDefaults(loadCtx); err != nil {
-		log.Fatalf("[FATAL] ConfigService初始化失败: %v", err)
-	}
+	loadStartupSettings(configService)
+	store := configService.store
 	log.Print("[INFO] ConfigService已加载系统配置（支持Web界面管理）")
-	if err := util.InstallCustomModelPricingJSON(configService.GetString(modelCustomPricingSettingKey, "{}")); err != nil {
-		// 数据库中的历史非法值不得以部分结果污染运行态；设置接口会继续拒绝该值。
-		log.Printf("[WARN] 无效的 %s，已回退为未配置: %v", modelCustomPricingSettingKey, err)
-		_ = util.InstallCustomModelPricing(nil)
-	}
 
 	// 管理员密码：仅从环境变量读取（安全考虑：密码不应存储在数据库中）
 	password := os.Getenv("CCLOAD_PASS")
@@ -268,21 +258,7 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 
 	// 从ConfigService读取运行时配置（启动时加载一次，修改后重启生效）
 	runtimeCfg := loadServerRuntimeConfig(configService)
-	reasoningAuto, reasoningErr := ParseReasoningAutoConfig(configService.GetString(reasoningAutoSettingKey, "{}"))
-	if reasoningErr != nil {
-		log.Fatalf("[FATAL] 无效的 reasoning_auto: %v", reasoningErr)
-	}
-	privacyPolicy, privacyErr := parsePrivacyPolicy(configService.GetString(privacySettingKey, "{}"))
-	if privacyErr != nil {
-		log.Fatalf("[FATAL] 无效的 privacy_redaction: %v", privacyErr)
-	}
 	warnMigratedEnvSettings()
-
-	// 运行时配置必须归属具体 Server/存储实例，构造函数不修改进程级状态。
-	bodyLimits := newRequestBodyLimits(runtimeCfg.MaxBodyBytes, runtimeCfg.MaxImageBodyBytes)
-	store.ConfigureCooldown(runtimeCfg.Cooldown)
-
-	maxConcurrency := runtimeCfg.MaxConcurrency
 
 	// TLS证书验证配置（仅环境变量）
 	// 这是一个危险开关：一旦关闭证书校验，上游 HTTPS 等同明文 + 任意中间人。
@@ -304,14 +280,94 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 	log.Printf("[INFO] HTTP/2已启用（HTTPS自动协商）；Antigravity Cloud Code 固定使用 HTTP/1.1；单 Transport 空闲连接上限=%d", transport.MaxIdleConns)
 	logHostOverrides(getHostOverrides())
 
+	client := newUpstreamHTTPClient(transport, runtimeCfg.UpstreamConnectionMaxAge)
+	antigravityClient := newAntigravityHTTPClient(transport, runtimeCfg.UpstreamConnectionMaxAge)
+	s := newProxyServer(configService, runtimeCfg, client, antigravityClient, logBatchTimeout)
+	s.startedAt = startedAt
+	s.skipTLSVerify = skipTLSVerify
+	s.upstreamChannelCount = len(channels)
+	s.protocolRegistry = newProtocolRegistry()
+	s.xaiSSOClient = newXAISSOHTTPClient(transport)
+	s.channelManagement = newChannelManagementService(store, s.getClientForChannel)
+	s.cursorBridgeRequired.Store(hasCursorChannel(channels))
+	s.initOAuthLogin()
+	bootstrapCostAndURLStats(store, s.costCache, s.urlSelector)
+
+	// 初始化统计缓存层（减少重复聚合查询）
+	s.statsCache = NewStatsCache(store)
+	log.Print("[INFO] 统计缓存已启用（智能 TTL，减少数据库聚合查询）")
+
+	s.loginRateLimiter = util.NewLoginRateLimiter()
+	s.authService = NewAuthService(
+		password,
+		s.loginRateLimiter,
+		store, // 传入store用于热更新令牌
+		s.configService,
+	)
+	s.authService.RegisterWebSessionRevokeHook(s.xaiOAuth.cancelByAdmin)
+
+	s.startProxyWorkers()
+	s.startBackgroundWorkers(channels)
+	s.startScheduledChannelCheckLoop()
+
+	s.oauthCredentialImportJobs = newOAuthCredentialImportJobManager(s.baseCtx, oauthCredentialImportMaxRunningJobs)
+	s.oauthCredentialCleanupJobs = newOAuthCredentialCleanupJobManager(s.baseCtx)
+
+	s.logService.StartCleanupLoop()
+	return s
+}
+
+/**
+ * @brief 读取启动配置并发布自定义模型定价。
+ * @param configService 绑定当前存储的配置服务。
+ * @note 读取失败时终止进程，非法价格按未配置处理。
+ */
+func loadStartupSettings(configService *ConfigService) {
+	loadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := configService.LoadDefaults(loadCtx); err != nil {
+		log.Fatalf("[FATAL] ConfigService初始化失败: %v", err)
+	}
+	if err := util.InstallCustomModelPricingJSON(configService.GetString(modelCustomPricingSettingKey, "{}")); err != nil {
+		// 数据库中的历史非法值不得以部分结果污染运行态；设置接口会继续拒绝该值。
+		log.Printf("[WARN] 无效的 %s，已回退为未配置: %v", modelCustomPricingSettingKey, err)
+		_ = util.InstallCustomModelPricing(nil)
+	}
+}
+
+/**
+ * @brief 创建包含全部内置转换器的独立协议注册表。
+ * @return 可在处理请求之前注册自定义转换器的注册表。
+ */
+func newProtocolRegistry() *protocol.Registry {
+	reg := protocol.NewRegistry()
+	protocolbuiltin.Register(reg)
+	return reg
+}
+
+/**
+ * @brief 装配代理请求的运行时状态及上游凭证服务。
+ * @param configService 已加载启动配置的配置服务。
+ * @param runtimeCfg 当前实例的运行时参数。
+ * @param client 默认上游客户端。
+ * @param antigravityClient Antigravity 专用客户端。
+ * @param logBatchTimeout 日志批量写入的最大等待时间。
+ * @return 尚未启动请求后台任务的服务。
+ * @note 调用方在启动前配置认证服务和协议注册表，使用后调用 Shutdown。
+ */
+func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig, client, antigravityClient *http.Client, logBatchTimeout time.Duration) *Server {
+	store := configService.store
+	// 运行时配置必须归属具体 Server/存储实例，构造函数不修改进程级状态。
+	bodyLimits := newRequestBodyLimits(runtimeCfg.MaxBodyBytes, runtimeCfg.MaxImageBodyBytes)
+	store.ConfigureCooldown(runtimeCfg.Cooldown)
+
+	maxConcurrency := runtimeCfg.MaxConcurrency
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 
 	s := &Server{
-		startedAt:              startedAt,
 		store:                  store,
 		configService:          configService,
 		reasoningDecisionSlots: make(chan struct{}, 16),
-		loginRateLimiter:       util.NewLoginRateLimiter(),
 
 		// 运行时配置（启动时加载，修改后重启生效）
 		maxKeyRetries:            runtimeCfg.MaxKeyRetries,
@@ -323,7 +379,6 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 		streamIdleTimeout:        runtimeCfg.StreamIdleTimeout,
 		nonStreamTimeout:         runtimeCfg.NonStreamTimeout,
 		upstreamConnectionMaxAge: runtimeCfg.UpstreamConnectionMaxAge,
-		upstreamChannelCount:     len(channels),
 		protocolTimeouts:         runtimeCfg.ProtocolTimeouts,
 		// 模型匹配配置（启动时加载，修改后重启生效）
 		modelFuzzyMatch:              runtimeCfg.ModelFuzzyMatch,
@@ -331,11 +386,9 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 		globalCooldownDetectionRules: runtimeCfg.GlobalCooldownDetectionRules,
 
 		// HTTP客户端：不设置请求总超时，连接复用时限只轮换连接池，不中断在途请求。
-		client:               newUpstreamHTTPClient(transport, runtimeCfg.UpstreamConnectionMaxAge),
-		antigravityClient:    newAntigravityHTTPClient(transport, runtimeCfg.UpstreamConnectionMaxAge),
+		client:               client,
+		antigravityClient:    antigravityClient,
 		credentialTransports: newCredentialHTTPClientCache(credentialHTTPClientCacheCapacity),
-		xaiSSOClient:         newXAISSOHTTPClient(transport),
-		skipTLSVerify:        skipTLSVerify,
 
 		// 并发控制：使用信号量限制最大并发请求数
 		concurrencySem: make(chan struct{}, maxConcurrency),
@@ -375,30 +428,18 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 	s.setMultimodalFallbackModels(runtimeCfg.MultimodalFallbackModels)
 	// Trial 暂停复用存储使用的同一份启动配置，不读取默认全局策略。
 	s.zaiStart.policy = util.NewCooldownPolicy(runtimeCfg.Cooldown)
-	s.reasoningAuto.Store(&reasoningAuto)
-	s.privacyPolicy.Store(privacyPolicy)
+	s.reasoningAuto.Store(runtimeCfg.ReasoningAuto)
+	s.privacyPolicy.Store(runtimeCfg.PrivacyPolicy)
 	s.privacyEngine = privacy.NewEngine()
-
-	reg := protocol.NewRegistry()
-	protocolbuiltin.Register(reg)
-	s.protocolRegistry = reg
-	s.channelManagement = newChannelManagementService(store, s.getClientForChannel)
 
 	// 初始化高性能缓存层（60秒TTL，避免数据库性能杀手查询）
 	s.channelCache = storage.NewChannelCache(store, 60*time.Second)
-	s.cursorBridgeRequired.Store(hasCursorChannel(channels))
 
-	codexOAuthService := codexauth.NewService(s.client)
-	s.codexService = codexOAuthService
-	s.codexCredentials = newCodexCredentialManager(codexOAuthService, store, s.getClientForChannel, func(int64) {
+	s.codexService = codexauth.NewService(s.client)
+	s.codexCredentials = newCodexCredentialManager(s.codexService, store, s.getClientForChannel, func(int64) {
 		s.InvalidateChannelListCache()
 	})
 	s.codexCredentials.refreshTracker = s.oauthCredentialRefreshes
-	s.codexOAuth = newCodexOAuthManager(codexOAuthService, store, func(channelID int64) {
-		s.codexCredentials.invalidate(channelID)
-		s.invalidateCooldownCache()
-		s.InvalidateChannelListCache()
-	})
 	s.antigravityService = antigravityauth.NewService(s.antigravityClient)
 	clientID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_OAUTH_CLIENT_ID"))
 	clientSecret := strings.TrimSpace(os.Getenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET"))
@@ -418,37 +459,11 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 	})
 	s.antigravityCredentials.refreshTracker = s.oauthCredentialRefreshes
 	s.antigravityCredentials.disableTOSAccount = s.disableAntigravityAccount
-	s.antigravityOAuth = newAntigravityOAuthManager(s.antigravityService, store, func(channelID int64) {
-		s.antigravityCredentials.invalidate(channelID)
-		s.invalidateCooldownCache()
-		s.InvalidateChannelListCache()
-	})
 	s.xaiService = xaiauth.NewService(s.client)
 	s.xaiCredentials = newXAICredentialManager(store, s.getClientForChannel, func(int64) {
 		s.InvalidateChannelListCache()
 	})
 	s.xaiCredentials.refreshTracker = s.oauthCredentialRefreshes
-	s.xaiOAuth = newXAIOAuthManager(
-		s.baseCtx,
-		s.xaiService,
-		func(ctx context.Context, options oauthLoginOptions, credential *xaiauth.Credential) (*xaiauth.Credential, error) {
-			service := s.xaiService
-			if options.client != nil {
-				service = nil
-			}
-			return completeXAICredential(ctx, service, options.clientOr(s.client), credential, xaiauth.CLIBaseURL)
-		},
-		func(ctx context.Context, options oauthLoginOptions, credential *xaiauth.Credential) (int64, error) {
-			cfg, _, err := createOrUpdateXAIChannel(ctx, store, credential, options.proxyURL)
-			if err != nil {
-				return 0, err
-			}
-			s.xaiCredentials.invalidate(cfg.ID)
-			s.invalidateCooldownCache()
-			s.InvalidateChannelListCache()
-			return cfg.ID, nil
-		},
-	)
 	s.anthropicService = anthropicauth.NewService(s.client)
 	s.anthropicCredentials = newAnthropicCredentialManager(
 		s.anthropicService, store, s.getClientForChannel, func(int64) { s.InvalidateChannelListCache() },
@@ -456,45 +471,22 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 	s.anthropicCredentials.refreshTracker = s.oauthCredentialRefreshes
 	s.anthropicCredentials.advisorOwners = &s.anthropicAdvisors
 	s.anthropicCredentials.disableAccountOnHold = s.disableTerminalOAuthCredential
-	anthropicModelBaseURL := s.withOAuthBaseURLOverride(newAnthropicOAuthChannel("", "")).URLs[0].RuntimeURL()
-	s.anthropicOAuth = newAnthropicOAuthManager(s.anthropicService, store, anthropicModelBaseURL, func(channelID int64) {
-		s.anthropicCredentials.invalidate(channelID)
-		s.invalidateCooldownCache()
-		s.InvalidateChannelListCache()
-	})
 	s.zaiService = zaiauth.NewService(s.client)
 	s.qoderUMID = qoderumid.NewManager(s.baseCtx, "data", s.client)
 	s.accioService = accioauth.NewService(s.client)
-	s.accioOAuth = newAccioOAuthManager(s)
 	s.accioCredentials = &accioCredentialManager{server: s}
 	s.qoderService = qoderauth.NewService(s.client)
 	s.qoderService.RiskHeaders = func(ctx context.Context, credential *qoderauth.Credential) (http.Header, error) {
 		return s.qoderUMID.Headers(ctx, credential.Region, credential.UserID)
 	}
 	s.qoderCredentials = &qoderCredentialManager{server: s}
-	s.qoderOAuth = &qoderOAuthManager{server: s, sessions: make(map[string]*qoderLoginSession)}
 	s.codeBuddyService = codebuddyauth.NewService(s.client)
 	s.loomyService = loomyauth.NewService(s.client)
 	s.codeBuddyCredentials = &codeBuddyCredentialManager{server: s}
-	s.codeBuddyOAuth = &codeBuddyOAuthManager{server: s, sessions: make(map[string]*codeBuddyLoginSession)}
 	s.zaiCredentials = newZAICredentialManager(store, s.getClientForChannel, func(int64) {
 		s.InvalidateChannelListCache()
 	})
 	s.zaiCredentials.refreshTracker = s.oauthCredentialRefreshes
-	s.zaiOAuth = newZAIOAuthManager(
-		s.baseCtx,
-		s.zaiService,
-		func(ctx context.Context, options zaiOAuthOptions, accessToken string) (*zaiauth.Credential, error) {
-			return s.buildZAICredential(ctx, zaiCredentialImportRequest{AccessToken: accessToken, Site: options.site}, options.oauthLoginOptions)
-		},
-		func(ctx context.Context, options zaiOAuthOptions, credential *zaiauth.Credential) (int64, string, error) {
-			cfg, _, err := s.commitZAICredential(ctx, credential, options.oauthLoginOptions)
-			if err != nil {
-				return 0, "", err
-			}
-			return cfg.ID, cfg.Name, nil
-		},
-	)
 	s.cursorService = cursorauth.NewService(s.client)
 	s.cursorCredentials = newCursorCredentialManager(store, s.getClientForChannel, func(int64) {
 		s.InvalidateChannelListCache()
@@ -521,19 +513,7 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 		log.Print("[INFO] 健康度排序已启用（基于成功率动态调整渠道优先级；冷却仍按原规则过滤）")
 	}
 
-	// 初始化成本缓存（启动时从数据库加载当日成本）
 	s.costCache = NewCostCache()
-	bootstrapCostAndURLStats(store, s.costCache, s.urlSelector)
-
-	// 初始化统计缓存层（减少重复聚合查询）
-	s.statsCache = NewStatsCache(store)
-	log.Print("[INFO] 统计缓存已启用（智能 TTL，减少数据库聚合查询）")
-
-	// ============================================================================
-	// 创建服务层（仅保留有价值的服务）
-	// ============================================================================
-
-	// 1. LogService（负责日志管理）
 	s.logService = NewLogService(
 		store,
 		config.DefaultLogBufferSize,
@@ -544,32 +524,69 @@ func newServer(store storage.Store, logBatchTimeout time.Duration) *Server {
 		&s.wg,
 	)
 	s.logService.batchTimeout = logBatchTimeout
-	// 2. AuthService（负责认证授权）
-	// 初始化时自动从数据库加载API访问令牌
-	s.authService = NewAuthService(
-		password,
-		s.loginRateLimiter,
-		store, // 传入store用于热更新令牌
-		s.configService,
-	)
-	s.authService.RegisterWebSessionRevokeHook(s.xaiOAuth.cancelByAdmin)
-
-	// 启动后台 worker（Token 统计 / Token 清理 / 状态清理）
-	s.startBackgroundWorkers()
-
-	s.startScheduledChannelCheckLoop()
-
-	s.oauthCredentialImportJobs = newOAuthCredentialImportJobManager(s.baseCtx, oauthCredentialImportMaxRunningJobs)
-	s.oauthCredentialCleanupJobs = newOAuthCredentialCleanupJobManager(s.baseCtx)
-
-	// 所有启动关键状态完成加载后，再启动非关键后台任务。
-	// SQLite 纯模式只有一个连接，维护任务不得与认证/渠道初始化竞争。
-	s.healthCache.Start()
-	s.logService.StartWorkers()
-	s.logService.StartCleanupLoop()
-
 	return s
+}
 
+/**
+ * @brief 为管理端创建 OAuth 登录会话与凭证导入回调。
+ * @note 使用代理侧已装配的上游服务，仅在启动时调用。
+ */
+func (s *Server) initOAuthLogin() {
+	store := s.store
+	s.codexOAuth = newCodexOAuthManager(s.codexService, store, func(channelID int64) {
+		s.codexCredentials.invalidate(channelID)
+		s.invalidateCooldownCache()
+		s.InvalidateChannelListCache()
+	})
+	s.antigravityOAuth = newAntigravityOAuthManager(s.antigravityService, store, func(channelID int64) {
+		s.antigravityCredentials.invalidate(channelID)
+		s.invalidateCooldownCache()
+		s.InvalidateChannelListCache()
+	})
+	s.xaiOAuth = newXAIOAuthManager(
+		s.baseCtx,
+		s.xaiService,
+		func(ctx context.Context, options oauthLoginOptions, credential *xaiauth.Credential) (*xaiauth.Credential, error) {
+			service := s.xaiService
+			if options.client != nil {
+				service = nil
+			}
+			return completeXAICredential(ctx, service, options.clientOr(s.client), credential, xaiauth.CLIBaseURL)
+		},
+		func(ctx context.Context, options oauthLoginOptions, credential *xaiauth.Credential) (int64, error) {
+			cfg, _, err := createOrUpdateXAIChannel(ctx, store, credential, options.proxyURL)
+			if err != nil {
+				return 0, err
+			}
+			s.xaiCredentials.invalidate(cfg.ID)
+			s.invalidateCooldownCache()
+			s.InvalidateChannelListCache()
+			return cfg.ID, nil
+		},
+	)
+	anthropicModelBaseURL := s.withOAuthBaseURLOverride(newAnthropicOAuthChannel("", "")).URLs[0].RuntimeURL()
+	s.anthropicOAuth = newAnthropicOAuthManager(s.anthropicService, store, anthropicModelBaseURL, func(channelID int64) {
+		s.anthropicCredentials.invalidate(channelID)
+		s.invalidateCooldownCache()
+		s.InvalidateChannelListCache()
+	})
+	s.accioOAuth = newAccioOAuthManager(s)
+	s.qoderOAuth = &qoderOAuthManager{server: s, sessions: make(map[string]*qoderLoginSession)}
+	s.codeBuddyOAuth = &codeBuddyOAuthManager{server: s, sessions: make(map[string]*codeBuddyLoginSession)}
+	s.zaiOAuth = newZAIOAuthManager(
+		s.baseCtx,
+		s.zaiService,
+		func(ctx context.Context, options zaiOAuthOptions, accessToken string) (*zaiauth.Credential, error) {
+			return s.buildZAICredential(ctx, zaiCredentialImportRequest{AccessToken: accessToken, Site: options.site}, options.oauthLoginOptions)
+		},
+		func(ctx context.Context, options zaiOAuthOptions, credential *zaiauth.Credential) (int64, string, error) {
+			cfg, _, err := s.commitZAICredential(ctx, credential, options.oauthLoginOptions)
+			if err != nil {
+				return 0, "", err
+			}
+			return cfg.ID, cfg.Name, nil
+		},
+	)
 }
 
 func hasCursorChannel(channels []*model.Config) bool {
@@ -720,7 +737,9 @@ type protocolTimeoutConfig struct {
 	NonStreamTimeout  time.Duration
 }
 
-// serverRuntimeConfig 启动期从数据库读取的运行时配置（修改后重启生效）
+/**
+ * @brief 从系统设置解析的实例启动配置，包括可在运行期替换的策略初值。
+ */
 type serverRuntimeConfig struct {
 	MaxKeyRetries                int
 	MaxConcurrency               int
@@ -740,6 +759,8 @@ type serverRuntimeConfig struct {
 	GlobalCooldownDetectionRules *model.CooldownDetectionRules
 	MultimodalFallbackModels     map[string]string
 	Cooldown                     util.CooldownSettings
+	ReasoningAuto                *model.ReasoningAutoConfig ///< 初始动态思考策略。
+	PrivacyPolicy                *privacy.Policy            ///< 当前实例独立的脱敏策略与检测缓存。
 }
 
 func loadGlobalCooldownDetectionRules(cs *ConfigService) *model.CooldownDetectionRules {
@@ -816,7 +837,12 @@ func loadCooldownSettings(cs *ConfigService) util.CooldownSettings {
 	return settings
 }
 
-// loadServerRuntimeConfig 从 ConfigService 加载运行时配置并校验，无效值兜底为默认值
+/**
+ * @brief 在读取渠道和建立上游连接池前解析运行时配置。
+ * @param cs 已加载系统设置的配置服务。
+ * @return 当前实例的启动配置。
+ * @note 动态思考或隐私策略无效时终止进程。
+ */
 func loadServerRuntimeConfig(cs *ConfigService) serverRuntimeConfig {
 	maxKeyRetries := cs.GetInt("max_key_retries", config.DefaultMaxKeyRetries)
 	if maxKeyRetries < 1 {
@@ -863,6 +889,14 @@ func loadServerRuntimeConfig(cs *ConfigService) serverRuntimeConfig {
 		log.Print("[INFO] 已启用模型模糊匹配：未命中时进行子串匹配并按版本排序选择最新模型")
 	}
 
+	reasoningAuto, err := ParseReasoningAutoConfig(cs.GetString(reasoningAutoSettingKey, "{}"))
+	if err != nil {
+		log.Fatalf("[FATAL] 无效的 reasoning_auto: %v", err)
+	}
+	privacyPolicy, err := parsePrivacyPolicy(cs.GetString(privacySettingKey, "{}"))
+	if err != nil {
+		log.Fatalf("[FATAL] 无效的 privacy_redaction: %v", err)
+	}
 	return serverRuntimeConfig{
 		MaxKeyRetries:                maxKeyRetries,
 		MaxConcurrency:               loadPositiveInt(cs, "max_concurrency", config.DefaultMaxConcurrency),
@@ -882,6 +916,8 @@ func loadServerRuntimeConfig(cs *ConfigService) serverRuntimeConfig {
 		GlobalCooldownDetectionRules: loadGlobalCooldownDetectionRules(cs),
 		MultimodalFallbackModels:     loadMultimodalFallbackModels(cs),
 		Cooldown:                     loadCooldownSettings(cs),
+		ReasoningAuto:                &reasoningAuto,
+		PrivacyPolicy:                privacyPolicy,
 	}
 }
 
@@ -1052,11 +1088,13 @@ func bootstrapCostAndURLStats(store storage.Store, costCache *CostCache, urlSele
 }
 
 /**
- * @brief 启动服务常驻后台任务并登记退出等待。
- * @note 仅在服务初始化完成后调用一次；Shutdown 通过服务上下文与关闭信号终止任务，并等待全部任务退出。
- * @details Loomy 签到使用独立循环，慢批次不会占用管理账户和 CodeBuddy 的调度循环。
+ * @brief 启动代理请求依赖的日志、统计和额度持久化任务。
+ * @note 认证和渠道初始化完成后调用一次，由 Shutdown 通知退出并等待写入完成。
  */
-func (s *Server) startBackgroundWorkers() {
+func (s *Server) startProxyWorkers() {
+	s.logService.StartWorkers()
+	s.healthCache.Start()
+
 	// 启动Token统计Worker（有界队列：性能可控，Shutdown可等待）
 	s.wg.Add(1)
 	go s.tokenStatsWorker()
@@ -1068,7 +1106,15 @@ func (s *Server) startBackgroundWorkers() {
 	// Anthropic 额度响应头同理：CAS 退避与成本对账不得计入客户端 TTFB。
 	s.wg.Add(1)
 	go s.anthropicPassiveUsageWorker()
+}
 
+/**
+ * @brief 启动定时维护与签到任务。
+ * @param channels 启动时已加载的只读渠道快照，供两个签到循环首次补偿。
+ * @note 仅在服务初始化完成后调用一次；Shutdown 通过服务上下文与关闭信号终止任务，并等待全部任务退出。
+ * @details Loomy 签到使用独立循环，慢批次不会占用管理账户和 CodeBuddy 的调度循环。
+ */
+func (s *Server) startBackgroundWorkers(channels []*model.Config) {
 	// 启动后台清理协程（Token 认证）
 	s.wg.Add(1)
 	go s.tokenCleanupLoop() // 定期清理过期Token
@@ -1083,9 +1129,9 @@ func (s *Server) startBackgroundWorkers() {
 	s.wg.Add(1)
 	go s.responsesExecutionSessionCleanupLoop()
 	s.wg.Add(1)
-	go s.managementCheckinLoop()
+	go s.managementCheckinLoop(channels)
 	s.wg.Add(1)
-	go s.loomyCheckinLoop()
+	go s.loomyCheckinLoop(channels)
 }
 
 func (s *Server) disabledURLReloadLoop() {
@@ -1235,7 +1281,7 @@ func newCredentialHTTPClientCache(capacity int) *credentialHTTPClientCache {
 	}
 	return &credentialHTTPClientCache{
 		capacity: capacity,
-		entries:  make(map[upstreamHTTPClientCacheKey]*list.Element, capacity),
+		entries:  make(map[upstreamHTTPClientCacheKey]*list.Element),
 		order:    list.New(),
 	}
 }
@@ -1303,7 +1349,7 @@ func (c *credentialHTTPClientCache) closeAll() {
 	for _, element := range c.entries {
 		clients = append(clients, element.Value.(credentialHTTPClientCacheEntry).client)
 	}
-	c.entries = make(map[upstreamHTTPClientCacheKey]*list.Element, c.capacity)
+	c.entries = nil
 	c.order.Init()
 	c.mu.Unlock()
 	for _, client := range clients {
@@ -1841,11 +1887,11 @@ func (s *Server) resolveProtocolTimeouts(plan protocol.TransformPlan) protocolTi
 }
 
 /**
- * @brief 注册代理、管理和静态页面路由及对应权限边界。
+ * @brief 注册 API 代理入口及其鉴权中间件，并为后续路由设置通用安全响应头。
  * @param r 尚未开始处理请求的 Gin 路由引擎。
  * @note 向传入引擎添加中间件和路由，应在开始服务请求之前调用。
  */
-func (s *Server) SetupRoutes(r *gin.Engine) {
+func (s *Server) setupProxyRoutes(r *gin.Engine) {
 	// 安全响应头（管理界面防护）
 	r.Use(func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
@@ -1882,7 +1928,23 @@ func (s *Server) SetupRoutes(r *gin.Engine) {
 		codexDirect.POST("/responses", s.HandleProxyRequest)
 		codexDirect.POST("/alpha/search", s.HandleProxyRequest)
 	}
+}
 
+/**
+ * @brief 注册代理、管理和静态页面路由及对应权限边界。
+ * @param r 尚未开始处理请求的 Gin 路由引擎。
+ * @note 向传入引擎添加中间件和路由，应在开始服务请求之前调用。
+ */
+func (s *Server) SetupRoutes(r *gin.Engine) {
+	s.setupProxyRoutes(r)
+	s.setupWebRoutes(r)
+}
+
+/**
+ * @brief 注册健康检查、网页、仪表盘及管理 API。
+ * @param r 已经由代理入口安装通用中间件的 Gin 路由引擎。
+ */
+func (s *Server) setupWebRoutes(r *gin.Engine) {
 	// 健康检查（公开访问，无需认证，K8s liveness/readiness probe）
 	r.GET("/health", s.HandleHealth)
 

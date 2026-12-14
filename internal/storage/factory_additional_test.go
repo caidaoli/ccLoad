@@ -8,9 +8,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ccLoad/internal/model"
+	sqlstore "ccLoad/internal/storage/sql"
 )
 
 func TestIsDirWritable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if !isDirWritable(dir) {
 		t.Fatalf("expected dir writable: %s", dir)
@@ -114,6 +118,7 @@ func TestNewStore_SQLiteMode_UsesTempCWDDefaultPath(t *testing.T) {
 }
 
 func TestValidateJournalMode(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input    string
 		expected string
@@ -140,6 +145,7 @@ func TestValidateJournalMode(t *testing.T) {
 }
 
 func TestBuildSQLiteDSN(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	dsn := buildSQLiteDSN(dbPath)
 	if !strings.Contains(dsn, dbPath) {
@@ -191,6 +197,7 @@ func TestNewStore_WithExplicitSQLitePath(t *testing.T) {
 }
 
 func TestCreateSQLiteStore_CreatesParentDir(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "nested", "deep", "test.db")
 
@@ -206,7 +213,137 @@ func TestCreateSQLiteStore_CreatesParentDir(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 SQLite 内存实例保留默认设置和外键约束，并且读写与关闭相互独立
+ * @param t 测试上下文
+ */
+func TestCreateSQLiteStore_MemoryInstancesAreIsolated(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	openStore := func(path string) Store {
+		t.Helper()
+		store, err := CreateSQLiteStore(path)
+		if err != nil {
+			t.Fatalf("CreateSQLiteStore(%q): %v", path, err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+
+	fileStore := openStore(filepath.Join(t.TempDir(), "defaults.db"))
+	defaults, err := fileStore.ListAllSettings(ctx)
+	if err != nil {
+		t.Fatalf("list file store defaults: %v", err)
+	}
+	assertDefaults := func(store Store) {
+		t.Helper()
+		settings, err := store.ListAllSettings(ctx)
+		if err != nil {
+			t.Fatalf("list memory store defaults: %v", err)
+		}
+		if len(settings) != len(defaults) {
+			t.Fatalf("memory store has %d settings, want %d", len(settings), len(defaults))
+		}
+		for i, setting := range settings {
+			got, want := *setting, *defaults[i]
+			got.UpdatedAt, want.UpdatedAt = 0, 0
+			if got != want {
+				t.Errorf("memory store setting = %+v, want %+v", got, want)
+			}
+		}
+	}
+
+	first := openStore(":memory:")
+	assertDefaults(first)
+	if err := first.UpdateSetting(ctx, "log_retention_days", "30"); err != nil {
+		t.Fatalf("update first memory store: %v", err)
+	}
+	second := openStore(":memory:")
+	setting, err := first.GetSetting(ctx, "log_retention_days")
+	if err != nil || setting.Value != "30" {
+		t.Fatalf("first store after opening second: setting = %+v, err = %v", setting, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first memory store: %v", err)
+	}
+	assertDefaults(second)
+
+	var foreignKeys int
+	if err := second.(*sqlstore.SQLStore).QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		t.Fatalf("second store foreign_keys = %d, err = %v, want 1", foreignKeys, err)
+	}
+}
+
+/**
+ * @brief 验证内存库关闭后新开的库仍从模板状态开始：数据、种子设置与自增序列复位，改过的表结构不遗留
+ * @param t 测试上下文
+ */
+func TestCreateSQLiteStore_MemoryStoreAfterCloseStartsFromTemplate(t *testing.T) {
+	ctx := t.Context()
+	openStore := func() *sqlstore.SQLStore {
+		t.Helper()
+		store, err := CreateSQLiteStore(":memory:")
+		if err != nil {
+			t.Fatalf("CreateSQLiteStore: %v", err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store.(*sqlstore.SQLStore)
+	}
+	createChannel := func(store *sqlstore.SQLStore) int64 {
+		t.Helper()
+		created, err := store.CreateConfig(ctx, &model.Config{
+			Name:     "pooled",
+			AuthType: model.AuthTypeAPIKey,
+			URLs:     model.ChannelURLs{{URL: "https://example.com"}},
+			Enabled:  true,
+		})
+		if err != nil {
+			t.Fatalf("create channel: %v", err)
+		}
+		return created.ID
+	}
+
+	dirty := openStore()
+	defaultRetention, err := dirty.GetSetting(ctx, "log_retention_days")
+	if err != nil {
+		t.Fatalf("get default setting: %v", err)
+	}
+	firstID := createChannel(dirty)
+	if err := dirty.UpdateSetting(ctx, "log_retention_days", "30"); err != nil {
+		t.Fatalf("update setting: %v", err)
+	}
+	if err := dirty.Close(); err != nil {
+		t.Fatalf("close dirty store: %v", err)
+	}
+
+	clean := openStore()
+	configs, err := clean.ListConfigs(ctx)
+	if err != nil || len(configs) != 0 {
+		t.Fatalf("channels after reopen = %d, err = %v, want 0", len(configs), err)
+	}
+	retention, err := clean.GetSetting(ctx, "log_retention_days")
+	if err != nil || retention.Value != defaultRetention.Value {
+		t.Fatalf("log_retention_days after reopen = %+v, err = %v, want %q", retention, err, defaultRetention.Value)
+	}
+	if id := createChannel(clean); id != firstID {
+		t.Fatalf("channel id after reopen = %d, want %d", id, firstID)
+	}
+	if _, err := clean.ExecContext(ctx, "CREATE TRIGGER pool_probe BEFORE INSERT ON channels BEGIN SELECT 1; END"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if err := clean.Close(); err != nil {
+		t.Fatalf("close schema-changed store: %v", err)
+	}
+
+	fresh := openStore()
+	var triggers int
+	if err := fresh.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'").Scan(&triggers); err != nil || triggers != 0 {
+		t.Fatalf("triggers after reopen = %d, err = %v, want 0", triggers, err)
+	}
+}
+
 func TestHybridBootstrapRetriesPendingImportAndPreservesExistingDatabase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "fresh.db")
 	store, err := createSQLiteStore(path)

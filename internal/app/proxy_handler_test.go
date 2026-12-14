@@ -862,8 +862,10 @@ func (r *cancelBodyReader) Read(p []byte) (int, error) {
  * @param t 当前测试上下文。
  */
 func TestHandleProxyRequest_BodyMemoryBudgetRejectsSlowUpload(t *testing.T) {
+	t.Parallel()
 	for _, encoding := range []string{"identity", "gzip"} {
 		t.Run(encoding, func(t *testing.T) {
+			t.Parallel()
 			srv := newTestServer(&Server{
 				requestBodyMemory: requestBodyMemoryBudget{limit: 512},
 				bodyLimits:        newRequestBodyLimits(4096, 4096),

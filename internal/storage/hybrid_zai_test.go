@@ -13,6 +13,7 @@ import (
  * @param t 测试上下文。
  */
 func TestHybridStore_ConditionalOAuthModelCooldown(t *testing.T) {
+	t.Parallel()
 	primary, local := createTestSQLiteStore(t), createTestSQLiteStore(t)
 	hybrid := NewHybridStore(local, primary)
 	t.Cleanup(func() { _ = hybrid.Close() })

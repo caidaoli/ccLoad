@@ -482,7 +482,7 @@ func reasoningDecisionUsage(response []byte, provider string) (*fwResult, bool) 
  * @param template 本次判断快照中的提示词模板
  * @param custom 本次判断快照中的自定义提示词；非自定义模板时忽略
  * @return 上游原始结果、解析等级和用量，失败时保留已获取的数据
- * @return 限流、传输、隐私遮蔽或响应格式错误；成功时为 nil
+ * @return 限流、传输、隐私遮蔽或响应格式错误；策略拦截可用 errors.Is 判为 privacy.ErrBlocked；成功时为 nil
  * @note 请求遵守渠道请求规则与隐私边界，响应体最多读取 1 MiB
  */
 func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, baseURL string, row modelRoutingSelection, transcript string, levels []string, template string, custom *model.ReasoningPrompt) (result reasoningCallResult, err error) {
@@ -494,12 +494,14 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 	result.baseURL = baseURL
 	// The effective level is not sent: it anchors the judge toward the current
 	// level, and downgrade confirmation already provides the hysteresis.
-	session := privacySessionFromContext(ctx)
+	session := privacySessionFromContext(ctx).DecisionSession()
+	ctx = withPrivacySession(ctx, session)
 	if session != nil {
+		// Rejected decisions are logged too, so record the time spent before any exit.
+		defer func() { result.privacyMaskNS = session.MaskDuration().Nanoseconds() }()
 		transcript, err = session.MaskText(transcript)
 		if err != nil {
-			s.privacyStats.blocked.Add(1)
-			return result, errors.New("privacy masking failed; decision request was not sent")
+			return result, privacyRequestError(err)
 		}
 	}
 	body, err := reasoningDecisionBody(provider, result.actualModel, transcript, levels, prompt)
@@ -516,7 +518,6 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 	body = applyBodyRules("application/json", body, cfg.BodyRules())
 	body, err = maskPrivacyBodyFromContext(ctx, body, "application/json")
 	if err != nil {
-		s.privacyStats.blocked.Add(1)
 		return result, err
 	}
 	req = cloneRequestWithBody(req, body)
@@ -535,10 +536,17 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 		compressRequestBody(outbound, encoding, body)
 	}
 	// As with proxy attempts, a call rejected by the channel's local limits was never sent.
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	release, err := s.reserveUpstreamRequest(cfg)
 	if err != nil {
 		debug.captureUpstreamError(err)
 		return result, err
+	}
+	if err := session.CommitMappings(body); err != nil {
+		release()
+		return result, privacyRequestError(err)
 	}
 	result.privacyMasked = session.CountSent(body)
 	resp, err := s.doReservedUpstreamRequest(cfg, outbound, release, nil)

@@ -201,7 +201,7 @@ func ensureLogsNewColumns(ctx context.Context, db *sql.DB, dialect Dialect) erro
 			return err
 		}
 	}
-	for _, column := range []string{"cache_30m_input_tokens", "cache_12h_input_tokens"} {
+	for _, column := range []string{"cache_30m_input_tokens", "cache_12h_input_tokens", "privacy_mask_ns"} {
 		if err := ensureColumn(ctx, db, dialect, "logs", column, "BIGINT NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}

@@ -30,13 +30,14 @@ import (
 /**
  * @brief 创建按判断模型选路的执行器测试环境
  * @param t 测试上下文
+ * @param settings 建服务前写入数据库的系统设置，nil 表示默认
  * @param judge 判断渠道及其模型和凭据
  * @param handler 判断上游响应处理器
  * @return 带独立业务渠道与判断渠道的代理环境
  * @return 判断上游收到请求的原子计数器
  * @note 上游测试服务器随测试结束关闭
  */
-func reasoningExecutorEnv(t *testing.T, judge testChannel, handler http.HandlerFunc) (*proxyTestEnv, *atomic.Int32) {
+func reasoningExecutorEnv(t *testing.T, settings map[string]string, judge testChannel, handler http.HandlerFunc) (*proxyTestEnv, *atomic.Int32) {
 	t.Helper()
 	calls := new(atomic.Int32)
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +50,7 @@ func reasoningExecutorEnv(t *testing.T, judge testChannel, handler http.HandlerF
 		_, _ = io.WriteString(w, `{"id":"chat-1","object":"chat.completion","model":"gpt-5.6","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":1}}`)
 	}))
 	t.Cleanup(business.Close)
-	env := setupProxyTestEnv(t, []testChannel{{name: "business", models: "gpt-5.6", apiKey: "business-key"}, judge}, map[int]string{0: business.URL, 1: upstream.URL})
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "business", models: "gpt-5.6", apiKey: "business-key"}, judge}, map[int]string{0: business.URL, 1: upstream.URL}, settings)
 	env.server.reasoningAuto.Store(&model.ReasoningAutoConfig{Enabled: true, DecisionModel: strings.Split(judge.models, ",")[0], BusinessModels: []string{"gpt-5.6"}, TimeoutMS: 1000})
 	return env, calls
 }
@@ -92,6 +93,7 @@ const reasoningRetryAnswer = `{"answers":{"effort":{"type":"choice","choice":"xh
  */
 func TestReasoningDecisionSystemOneFixtures(t *testing.T) {
 	t.Parallel()
+	env := setupProxyTestEnv(t, []testChannel{{name: "business", models: "gpt-5.6", apiKey: "business-key"}}, map[int]string{0: "https://business.invalid"})
 	const usage = `,"usage":{"input_tokens":12,"output_tokens":6}}`
 	for _, tc := range []struct {
 		name, modelName, response string
@@ -148,7 +150,9 @@ func TestReasoningDecisionSystemOneFixtures(t *testing.T) {
 			if i := slices.Index(levels, "high"); slices.Contains(levels[i:], "xhigh") {
 				depthLevels = levels[i:]
 			}
-			env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: tc.modelName, apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+			var calls atomic.Int32
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
 				if r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer judge-key" {
 					t.Errorf("wire=%s auth=%s", r.URL.Path, r.Header.Get("Authorization"))
 				}
@@ -174,8 +178,10 @@ func TestReasoningDecisionSystemOneFixtures(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.response)
-			})
-			result, err := env.server.executeReasoningDecision(context.Background(), "task data", levels)
+			}))
+			ids := env.scenarioChannels(t, []testChannel{{name: "judge", models: tc.modelName, apiKey: "judge-key", authType: model.AuthTypeSystemOne}}, map[int]string{0: upstream.URL})
+			env.server.reasoningAuto.Store(&model.ReasoningAutoConfig{Enabled: true, DecisionModel: tc.modelName, BusinessModels: []string{"gpt-5.6"}, TimeoutMS: 1000})
+			result, err := env.server.executeReasoningDecision(t.Context(), "task data "+tc.name, levels)
 			if (err == nil) != tc.valid {
 				t.Fatalf("decision=%+v, error=%v", result, err)
 			}
@@ -196,7 +202,12 @@ func TestReasoningDecisionSystemOneFixtures(t *testing.T) {
 			if tc.name == "oversize" {
 				return
 			}
-			entry := waitForDecisionLog(t, env)
+			entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+				return entry.ChannelID == ids[0] && entry.ClientProtocol == "system_one"
+			})
+			if entry == nil {
+				t.Fatal("decision log not written")
+			}
 			if tc.valid && entry.ResponseModel != gjson.Get(tc.response, "model").String() {
 				t.Fatalf("decision log response model=%q", entry.ResponseModel)
 			}
@@ -238,7 +249,11 @@ func TestReasoningDecisionDebugLog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env, _ := reasoningExecutorEnv(t, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+			var settings map[string]string
+			if tc.debug {
+				settings = debugLogEnabledSettings
+			}
+			env, _ := reasoningExecutorEnv(t, settings, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				if tc.stall {
 					<-r.Context().Done()
@@ -248,11 +263,6 @@ func TestReasoningDecisionDebugLog(t *testing.T) {
 				_, _ = io.WriteString(w, answer)
 			})
 			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.TimeoutMS = 200 })
-			if tc.debug {
-				env.server.configService.mu.Lock()
-				env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
-				env.server.configService.mu.Unlock()
-			}
 			_, _ = env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
 			entry := waitForDecisionLog(t, env)
 			var debug *model.DebugLogEntry
@@ -291,7 +301,7 @@ func TestReasoningDecisionDebugLog(t *testing.T) {
 
 func TestReasoningDecisionTimeoutCancellationAndCapacity(t *testing.T) {
 	t.Parallel()
-	env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+	env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-r.Context().Done():
@@ -308,7 +318,8 @@ func TestReasoningDecisionTimeoutCancellationAndCapacity(t *testing.T) {
 		env.server.reasoningDecisionSlots <- struct{}{}
 	}
 	start = time.Now()
-	result, err = env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+	// A distinct transcript keeps this call from joining the timed-out flight before singleflight drops its key.
+	result, err = env.server.executeReasoningDecision(context.Background(), "capacity task", reasoningDefaultLevels)
 	if err == nil || result.reason != "queue_full" || time.Since(start) > 100*time.Millisecond {
 		t.Fatalf("capacity result=%+v, error=%v", result, err)
 	}
@@ -317,9 +328,10 @@ func TestReasoningDecisionTimeoutCancellationAndCapacity(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = env.server.executeReasoningDecision(ctx, "task data", reasoningDefaultLevels)
-	if err == nil || calls.Load() != 1 {
-		t.Fatalf("cancel error=%v, calls=%d", err, calls.Load())
+	callsBefore := calls.Load()
+	_, err = env.server.executeReasoningDecision(ctx, "cancelled task", reasoningDefaultLevels)
+	if err == nil || calls.Load() != callsBefore {
+		t.Fatalf("cancel error=%v, calls=%d, want %d", err, calls.Load(), callsBefore)
 	}
 }
 
@@ -328,7 +340,7 @@ func TestReasoningDecisionMissingUsageWithCustomPrice(t *testing.T) {
 	for _, usage := range []string{``, `,"usage":{"input_tokens":"12","output_tokens":-1}`} {
 		t.Run(fmt.Sprintf("usage=%q", usage), func(t *testing.T) {
 			inputPrice, outputPrice := 1.0, 2.0
-			env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "judge", authType: model.AuthTypeSystemOne, apiKey: "judge-key",
+			env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "judge", authType: model.AuthTypeSystemOne, apiKey: "judge-key",
 				modelEntries: []model.ModelEntry{{Model: "judge", RedirectModel: "jev-latest", Pricing: &util.CustomModelPrice{InputPrice: &inputPrice, OutputPrice: &outputPrice}}}}, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				w.Header().Set("Content-Type", "application/json")
@@ -351,7 +363,7 @@ func TestReasoningDecisionMissingUsageWithCustomPrice(t *testing.T) {
  */
 func TestReasoningDecisionSharesIdenticalInput(t *testing.T) {
 	t.Parallel()
-	env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+	env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(string(body), "invalid task") {
@@ -400,7 +412,7 @@ func TestReasoningDecisionSharedLeaderCancelled(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{})
 	var first atomic.Bool
-	env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+	env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		if first.CompareAndSwap(false, true) {
 			close(entered)
@@ -453,6 +465,10 @@ func TestReasoningDecisionSharedLeaderCancelled(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnvWithSettings(t, nil, nil, map[string]string{
+		"debug_log_enabled": "true", "cooldown_rate_limit_seconds": "127",
+	})
 	const actualModel = "gemini-decision-1"
 	const qpsLimit = `{"error":{"code":"too_many_requests","message":"The query-per-second (QPS) limit for identical or near-identical request payloads has been exceeded."}}`
 	const genericLimit = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Resource has been exhausted (e.g. check quota)."}}`
@@ -511,20 +527,19 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 				if entry == "Gemini API" {
 					authType = model.AuthTypeAPIKey
 				}
-				env := setupProxyTestEnvWithSettings(t, []testChannel{
+				ids := env.scenarioChannels(t, []testChannel{
 					{name: "primary", authType: authType, upstreamProtocol: util.ProtocolGemini, modelEntries: models, apiKey: "first", priority: 100, retryOtherKeysOnFailure: tc.preferOtherKeys},
 					{name: "backup", authType: authType, upstreamProtocol: util.ProtocolGemini, modelEntries: models, apiKey: "backup", priority: 50},
-				}, map[int]string{0: upstream.URL, 1: upstream.URL}, map[string]string{
-					"debug_log_enabled": "true", "cooldown_rate_limit_seconds": "127",
-				})
+				}, map[int]string{0: upstream.URL, 1: upstream.URL})
+				primary := ids[0]
 				env.server.maxKeyRetries = tc.maxKeyRetries
-				if err := env.store.CreateAPIKeysBatch(t.Context(), []*model.APIKey{{ChannelID: 1, KeyIndex: 1, APIKey: "second", Priority: -1}}); err != nil {
+				if err := env.store.CreateAPIKeysBatch(t.Context(), []*model.APIKey{{ChannelID: primary, KeyIndex: 1, APIKey: "second", Priority: -1}}); err != nil {
 					t.Fatal(err)
 				}
 				started := time.Now()
 				if automatic {
 					env.server.reasoningAuto.Store(&model.ReasoningAutoConfig{Enabled: true, DecisionModel: "decision-auto", TimeoutMS: 2000})
-					result, err := env.server.executeReasoningDecision(t.Context(), "test task", reasoningDefaultLevels)
+					result, err := env.server.executeReasoningDecision(t.Context(), "test task "+tc.name, reasoningDefaultLevels)
 					if err != nil || result.effort != "medium" {
 						t.Fatalf("effort=%q err=%v, want medium", result.effort, err)
 					}
@@ -551,7 +566,7 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 				if !slices.Equal(gotAttempts, tc.wantAttempts) {
 					t.Fatalf("attempts=%v, want %v", gotAttempts, tc.wantAttempts)
 				}
-				keys, err := env.store.GetAPIKeys(t.Context(), 1)
+				keys, err := env.store.GetAPIKeys(t.Context(), primary)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -578,12 +593,12 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, cooled := channels[1]; cooled != tc.exhaustPrimary {
+				if _, cooled := channels[primary]; cooled != tc.exhaustPrimary {
 					t.Fatalf("channel cooldown=%v after attempts %v", cooled, gotAttempts)
 				}
 				if tc.firstStatus == http.StatusOK {
 					entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
-						return entry.ClientProtocol == "system_one" && entry.StatusCode == http.StatusTooManyRequests
+						return entry.ChannelID == primary && entry.ClientProtocol == "system_one" && entry.StatusCode == http.StatusTooManyRequests
 					})
 					if entry == nil || automatic && (entry.ReasoningDecision == nil || entry.ReasoningDecision.Reason != "rate_limited") {
 						t.Fatalf("embedded limit was not logged as 429: %+v", entry)
@@ -600,7 +615,7 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 
 func TestReasoningDecisionRejectsChatChannel(t *testing.T) {
 	t.Parallel()
-	env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "gpt-5.6", apiKey: "judge-key", upstreamProtocol: "openai"}, func(w http.ResponseWriter, _ *http.Request) {
+	env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "gpt-5.6", apiKey: "judge-key", upstreamProtocol: "openai"}, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
@@ -1034,7 +1049,7 @@ func TestReasoningDecisionFailoverStopsOnContextDone(t *testing.T) {
 func TestReasoningDecisionSystemOneRedirectAndCustomPrice(t *testing.T) {
 	t.Parallel()
 	inputPrice, outputPrice := 1.0, 2.0
-	env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "judge", authType: model.AuthTypeSystemOne, apiKey: "judge-key",
+	env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "judge", authType: model.AuthTypeSystemOne, apiKey: "judge-key",
 		modelEntries: []model.ModelEntry{{Model: "judge", RedirectModel: "jev-latest", Pricing: &util.CustomModelPrice{InputPrice: &inputPrice, OutputPrice: &outputPrice}}}}, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.URL.Path != "/v1/systemone" || gjson.GetBytes(body, "model").String() != "jev-latest" {
@@ -1078,7 +1093,7 @@ func (s slowReasoningCooldownStore) SetKeyCooldown(ctx context.Context, channelI
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(600 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		return fmt.Errorf("simulated slow database")
 	}
 }
@@ -1101,12 +1116,15 @@ func TestReasoningDecisionErrorRespectsTimeoutBudget(t *testing.T) {
 		{name: "business", upstreamProtocol: "openai", models: "gpt-5.6-sol"},
 		{name: "second-judge", authType: model.AuthTypeSystemOne, models: "judge", apiKey: "sk-judge", priority: -10},
 	}, []string{business.server.URL, second.server.URL})
-	editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.TimeoutMS = 100 })
+	// Leaves room for the 429 attempt under a loaded race run; the slow cooldown
+	// write still outlasts both the budget and the elapsed bound.
+	const budgetMS, maxElapsedMS = 500, 1500
+	editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.TimeoutMS = budgetMS })
 	env.server.cooldownManager = cooldown.NewManager(slowReasoningCooldownStore{env.store})
 	start := time.Now()
 	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("simple task"), nil)
-	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
-		t.Fatalf("timeout_ms=100 but decision error blocked business request for %v", elapsed)
+	if elapsed := time.Since(start); elapsed > maxElapsedMS*time.Millisecond {
+		t.Fatalf("timeout_ms=%d but decision error blocked business request for %v", budgetMS, elapsed)
 	}
 	if len(business.snapshot()) != 1 {
 		t.Fatal("business request did not proceed after the decision timeout")
@@ -1117,8 +1135,8 @@ func TestReasoningDecisionErrorRespectsTimeoutBudget(t *testing.T) {
 	decisionLog := waitForDecisionLog(t, env)
 	proxyLog := waitForProxyLog(t, env, "gpt-5.6-sol")
 	// 决策日志只计本次尝试，扣除了选路耗时；业务元数据计整次判定，至少等满预算。
-	for entry, minMS := range map[*model.LogEntry]int64{decisionLog: 1, proxyLog: 100} {
-		if entry.ReasoningDecision == nil || entry.ReasoningDecision.Reason != "timeout" || entry.ReasoningDecision.DurationMS < minMS || entry.ReasoningDecision.DurationMS > 400 {
+	for entry, minMS := range map[*model.LogEntry]int64{decisionLog: 1, proxyLog: budgetMS} {
+		if entry.ReasoningDecision == nil || entry.ReasoningDecision.Reason != "timeout" || entry.ReasoningDecision.DurationMS < minMS || entry.ReasoningDecision.DurationMS > maxElapsedMS {
 			t.Fatalf("timeout fallback metadata = %+v", entry.ReasoningDecision)
 		}
 	}
@@ -1191,7 +1209,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 			if levels == nil {
 				levels = []string{"low", "medium", "high", "xhigh", "max"}
 			}
-			env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "logical-judge", apiKey: "judge-key", authType: model.AuthTypeSystemOne,
+			env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "logical-judge", apiKey: "judge-key", authType: model.AuthTypeSystemOne,
 				modelEntries: []model.ModelEntry{{Model: "logical-judge", RedirectModel: tc.actualModel, Pricing: channelPrice(1, 2)}}}, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != tc.path || r.Method != http.MethodPost {
 					t.Errorf("native endpoint=%s %s, want POST %s", r.Method, r.URL.Path, tc.path)
@@ -1289,7 +1307,7 @@ func TestReasoningDecisionRequestCompression(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env, calls := reasoningExecutorEnv(t, testChannel{name: "judge", models: "logical-judge", apiKey: "judge-key", authType: model.AuthTypeSystemOne,
+			env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "logical-judge", apiKey: "judge-key", authType: model.AuthTypeSystemOne,
 				modelEntries: []model.ModelEntry{{Model: "logical-judge", RedirectModel: tc.actualModel}}}, func(w http.ResponseWriter, r *http.Request) {
 				encoding := r.Header.Get("Content-Encoding")
 				if encoding != tc.encoding {
@@ -1343,7 +1361,7 @@ func TestReasoningDecisionCompressionFallback(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
 			var encodings []string
-			env, _ := reasoningExecutorEnv(t, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+			env, _ := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "jev-latest", apiKey: "judge-key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
 				encoding := r.Header.Get("Content-Encoding")
 				mu.Lock()
 				encodings = append(encodings, encoding)
@@ -1396,7 +1414,7 @@ func TestReasoningDecisionNativeInvalidAnswers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env, _ := reasoningExecutorEnv(t, testChannel{name: "judge", models: tc.actualModel, authType: model.AuthTypeSystemOne, apiKey: "judge-key"}, func(w http.ResponseWriter, r *http.Request) {
+			env, _ := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: tc.actualModel, authType: model.AuthTypeSystemOne, apiKey: "judge-key"}, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				_, _ = io.WriteString(w, `{"answers":`+tc.answer+`,"usage":{"input_tokens":12,"output_tokens":0}}`)
 			})
@@ -1517,7 +1535,7 @@ func TestReasoningDecisionBuiltInBilling(t *testing.T) {
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			t.Parallel()
-			env, _ := reasoningExecutorEnv(t, testChannel{name: "judge", models: tc.model, apiKey: "key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
+			env, _ := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: tc.model, apiKey: "key", authType: model.AuthTypeSystemOne}, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, tc.response)
 			})

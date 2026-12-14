@@ -248,20 +248,23 @@ func TestLoomyCheckinSchedulerIsolationAndCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		envelope := newDueNewAPIEnvelope(upstream.URL)
-		envelope.Settings.DailyCheckinTime = time.Now().Add(time.Minute).Format("15:04")
-		seedManagementEnvelope(t, srv, "independent-management-checkin", envelope)
+		seedManagementEnvelope(t, srv, "initial-management-checkin", newDueNewAPIEnvelope(upstream.URL))
+		initial, err := srv.store.ListConfigs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedManagementEnvelope(t, srv, "added-after-startup-snapshot", newDueNewAPIEnvelope(upstream.URL))
 		srv.wg.Add(2)
-		go srv.loomyCheckinLoop()
-		go srv.managementCheckinLoop()
+		go srv.loomyCheckinLoop(initial)
+		go srv.managementCheckinLoop(initial)
 		synctest.Wait()
-		if loomyCalls.Load() != 1 || managementPosts.Load() != 0 {
+		if loomyCalls.Load() != 1 || managementPosts.Load() != 1 {
 			t.Fatalf("startup calls: loomy=%d management=%d", loomyCalls.Load(), managementPosts.Load())
 		}
 
 		time.Sleep(61 * time.Second)
 		synctest.Wait()
-		if managementPosts.Load() != 1 {
+		if managementPosts.Load() != 2 {
 			t.Fatal("slow Loomy check-in delayed the management check-in")
 		}
 		if loomyCalls.Load() != 1 {
@@ -1450,7 +1453,7 @@ func TestManagementCheckinSchedulerCancellationSkipsFalseAuditAndLoopStops(t *te
 	loop := newTestServer(&Server{store: loopStore, baseCtx: context.Background(), shutdownCh: make(chan struct{})})
 	loop.wg.Add(1)
 	loopDone := make(chan struct{})
-	go func() { loop.managementCheckinLoop(); close(loopDone) }()
+	go func() { loop.managementCheckinLoop(nil); close(loopDone) }()
 	close(loop.shutdownCh)
 	select {
 	case <-loopDone:

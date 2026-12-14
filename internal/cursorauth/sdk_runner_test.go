@@ -380,6 +380,7 @@ func TestBridgeCrashRestartsOnceForConcurrentCallers(t *testing.T) {
 }
 
 func TestBridgeAutomaticRestartRetriesStartFailuresUntilRecovery(t *testing.T) {
+	t.Parallel()
 	firstClient := &bridgeClient{}
 	recoveredClient := &bridgeClient{}
 	firstExited := make(chan struct{})
@@ -431,6 +432,7 @@ func TestBridgeAutomaticRestartRetriesStartFailuresUntilRecovery(t *testing.T) {
 }
 
 func TestBridgeCloseStopsPendingAutomaticRestarts(t *testing.T) {
+	t.Parallel()
 	firstClient := &bridgeClient{}
 	firstExited := make(chan struct{})
 	var spawnCount atomic.Int32
@@ -1157,6 +1159,7 @@ func TestSDKRunnerSendFailureReturnsBeforeAgentCleanup(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerActiveRequestOutlivesSessionIdleTimeout(t *testing.T) {
+	t.Parallel()
 	const idleTimeout = 20 * time.Millisecond
 	handler := &testAgentHandler{}
 	handler.sendFn = func(ctx context.Context, stream *connect.ServerStream[sdkv1.RunStreamMessage]) error {
@@ -1263,6 +1266,7 @@ func TestSDKRunnerCallerCancellationStopsSynchronousSend(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerReclaimsIdleToolSession(t *testing.T) {
+	t.Parallel()
 	runner, _ := newNativeToolTestRunner(t)
 	runner.idleTimeout = 20 * time.Millisecond
 	client := runner.bridge.process.client
@@ -2448,6 +2452,7 @@ func TestSDKRunnerSendsCatalogEffortAndImages(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerMapsCatalogReasoningParameters(t *testing.T) {
+	t.Parallel()
 	catalog := []*sdkv1.SdkModel{
 		{
 			Id: "gemini-4-argon",

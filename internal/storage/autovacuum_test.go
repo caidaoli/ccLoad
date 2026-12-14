@@ -8,6 +8,7 @@ import (
 )
 
 func TestSQLiteAutoVacuumEnabled(t *testing.T) {
+	t.Parallel()
 	testDB := t.TempDir() + "/test_autovacuum.db"
 	defer func() { _ = os.Remove(testDB) }()
 
@@ -39,6 +40,7 @@ func TestSQLiteAutoVacuumEnabled(t *testing.T) {
 }
 
 func TestSQLiteAutoVacuumOnExistingDBDoesNotRunFullVacuumOnStartup(t *testing.T) {
+	t.Parallel()
 	testDB := t.TempDir() + "/test_autovacuum_existing.db"
 	defer func() { _ = os.Remove(testDB) }()
 
@@ -87,6 +89,7 @@ func TestSQLiteAutoVacuumOnExistingDBDoesNotRunFullVacuumOnStartup(t *testing.T)
 }
 
 func TestSQLiteAutoVacuumOnExistingEmptyDB(t *testing.T) {
+	t.Parallel()
 	testDB := t.TempDir() + "/test_autovacuum_empty_existing.db"
 	defer func() { _ = os.Remove(testDB) }()
 

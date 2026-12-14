@@ -193,6 +193,16 @@ func TestPostgres(t *testing.T) {
 		verifyPrivacyMaskedMigrationAndRoundTrip(t, env.db, store, DialectPostgres)
 	})
 
+	t.Run("AuthTokenPrivacyModeMigrationAndRoundTrip", func(t *testing.T) {
+		cleanupPostgresTables(t, env.db)
+		store, err := createPostgresStore(env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		verifyAuthTokenPrivacyModeMigrationAndRoundTrip(t, env.db, store, DialectPostgres)
+	})
+
 	t.Run("UsageEstimateMigrationAndRoundTrip", func(t *testing.T) {
 		cleanupPostgresTables(t, env.db)
 		store, err := CreatePostgresStoreForTest(env.dsn)

@@ -22,10 +22,10 @@ import (
 
 func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
+	store := newCodexAuthTestStore(t)
 	ctx := context.Background()
-	cfg := createChannelManagementTestConfig(t, server.store, "managed")
-	service := newChannelManagementService(server.store, func(*model.Config) *http.Client { return server.client })
+	cfg := createChannelManagementTestConfig(t, store, "managed")
+	service := newChannelManagementService(store, func(*model.Config) *http.Client { return newTestHTTPClient() })
 
 	view, err := service.SaveSettings(ctx, cfg, &channelManagementInput{
 		Profile:     model.ChannelManagementProfileNewAPI,
@@ -39,7 +39,7 @@ func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 		t.Fatalf("created view = %#v", view)
 	}
 
-	stored, err := server.store.GetConfig(ctx, cfg.ID)
+	stored, err := store.GetConfig(ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal state: %v", err)
 	}
-	updated, err := server.store.CompareAndSwapChannelManagement(ctx, cfg.ID, stored.OAuthCredential, rawWithState)
+	updated, err := store.CompareAndSwapChannelManagement(ctx, cfg.ID, stored.OAuthCredential, rawWithState)
 	if err != nil || !updated {
 		t.Fatalf("seed state = (%v, %v)", updated, err)
 	}
@@ -70,7 +70,7 @@ func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 	if view.LastCheckinStatus != "success" || view.LastCheckinAt == nil || !view.LastCheckinAt.Equal(checkinAt) {
 		t.Fatalf("settings update lost state: %#v", view)
 	}
-	stored, err = server.store.GetConfig(ctx, cfg.ID)
+	stored, err = store.GetConfig(ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("GetConfig updated: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 	if view.CredentialConfigured || view.Profile != "" || view.BaseURL != "" {
 		t.Fatalf("disabled view = %#v", view)
 	}
-	stored, err = server.store.GetConfig(ctx, cfg.ID)
+	stored, err = store.GetConfig(ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("GetConfig disabled: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 		t.Fatalf("disable retained private envelope: %q", stored.OAuthCredential)
 	}
 
-	fresh := createChannelManagementTestConfig(t, server.store, "fresh")
+	fresh := createChannelManagementTestConfig(t, store, "fresh")
 	if _, err = service.SaveSettings(ctx, fresh, &channelManagementInput{
 		Profile: model.ChannelManagementProfileNewAPI,
 		BaseURL: "https://fresh.example.com",
@@ -122,11 +122,11 @@ func TestChannelManagementServiceSaveSettingsMergesAndRedacts(t *testing.T) {
 
 func TestChannelManagementServiceSaveSettingsPreservesHiddenUserIDForSameAccount(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
-	cfg := createChannelManagementTestConfig(t, server.store, "preserve-user")
+	store := newCodexAuthTestStore(t)
+	cfg := createChannelManagementTestConfig(t, store, "preserve-user")
 	userID := int64(42)
 	checkinAt := time.Date(2026, 8, 25, 7, 30, 0, 0, time.UTC)
-	cfg = seedChannelManagementTestEnvelope(t, server.store, cfg, &model.ChannelManagementEnvelope{
+	cfg = seedChannelManagementTestEnvelope(t, store, cfg, &model.ChannelManagementEnvelope{
 		Kind:    model.ChannelManagementKind,
 		Version: model.ChannelManagementVersion,
 		Profile: model.ChannelManagementProfileNewAPI,
@@ -137,7 +137,7 @@ func TestChannelManagementServiceSaveSettingsPreservesHiddenUserIDForSameAccount
 			LastScheduledDay: "2026-08-25", LastCheckinStatus: "success", LastCheckinAt: &checkinAt,
 		},
 	})
-	service := newChannelManagementService(server.store, func(*model.Config) *http.Client { return server.client })
+	service := newChannelManagementService(store, func(*model.Config) *http.Client { return newTestHTTPClient() })
 
 	view, err := service.SaveSettings(context.Background(), cfg, &channelManagementInput{
 		Profile:             model.ChannelManagementProfileNewAPI,
@@ -154,7 +154,7 @@ func TestChannelManagementServiceSaveSettingsPreservesHiddenUserIDForSameAccount
 	if view.LastCheckinStatus != "success" || view.LastCheckinAt == nil || !view.LastCheckinAt.Equal(checkinAt) {
 		t.Fatalf("daily-only edit cleared state: %#v", view)
 	}
-	stored, err := server.store.GetConfig(context.Background(), cfg.ID)
+	stored, err := store.GetConfig(context.Background(), cfg.ID)
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
@@ -210,12 +210,12 @@ func TestChannelManagementServiceSaveSettingsClearsStateWhenAccountIdentityChang
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			server := newInMemoryServer(t)
-			cfg := createChannelManagementTestConfig(t, server.store, "identity-"+tt.name)
+			store := newCodexAuthTestStore(t)
+			cfg := createChannelManagementTestConfig(t, store, "identity-"+tt.name)
 			oldUserID := int64(42)
 			checkinAt := time.Date(2026, 8, 25, 7, 30, 0, 0, time.UTC)
 			remaining := 12.5
-			cfg = seedChannelManagementTestEnvelope(t, server.store, cfg, &model.ChannelManagementEnvelope{
+			cfg = seedChannelManagementTestEnvelope(t, store, cfg, &model.ChannelManagementEnvelope{
 				Kind:    model.ChannelManagementKind,
 				Version: model.ChannelManagementVersion,
 				Profile: model.ChannelManagementProfileNewAPI,
@@ -227,7 +227,7 @@ func TestChannelManagementServiceSaveSettingsClearsStateWhenAccountIdentityChang
 					LastBalance: &model.ChannelManagementBalanceSnapshot{BalanceUSD: &remaining, SampledAt: checkinAt},
 				},
 			})
-			service := newChannelManagementService(server.store, func(*model.Config) *http.Client { return server.client })
+			service := newChannelManagementService(store, func(*model.Config) *http.Client { return newTestHTTPClient() })
 
 			view, err := service.SaveSettings(context.Background(), cfg, &tt.input)
 			if err != nil {
@@ -236,7 +236,7 @@ func TestChannelManagementServiceSaveSettingsClearsStateWhenAccountIdentityChang
 			if view.LastCheckinStatus != "" || view.LastCheckinAt != nil || view.Balance != nil {
 				t.Fatalf("identity change retained public state: %#v", view)
 			}
-			stored, err := server.store.GetConfig(context.Background(), cfg.ID)
+			stored, err := store.GetConfig(context.Background(), cfg.ID)
 			if err != nil {
 				t.Fatalf("GetConfig: %v", err)
 			}
@@ -254,10 +254,10 @@ func TestChannelManagementServiceSaveSettingsClearsStateWhenAccountIdentityChang
 
 func TestChannelManagementServiceSaveSettingsWrapsValidationAsInvalidRequest(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
-	cfg := createChannelManagementTestConfig(t, server.store, "invalid-settings")
+	store := newCodexAuthTestStore(t)
+	cfg := createChannelManagementTestConfig(t, store, "invalid-settings")
 	const token = "validation-private-token"
-	service := newChannelManagementService(server.store, func(*model.Config) *http.Client { return server.client })
+	service := newChannelManagementService(store, func(*model.Config) *http.Client { return newTestHTTPClient() })
 
 	_, err := service.SaveSettings(context.Background(), cfg, &channelManagementInput{
 		Profile:     model.ChannelManagementProfileNewAPI,
@@ -314,9 +314,9 @@ func (s *channelManagementConflictStore) CompareAndSwapChannelManagement(
 
 func TestChannelManagementServiceSaveSettingsCASConflictMergesLatestLocalEnvelope(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
+	store := newCodexAuthTestStore(t)
 	ctx := context.Background()
-	cfg := createChannelManagementTestConfig(t, server.store, "cas")
+	cfg := createChannelManagementTestConfig(t, store, "cas")
 	seed := &model.ChannelManagementEnvelope{
 		Kind:    model.ChannelManagementKind,
 		Version: model.ChannelManagementVersion,
@@ -330,14 +330,14 @@ func TestChannelManagementServiceSaveSettingsCASConflictMergesLatestLocalEnvelop
 	if err != nil {
 		t.Fatalf("marshal seed: %v", err)
 	}
-	updated, err := server.store.CompareAndSwapChannelManagement(ctx, cfg.ID, "", seedRaw)
+	updated, err := store.CompareAndSwapChannelManagement(ctx, cfg.ID, "", seedRaw)
 	if err != nil || !updated {
 		t.Fatalf("seed CAS = (%v, %v)", updated, err)
 	}
 	cfg.OAuthCredential = seedRaw
 
-	conflicts := &channelManagementConflictStore{Store: server.store}
-	service := newChannelManagementService(conflicts, func(*model.Config) *http.Client { return server.client })
+	conflicts := &channelManagementConflictStore{Store: store}
+	service := newChannelManagementService(conflicts, func(*model.Config) *http.Client { return newTestHTTPClient() })
 	view, err := service.SaveSettings(ctx, cfg, &channelManagementInput{
 		Profile: model.ChannelManagementProfileSub2API,
 		BaseURL: "https://old.example.com/",
@@ -348,7 +348,7 @@ func TestChannelManagementServiceSaveSettingsCASConflictMergesLatestLocalEnvelop
 	if view.LastCheckinStatus != "concurrent-success" {
 		t.Fatalf("CAS retry overwrote concurrent state: %#v", view)
 	}
-	stored, err := server.store.GetConfig(ctx, cfg.ID)
+	stored, err := store.GetConfig(ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}
@@ -395,14 +395,14 @@ func (s *channelManagementBlockingStore) GetConfig(ctx context.Context, id int64
 
 func TestChannelManagementServiceGateAndOperationDeadline(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
-	first := createChannelManagementTestConfig(t, server.store, "first")
-	second := createChannelManagementTestConfig(t, server.store, "second")
+	baseStore := newCodexAuthTestStore(t)
+	first := createChannelManagementTestConfig(t, baseStore, "first")
+	second := createChannelManagementTestConfig(t, baseStore, "second")
 	store := &channelManagementBlockingStore{
-		Store: server.store, blockID: first.ID,
+		Store: baseStore, blockID: first.ID,
 		entered: make(chan int64, 4), release: make(chan struct{}), deadlines: make(map[int64]time.Time),
 	}
-	service := newChannelManagementService(store, func(*model.Config) *http.Client { return server.client })
+	service := newChannelManagementService(store, func(*model.Config) *http.Client { return newTestHTTPClient() })
 
 	firstDone := make(chan error, 1)
 	started := time.Now()

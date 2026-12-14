@@ -75,10 +75,34 @@ type AuthToken struct {
 	// ChannelRestrictionMode 决定列表语义：allow=白名单，deny=黑名单。
 	AllowedChannelIDs      []int64 `json:"allowed_channel_ids,omitempty"`
 	ChannelRestrictionMode string  `json:"channel_restriction_mode,omitempty"` // allow|deny，空视为 allow
+	PrivacyMode            string  `json:"privacy_mode"`                       ///< 为空时遵循系统隐私脱敏开关。
 
 	// 并发限制（2026-04新增）
 	RPMLimit       int `json:"rpm_limit"`       // 每分钟请求数限制，0表示无限制
 	MaxConcurrency int `json:"max_concurrency"` // 最大并发请求数，0表示无限制
+}
+
+/**
+ * @brief API 令牌的隐私脱敏模式。
+ */
+const (
+	TokenPrivacyModeInherit = ""    ///< 遵循系统隐私脱敏开关。
+	TokenPrivacyModeOn      = "on"  ///< 强制启用隐私脱敏。
+	TokenPrivacyModeOff     = "off" ///< 强制关闭隐私脱敏。
+)
+
+/**
+ * @brief 检查令牌隐私模式是否属于允许的值。
+ * @param mode 待检查的隐私模式。
+ * @return 模式无效时返回校验错误，否则为 nil。
+ */
+func ValidateTokenPrivacyMode(mode string) error {
+	switch mode {
+	case TokenPrivacyModeInherit, TokenPrivacyModeOn, TokenPrivacyModeOff:
+		return nil
+	default:
+		return errors.New("privacy_mode must be empty, on, or off")
+	}
 }
 
 /**
@@ -459,6 +483,7 @@ type authTokenJSON struct {
 	ModelRestrictionMode     string    `json:"model_restriction_mode"`   ///< 限制列表的模式，始终返回 allow 或 deny。
 	AllowedChannelIDs        []int64   `json:"allowed_channel_ids,omitempty"`
 	ChannelRestrictionMode   string    `json:"channel_restriction_mode,omitempty"`
+	PrivacyMode              string    `json:"privacy_mode"` ///< 为空时遵循系统设置。
 	RPMLimit                 int       `json:"rpm_limit"`
 	MaxConcurrency           int       `json:"max_concurrency"`
 }
@@ -514,6 +539,7 @@ func (t AuthToken) MarshalJSON() ([]byte, error) {
 		ModelRestrictionMode:     modelRestrictionMode,
 		AllowedChannelIDs:        t.AllowedChannelIDs,
 		ChannelRestrictionMode:   channelRestrictionMode,
+		PrivacyMode:              t.PrivacyMode,
 		RPMLimit:                 t.RPMLimit,
 		MaxConcurrency:           t.MaxConcurrency,
 	})

@@ -116,11 +116,41 @@
 
 #privacyRedactionEditor .privacy-redaction-toolbar {
   align-items: flex-start;
+  flex-wrap: wrap;
   margin: 0;
 }
 
-.privacy-redaction-toolbar > .btn {
-  flex: 0 0 auto;
+.privacy-redaction-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.privacy-redaction-import {
+  padding: 10px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+}
+
+.privacy-redaction-import summary {
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.privacy-redaction-import-body {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.privacy-redaction-import-status:empty,
+.privacy-redaction-block-kinds[hidden] {
+  display: none;
+}
+
+.privacy-redaction-import-status.is-error {
+  color: var(--error-600);
 }
 
 .privacy-redaction-help {
@@ -163,6 +193,15 @@
   grid-column: 1 / -1;
   padding-top: 10px;
   border-top: 1px solid var(--surface-border);
+}
+
+.privacy-redaction-kinds.privacy-redaction-block-kinds {
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  margin: 0;
+}
+
+.privacy-redaction-block-kinds .privacy-redaction-checkbox {
+  overflow-wrap: anywhere;
 }
 
 .privacy-redaction-inline {

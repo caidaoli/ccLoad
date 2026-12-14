@@ -323,6 +323,7 @@ func newNativeToolTestRunner(t *testing.T) (*SDKRunner, *nativeToolAgentHandler)
  * @param t 测试上下文。
  */
 func TestSDKRunnerNativeToolsKeepConcurrentThreadsIsolated(t *testing.T) {
+	t.Parallel()
 	runner, handler := newNativeToolTestRunner(t)
 	credential := &Credential{APIKey: "shared-channel-key"}
 	newRequest := func(prompt, threadID string) Request {
@@ -375,6 +376,7 @@ func TestSDKRunnerNativeToolsKeepConcurrentThreadsIsolated(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerReplaysCompletedNativeToolTurn(t *testing.T) {
+	t.Parallel()
 	runner, _ := newNativeToolTestRunner(t)
 	credential := &Credential{APIKey: "channel-key"}
 	events, err := runner.Run(context.Background(), credential, Request{
@@ -417,6 +419,7 @@ func TestSDKRunnerReplaysCompletedNativeToolTurn(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerReplaysCurrentToolTurnOutput(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		delta  string
@@ -428,6 +431,7 @@ func TestSDKRunnerReplaysCurrentToolTurnOutput(t *testing.T) {
 		{"partial text and failure", "Disconnect", []string{"thinking:Before.", "text:Disconnect", "thinking:After.", "error:cursor SDK_ERROR_CODE_RATE_LIMIT_EXCEEDED: Upstream busy"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			runner, handler := newNativeToolTestRunner(t)
 			handler.toolTurnText = "Disconnect"
 			handler.finishTurn = func(stream *connect.ServerStream[sdkv1.RunStreamMessage], agentID, runID string) error {
@@ -503,6 +507,7 @@ func TestSDKRunnerReplaysCurrentToolTurnOutput(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerReplaysNextPendingNativeToolBatch(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	runner, handler := newNativeToolTestRunner(t)
@@ -602,6 +607,7 @@ func TestSDKRunnerReplaysNextPendingNativeToolBatch(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerHonorsToolChoiceOnNativeResume(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		body       string
@@ -616,6 +622,7 @@ func TestSDKRunnerHonorsToolChoiceOnNativeResume(t *testing.T) {
 		{"omitted", `{"messages":[{"role":"tool","tool_call_id":%q,"content":"first-result"}]}`, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			runner, handler := newNativeToolTestRunner(t)
@@ -716,6 +723,7 @@ func TestSDKRunnerHonorsToolChoiceOnNativeResume(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerNarrowsNativeToolPolicy(t *testing.T) {
+	t.Parallel()
 	for _, restriction := range []struct {
 		name string
 		json string
@@ -728,6 +736,7 @@ func TestSDKRunnerNarrowsNativeToolPolicy(t *testing.T) {
 		{"Responses allowed_tools", `"tool_choice":{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"none"}]}`},
 	} {
 		t.Run(restriction.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			runner, handler := newNativeToolTestRunner(t)
@@ -818,6 +827,7 @@ func TestSDKRunnerNarrowsNativeToolPolicy(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerRejectsNativeToolPolicyChangesBeforeResolving(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	runner, handler := newNativeToolTestRunner(t)
@@ -855,6 +865,7 @@ func TestSDKRunnerRejectsNativeToolPolicyChangesBeforeResolving(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerMixedTurnInheritsNarrowedToolPolicy(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	runner, handler := newNativeToolTestRunner(t)
@@ -926,6 +937,7 @@ func TestSDKRunnerMixedTurnInheritsNarrowedToolPolicy(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerPreservesUserInputWithToolResults(t *testing.T) {
+	t.Parallel()
 	scope := testCursorSessionScope
 	scope.SessionID, scope.ThreadID = "session", "thread"
 	for _, tc := range []struct {
@@ -1110,6 +1122,7 @@ func TestSDKRunnerPreservesUserInputWithToolResults(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerReplaysLatestDistinctMixedToolTurn(t *testing.T) {
+	t.Parallel()
 	runner, handler := newNativeToolTestRunner(t)
 	credential := &Credential{APIKey: "channel-key"}
 	call := readNativeToolCall(t, mustRun(t, runner, credential, Request{
@@ -1153,6 +1166,7 @@ func TestSDKRunnerReplaysLatestDistinctMixedToolTurn(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerScopesNativeToolResumeAndReplay(t *testing.T) {
+	t.Parallel()
 	const originalModel = "model-1"
 	credential := &Credential{APIKey: "channel-key"}
 	for _, tt := range []struct {
@@ -1169,6 +1183,7 @@ func TestSDKRunnerScopesNativeToolResumeAndReplay(t *testing.T) {
 		{"fast variant", testCursorSessionScope, credential, originalModel + "-fast"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			runner, handler := newNativeToolTestRunner(t)
 			start := Request{
 				Model: originalModel, Prompt: "lookup", SessionScope: testCursorSessionScope,
@@ -1247,6 +1262,7 @@ func TestSDKRunnerToolContinuationModelMatchesClientIdentity(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerDeletesUnscopedToolSession(t *testing.T) {
+	t.Parallel()
 	runner, _ := newNativeToolTestRunner(t)
 	runner.idleTimeout = time.Minute
 	client := runner.bridge.process.client
@@ -1326,6 +1342,7 @@ func TestSDKRunnerSeparatesParkedAgentSessionsAndThreads(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerAppliesChangedToolTurnInstructions(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name          string
 		resume        string
@@ -1339,6 +1356,7 @@ func TestSDKRunnerAppliesChangedToolTurnInstructions(t *testing.T) {
 		{"cleared system", `{"role":"system","content":""},%s`, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			runner, handler := newNativeToolTestRunner(t)
 			handler.deleted = make(chan string, 2)
 			credential := &Credential{APIKey: "key"}
@@ -1383,6 +1401,7 @@ func TestSDKRunnerAppliesChangedToolTurnInstructions(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerHandlesConcurrentToolCallbacks(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name   string
 		option string
@@ -1393,6 +1412,7 @@ func TestSDKRunnerHandlesConcurrentToolCallbacks(t *testing.T) {
 		{"serial Anthropic", `,"tool_choice":{"type":"auto","disable_parallel_tool_use":true}`, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			runner, handler := newNativeToolTestRunner(t)
 			credential := &Credential{APIKey: "key"}
 			secondResult := make(chan any, 1)
@@ -1500,6 +1520,7 @@ func TestSDKRunnerResolvesModelSuffixes(t *testing.T) {
 }
 
 func TestSDKRunnerFallsBackToNewTurnWhenToolSessionIsMissing(t *testing.T) {
+	t.Parallel()
 	runner, handler := newNativeToolTestRunner(t)
 	credential := &Credential{APIKey: "channel-key"}
 	request := ParseRequest([]byte(`{
@@ -1536,6 +1557,7 @@ func TestSDKRunnerFallsBackToNewTurnWhenToolSessionIsMissing(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerIgnoresURLImagesAlreadyInActiveHistory(t *testing.T) {
+	t.Parallel()
 	runner, handler := newNativeToolTestRunner(t)
 	handler.toolBeforeStream = true
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -1692,6 +1714,7 @@ func TestSDKRunnerNativeToolResultImages(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerDoesNotEstimateUsageAtNativeToolBoundary(t *testing.T) {
+	t.Parallel()
 	runner, handler := newNativeToolTestRunner(t)
 	events, err := runner.Run(context.Background(), &Credential{APIKey: "channel-key"}, Request{
 		Model: "model-1", Prompt: "lookup", ToolChoice: "auto", SessionScope: testCursorSessionScope,
@@ -1725,6 +1748,7 @@ func TestSDKRunnerDoesNotEstimateUsageAtNativeToolBoundary(t *testing.T) {
 }
 
 func TestSDKRunnerReplaysCompletedToolResultAfterClientCompaction(t *testing.T) {
+	t.Parallel()
 	runner, _ := newNativeToolTestRunner(t)
 	credential := &Credential{APIKey: "channel-key"}
 	events, err := runner.Run(context.Background(), credential, Request{
@@ -1753,6 +1777,7 @@ func TestSDKRunnerReplaysCompletedToolResultAfterClientCompaction(t *testing.T) 
 }
 
 func TestSDKRunnerConcurrentlyReplaysDuplicateToolResult(t *testing.T) {
+	t.Parallel()
 	runner, _ := newNativeToolTestRunner(t)
 	credential := &Credential{APIKey: "channel-key"}
 	events, err := runner.Run(context.Background(), credential, Request{
@@ -1810,6 +1835,7 @@ func TestSDKRunnerConcurrentlyReplaysDuplicateToolResult(t *testing.T) {
 }
 
 func TestSDKSessionBatchesConcurrentNativeToolCalls(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	session := &sdkSession{
@@ -1842,6 +1868,7 @@ func TestSDKSessionBatchesConcurrentNativeToolCalls(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKSessionToolBatchCarriesLateStepUsage(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	session := &sdkSession{ctx: ctx, cancel: cancel, events: make(chan Event, 4), done: make(chan struct{})}
@@ -1925,6 +1952,7 @@ func TestSDKSessionDeliversTerminalAfterFullEventBuffer(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKSessionToolBatchWaitsForStoppingRun(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name  string
 		cause error
@@ -2009,6 +2037,7 @@ func resumeNativeToolCall(t *testing.T, runner *SDKRunner, credential *Credentia
  * @param t 测试上下文。
  */
 func TestSDKRunnerToolTurnsPreserveLifetimeAndIncrementalUsage(t *testing.T) {
+	t.Parallel()
 	runner, handler := newNativeToolTestRunner(t)
 	runner.idleTimeout = 80 * time.Millisecond
 	handler.turns = 4

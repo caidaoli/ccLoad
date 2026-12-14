@@ -180,6 +180,7 @@ func DefineAuthTokensTable() *TableBuilder {
 		Column("channel_restriction_mode VARCHAR(16) NOT NULL DEFAULT 'allow'").
 		Column("max_concurrency INT NOT NULL DEFAULT 0").
 		Column("rpm_limit INT NOT NULL DEFAULT 0").
+		Column("privacy_mode VARCHAR(3) NOT NULL DEFAULT ''").
 		Index("idx_auth_tokens_active", "is_active").
 		Index("idx_auth_tokens_expires", "expires_at")
 }
@@ -245,6 +246,7 @@ func DefineLogsTable() *TableBuilder {
 		Column("thinking_effort VARCHAR(32) NOT NULL DEFAULT ''").
 		Column("reasoning_decision TEXT NULL").
 		Column("privacy_masked TEXT NULL").
+		Column("privacy_mask_ns BIGINT NOT NULL DEFAULT 0").
 		Column("usage_estimate TEXT NULL").
 		Column("cost_breakdown TEXT NULL").
 		Column("input_tokens INT NOT NULL DEFAULT 0").

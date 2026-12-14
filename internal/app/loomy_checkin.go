@@ -62,15 +62,16 @@ func nextLoomyCheckinAttempt(now time.Time) time.Time {
 
 /**
  * @brief 独立调度 Loomy 签到，避免慢批次推迟其他提供商的签到扫描。
+ * @param initial 启动补偿用的只读渠道快照，后续扫描重新读取存储。
  * @note 启动前须计入服务等待组；启动时补偿扫描，此后每分钟检查，随服务上下文取消并等待本批工作结束后退出。
  * @details 同一循环串行等待整批任务，防止分钟扫描重叠；使用扫描时的实际时间判断到期，避免慢批次结束后沿用过期的 ticker 时间。
  */
-func (s *Server) loomyCheckinLoop() {
+func (s *Server) loomyCheckinLoop(initial []*model.Config) {
 	defer s.wg.Done()
 	ctx := s.baseCtx
 	ticker := time.NewTicker(channelManagementScheduleInterval)
 	defer ticker.Stop()
-	s.runDueLoomyCheckins(ctx, time.Now())
+	s.runLoomyCheckins(ctx, initial, time.Now())
 	for {
 		select {
 		case <-s.shutdownCh:
@@ -95,6 +96,16 @@ func (s *Server) runDueLoomyCheckins(ctx context.Context, now time.Time) {
 		log.Printf("[WARN] Loomy 签到扫描失败: %v", err)
 		return
 	}
+	s.runLoomyCheckins(ctx, configs, now)
+}
+
+/**
+ * @brief 从渠道快照中选出到期账号，执行时在账号锁内重新核对最新凭证。
+ * @param ctx 本轮任务的取消上下文。
+ * @param configs 只读渠道快照。
+ * @param now 用于判定到期的扫描时间。
+ */
+func (s *Server) runLoomyCheckins(ctx context.Context, configs []*model.Config, now time.Time) {
 	targets := make([]*model.Config, 0, len(configs))
 	for _, cfg := range configs {
 		if !cfg.UsesLoomySession() || !cfg.Enabled {

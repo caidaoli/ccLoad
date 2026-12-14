@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"ccLoad/internal/anthropicauth"
@@ -1190,12 +1191,25 @@ func TestProxy_NonResponsesGenerateFieldIsPreserved(t *testing.T) {
 	}
 }
 
-// setupProxyTestEnv 创建指向 mockUpstream 的完整测试 Server
-// 每个渠道的 URL 使用 upstreamURLs map（channelIndex → upstreamURL）
+/**
+ * @brief 创建独立代理测试环境，仅注册生产代理路由。
+ * @param t 测试上下文。
+ * @param channels 初始渠道。
+ * @param upstreamURLs 按渠道下标指定的上游地址。
+ * @return 已注入 API 令牌的测试环境。
+ */
 func setupProxyTestEnv(t testing.TB, channels []testChannel, upstreamURLs map[int]string) *proxyTestEnv {
 	return setupProxyTestEnvWithSettings(t, channels, upstreamURLs, nil)
 }
 
+/**
+ * @brief 使用指定的启动配置创建代理测试环境。
+ * @param t 测试上下文。
+ * @param channels 初始渠道。
+ * @param upstreamURLs 按渠道下标指定的上游地址。
+ * @param settings 持久化到独立测试库的设置。
+ * @return 已启用代理请求后台任务的环境。
+ */
 func setupProxyTestEnvWithSettings(
 	t testing.TB,
 	channels []testChannel,
@@ -1203,10 +1217,51 @@ func setupProxyTestEnvWithSettings(
 	settings map[string]string,
 ) *proxyTestEnv {
 	t.Helper()
+	return setupProxyTestEnvWithServer(t, newProxyTestServer(t, settings), channels, upstreamURLs)
+}
 
-	srv := newInMemoryServerWithSettings(t, settings)
-	store := srv.store
+/**
+ * @brief 在已注入测试存储的服务上创建渠道、凭证和代理路由。
+ * @param t 测试上下文。
+ * @param srv 已创建的内存服务。
+ * @param channels 测试渠道。
+ * @param upstreamURLs 按渠道下标指定的上游地址。
+ * @return 可直接发送代理请求的测试环境。
+ */
+func setupProxyTestEnvWithServer(t testing.TB, srv *Server, channels []testChannel, upstreamURLs map[int]string) *proxyTestEnv {
+	t.Helper()
+	env := &proxyTestEnv{server: srv, store: srv.store, engine: gin.New()}
+	env.createChannels(t, channels, upstreamURLs)
+	injectAPIToken(srv.authService, "test-api-key", 0, 1)
+	srv.setupProxyRoutes(env.engine)
+	return env
+}
 
+/**
+ * @brief 为需要网页登录和仪表盘路由的代理测试启动完整服务。
+ * @param t 测试上下文。
+ * @param channels 初始渠道。
+ * @param upstreamURLs 按渠道下标指定的上游地址。
+ * @return 已注册全部路由的测试环境。
+ */
+func setupDashboardProxyTestEnv(t testing.TB, channels []testChannel, upstreamURLs map[int]string) *proxyTestEnv {
+	t.Helper()
+	env := setupProxyTestEnvWithServer(t, newInMemoryServer(t), channels, upstreamURLs)
+	env.server.setupWebRoutes(env.engine)
+	return env
+}
+
+/**
+ * @brief 在代理测试库创建渠道和密钥。
+ * @param t 测试上下文。
+ * @param channels 渠道定义。
+ * @param upstreamURLs 按渠道下标指定的上游地址。
+ * @return 按输入顺序排列的已创建渠道。
+ */
+func (env *proxyTestEnv) createChannels(t testing.TB, channels []testChannel, upstreamURLs map[int]string) []*model.Config {
+	t.Helper()
+	store := env.store
+	configs := make([]*model.Config, len(channels))
 	ctx := context.Background()
 
 	// 创建渠道和 API Key
@@ -1263,38 +1318,51 @@ func setupProxyTestEnvWithSettings(
 			Enabled:                 true,
 			ModelEntries:            modelEntries,
 		}
-		created, err := store.CreateConfig(ctx, cfg)
+		var created *model.Config
+		var err error
+		if cfg.UsesOAuth() {
+			created, err = store.CreateConfig(ctx, cfg)
+		} else {
+			apiKey := ch.apiKey
+			if apiKey == "" {
+				apiKey = fmt.Sprintf("sk-test-%d", i)
+			}
+			created, err = store.CreateConfigWithAPIKeys(ctx, cfg, []*model.APIKey{{APIKey: apiKey}})
+		}
 		if err != nil {
-			t.Fatalf("CreateConfig for %s: %v", ch.name, err)
+			t.Fatalf("create channel %s: %v", ch.name, err)
 		}
-
-		if created.UsesOAuth() {
-			continue
-		}
-
-		// 创建 API Key
-		apiKey := ch.apiKey
-		if apiKey == "" {
-			apiKey = fmt.Sprintf("sk-test-%d", i)
-		}
-		err = store.CreateAPIKeysBatch(ctx, []*model.APIKey{
-			{ChannelID: created.ID, KeyIndex: 0, APIKey: apiKey},
-		})
-		if err != nil {
-			t.Fatalf("CreateAPIKeysBatch for %s: %v", ch.name, err)
-		}
+		configs[i] = created
 	}
 
-	injectAPIToken(srv.authService, "test-api-key", 0, 1)
+	return configs
+}
 
-	engine := gin.New()
-	srv.SetupRoutes(engine)
-
-	return &proxyTestEnv{
-		server: srv,
-		store:  store,
-		engine: engine,
+/**
+ * @brief 在复用同一服务的串行子测试中使用独立渠道，结束后移除渠道及运行时状态。
+ * @param t 当前子测试。
+ * @param channels 子测试的渠道定义。
+ * @param upstreamURLs 按渠道下标指定的上游地址。
+ * @return 本次创建的渠道 ID，按输入顺序排列。
+ */
+func (env *proxyTestEnv) scenarioChannels(t *testing.T, channels []testChannel, upstreamURLs map[int]string) []int64 {
+	t.Helper()
+	configs := env.createChannels(t, channels, upstreamURLs)
+	ids := make([]int64, len(configs))
+	for i, cfg := range configs {
+		ids[i] = cfg.ID
 	}
+	env.server.InvalidateChannelListCache()
+	t.Cleanup(func() {
+		for _, cfg := range configs {
+			if err := env.store.DeleteConfig(context.Background(), cfg.ID); err != nil {
+				t.Error(err)
+				continue
+			}
+			env.server.removeDeletedChannelRuntimeState(cfg)
+		}
+	})
+	return ids
 }
 
 func codexProxyTestCredential(t testing.TB, accessToken, refreshToken, accountID string, accountFedRAMP ...bool) string {
@@ -2737,6 +2805,22 @@ type blockingFingerprintStore struct {
 	once    sync.Once
 }
 
+/**
+ * @brief 在服务启动前安装可阻塞指定账号凭证写入的存储。
+ * @param t 测试上下文。
+ * @return 使用包装存储的内存服务。
+ * @return 创建渠道后、发送首个请求前设置 blockID 的存储包装器。
+ */
+func newBlockingFingerprintServer(t *testing.T) (*Server, *blockingFingerprintStore) {
+	t.Helper()
+	blocked := &blockingFingerprintStore{entered: make(chan struct{}), release: make(chan struct{})}
+	srv := newInMemoryServerWithCustomStore(t, func(store storage.Store) storage.Store {
+		blocked.Store = store
+		return blocked
+	})
+	return srv, blocked
+}
+
 func (s *blockingFingerprintStore) CompareAndSwapOAuthCredential(
 	ctx context.Context, channelID int64, expectedAuthType, expectedCredential, nextCredential string,
 ) (bool, error) {
@@ -2789,12 +2873,15 @@ func TestProxy_AnthropicOAuthLegacySoftwareDoesNotRewriteCredential(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			env := setupProxyTestEnv(t, []testChannel{{
+			counting := &countingFingerprintStore{}
+			srv := newInMemoryServerWithCustomStore(t, func(store storage.Store) storage.Store {
+				counting.Store = store
+				return counting
+			})
+			env := setupProxyTestEnvWithServer(t, srv, []testChannel{{
 				name: "legacy-profile", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6",
 				authType: model.AuthTypeAnthropicOAuth, oauthCredential: credentialJSON,
 			}}, map[int]string{0: "https://api.anthropic.com"})
-			counting := &countingFingerprintStore{Store: env.store}
-			env.server.store = counting
 			var headers http.Header
 			var sentBody []byte
 			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
@@ -2871,7 +2958,8 @@ func TestProxy_AnthropicOAuthLegacySoftwareDoesNotRewriteCredential(t *testing.T
 func TestProxy_AnthropicOAuthPlatformInitializationKeepsConcurrentStoredPlatform(t *testing.T) {
 	t.Parallel()
 	newerVersion := anthropicTestCLIVersion(t, 0, 0, 1)
-	env := setupProxyTestEnv(t, []testChannel{{
+	srv, blocked := newBlockingFingerprintServer(t)
+	env := setupProxyTestEnvWithServer(t, srv, []testChannel{{
 		name: "concurrent-platform", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6",
 		authType: model.AuthTypeAnthropicOAuth, oauthCredential: anthropicProxyTestCredential(t, "oauth-platform-token"),
 	}}, map[int]string{0: "https://api.anthropic.com"})
@@ -2879,12 +2967,10 @@ func TestProxy_AnthropicOAuthPlatformInitializationKeepsConcurrentStoredPlatform
 	if err != nil || len(configs) != 1 {
 		t.Fatalf("configs=%d err=%v", len(configs), err)
 	}
-	blocked := &blockingFingerprintStore{Store: env.store, blockID: configs[0].ID,
-		entered: make(chan struct{}), release: make(chan struct{})}
+	blocked.blockID = configs[0].ID
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(blocked.release) }) }
 	t.Cleanup(release)
-	env.server.store = blocked
 	var sent []http.Header
 	var bodies [][]byte
 	env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
@@ -2925,7 +3011,7 @@ func TestProxy_AnthropicOAuthPlatformInitializationKeepsConcurrentStoredPlatform
 	if err != nil {
 		t.Fatal(err)
 	}
-	swapped, err := env.store.CompareAndSwapOAuthCredential(context.Background(), configs[0].ID,
+	swapped, err := blocked.Store.CompareAndSwapOAuthCredential(context.Background(), configs[0].ID,
 		model.AuthTypeAnthropicOAuth, configs[0].OAuthCredential, concurrentCredential)
 	if err != nil || !swapped {
 		t.Fatalf("save concurrent account platform: swapped=%t err=%v", swapped, err)
@@ -2974,7 +3060,8 @@ func TestProxy_AnthropicOAuthPlatformInitializationKeepsConcurrentStoredPlatform
 func TestAnthropicOAuthFingerprintPersistenceDoesNotBlockOtherAccounts(t *testing.T) {
 	t.Parallel()
 	credentialJSON := anthropicProxyTestCredential(t, "oauth-fingerprint")
-	env := setupProxyTestEnv(t, []testChannel{
+	srv, blocked := newBlockingFingerprintServer(t)
+	env := setupProxyTestEnvWithServer(t, srv, []testChannel{
 		{name: "one", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", authType: model.AuthTypeAnthropicOAuth, oauthCredential: credentialJSON},
 		{name: "two", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", authType: model.AuthTypeAnthropicOAuth, oauthCredential: credentialJSON},
 	}, map[int]string{0: "https://api.anthropic.com", 1: "https://api.anthropic.com"})
@@ -2982,9 +3069,7 @@ func TestAnthropicOAuthFingerprintPersistenceDoesNotBlockOtherAccounts(t *testin
 	if err != nil || len(configs) != 2 {
 		t.Fatalf("configs=%d err=%v", len(configs), err)
 	}
-	blocked := &blockingFingerprintStore{Store: env.store, blockID: configs[0].ID,
-		entered: make(chan struct{}), release: make(chan struct{})}
-	env.server.store = blocked
+	blocked.blockID = configs[0].ID
 	header := http.Header{"User-Agent": {"claude-cli/2.1.280 (external, cli)"}}
 	firstDone := make(chan struct{})
 	go func() {
@@ -3287,8 +3372,7 @@ func TestProxy_AnthropicCountTokensCustomOriginUsesLocalEstimate(t *testing.T) {
 
 func TestProxy_AnthropicCountTokensWithoutChannelsUsesLocalEstimate(t *testing.T) {
 	t.Parallel()
-	env := setupProxyTestEnv(t, nil, nil)
-	env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
+	env := setupProxyTestEnvWithSettings(t, nil, nil, debugLogEnabledSettings)
 	response := doProxyRequest(t, env.engine, "/v1/messages/count_tokens", map[string]any{
 		"model": "claude-sonnet-4-6", "messages": []any{map[string]any{"role": "user", "content": "hello"}},
 	}, nil)
@@ -3312,11 +3396,10 @@ func TestProxy_AnthropicCountTokensFailureFallsBackWithoutModelCooldown(t *testi
 	t.Parallel()
 	// A rejected body fails the same way on every official account, so a 400
 	// must not fan out to the second channel before the local estimate.
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupProxyTestEnvWithSettings(t, []testChannel{
 		{name: "official-anthropic", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "sk-ant-test"},
 		{name: "official-anthropic-2", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "sk-ant-test-2"},
-	}, map[int]string{0: "https://api.anthropic.com", 1: "https://api.anthropic.com"})
-	env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
+	}, map[int]string{0: "https://api.anthropic.com", 1: "https://api.anthropic.com"}, debugLogEnabledSettings)
 	var countCalls, messageCalls atomic.Int32
 	env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/count_tokens") {
@@ -4621,6 +4704,7 @@ func TestProxy_AntigravityAICodeCreditsEligibility(t *testing.T) {
  */
 func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 	t.Parallel()
+	env := setupProxyTestEnvWithSettings(t, nil, nil, map[string]string{"cooldown_fallback_enabled": "false"})
 	const actualModel = "claude-opus-4-6-thinking"
 	const quota = `{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}`
 	const rate = `{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}`
@@ -4671,7 +4755,6 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 		{name: "committed paid SSE records depleted balance", details: balance, header: "90", paidOnly: true, sse: true, committed: true, paid: 1, wantStatus: 200, balanceExhausted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			var standard, paid atomic.Int32
 			var deadline time.Time
 			if tc.headerDate {
@@ -4734,11 +4817,7 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "rate-credits", upstreamProtocol: "gemini", models: actualModel, authType: model.AuthTypeAntigravityOAuth, oauthCredential: raw}}, map[int]string{0: upstream.URL}, map[string]string{"cooldown_fallback_enabled": "false"})
-			configs, err := env.store.ListConfigs(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
+			ids := env.scenarioChannels(t, []testChannel{{name: "rate-credits", upstreamProtocol: "gemini", models: actualModel, authType: model.AuthTypeAntigravityOAuth, oauthCredential: raw}}, map[int]string{0: upstream.URL})
 			path := "/v1beta/models/" + actualModel + ":generateContent"
 			if tc.sse {
 				path = "/v1beta/models/" + actualModel + ":streamGenerateContent?alt=sse"
@@ -4752,7 +4831,7 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 			if tc.committed && !strings.Contains(response.Body.String(), "partial output") {
 				t.Fatalf("committed output missing: %s", response.Body.String())
 			}
-			stored, err := env.store.GetConfig(t.Context(), configs[0].ID)
+			stored, err := env.store.GetConfig(t.Context(), ids[0])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -4780,7 +4859,7 @@ func TestProxy_Antigravity429RetryTimingAndCredits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := cooldowns[configs[0].ID][actualModel]
+			got := cooldowns[ids[0]][actualModel]
 			switch {
 			case tc.headerDate:
 				if !got.Equal(deadline) {
@@ -5411,6 +5490,7 @@ func TestProxy_AntigravityRejectsInvalidAttachmentWithoutSending(t *testing.T) {
  */
 func TestProxy_GeminiThinkingOnTranslatedRoutes(t *testing.T) {
 	t.Parallel()
+	env := setupProxyTestEnv(t, nil, nil)
 	for _, tc := range []struct {
 		name, channel, model, upstream, config, mode, effort, display, summary string
 		canonicalGeneration, snakeThinking, suffix                             string
@@ -5478,7 +5558,7 @@ func TestProxy_GeminiThinkingOnTranslatedRoutes(t *testing.T) {
 					Action: model.RuleActionOverride, Path: "thinking.display", Value: json.RawMessage(`"omitted"`),
 				}}}
 			}
-			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: upstream.URL})
+			env.scenarioChannels(t, []testChannel{channel}, map[int]string{0: upstream.URL})
 			generation := map[string]any{"thinkingConfig": json.RawMessage("{" + tc.config + "}")}
 			if tc.snakeThinking != "" {
 				generation["thinking_config"] = json.RawMessage(tc.snakeThinking)
@@ -5597,6 +5677,7 @@ func TestProxy_GeminiStructuredOutputToClaude(t *testing.T) {
  */
 func TestProxy_OpenAIGoogleThinkingOnGeminiRoutes(t *testing.T) {
 	t.Parallel()
+	staticEnv := setupProxyTestEnv(t, nil, nil)
 	const businessModel = "gpt-5.6-sol"
 	const geminiResponse = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`
 	for _, antigravity := range []bool{false, true} {
@@ -5647,12 +5728,13 @@ func TestProxy_OpenAIGoogleThinkingOnGeminiRoutes(t *testing.T) {
 					channel.authType = model.AuthTypeAntigravityOAuth
 					channel.oauthCredential = antigravityProxyTestCredential(t, "test-access")
 				}
-				var env *proxyTestEnv
+				env := staticEnv
+				var ids []int64
 				if tc.dynamic {
 					judge := newReasoningAutoJudge(t, "high")
 					env = setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{channel}, []string{upstream.URL})
 				} else {
-					env = setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: upstream.URL})
+					ids = env.scenarioChannels(t, []testChannel{channel}, map[int]string{0: upstream.URL})
 				}
 				body := reasoningAutoChatBody("Pick a concise migration plan")
 				body["model"] = businessModel + tc.suffix
@@ -5677,7 +5759,7 @@ func TestProxy_OpenAIGoogleThinkingOnGeminiRoutes(t *testing.T) {
 				if antigravity && thinkingConfig.Get("includeThoughts").Type != gjson.False {
 					t.Errorf("explicit summary setting lost: %s", thinkingConfig.Raw)
 				}
-				if entry := waitForProxyLog(t, env, businessModel); entry.ThinkingEffort != tc.logged {
+				if entry := waitForProxyLog(t, env, businessModel, ids...); entry.ThinkingEffort != tc.logged {
 					t.Errorf("logged thinking effort=%q, want %q", entry.ThinkingEffort, tc.logged)
 				}
 			})
@@ -6539,118 +6621,130 @@ func TestProxy_AntigravityProviderAdapterNonStreamResponse(t *testing.T) {
  */
 func TestProxy_AntigravityNonStreamZeroOutput(t *testing.T) {
 	t.Parallel()
+	for _, adapter := range antigravityProviderAdapterCases() {
+		t.Run(adapter.name, func(t *testing.T) {
+			t.Parallel()
+			testAntigravityNonStreamZeroOutput(t, adapter)
+		})
+	}
+}
+
+/**
+ * @brief 同一协议的场景复用服务，每次按独立渠道核对异步日志和冷却。
+ * @param t 协议子测试。
+ * @param adapter 客户端请求和回复格式。
+ */
+func testAntigravityNonStreamZeroOutput(t *testing.T, adapter antigravityProviderAdapterCase) {
+	env := setupProxyTestEnv(t, nil, nil)
 	const abnormalMessage = "Gemini response finished with MALFORMED_FUNCTION_CALL"
 	const emptyMessage = "Antigravity returned an empty response object"
 	const usage = `"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":5,"totalTokenCount":14},"modelVersion":"gemini-3-flash"`
-	for _, adapter := range antigravityProviderAdapterCases() {
-		for _, test := range []struct {
-			name         string
-			payload      string
-			text         string
-			errorMessage string
-			fallback     bool
-			hasUsage     bool
-		}{
-			{name: "without-parts", payload: `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", errorMessage: abnormalMessage, hasUsage: true},
-			{name: "with-text", payload: `{"candidates":[{"content":{"role":"model","parts":[{"text":"not a successful answer"}]},"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", text: "not a successful answer", hasUsage: true},
-			{name: "later-candidate", payload: `{"candidates":[{"content":{"role":"model","parts":[{"text":"not a successful answer"}]},"finishReason":"STOP"},{"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", text: "not a successful answer", hasUsage: true},
-			{name: "channel-fallback", payload: `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", errorMessage: abnormalMessage, fallback: true, hasUsage: true},
-			{name: "empty-object", payload: "{}", errorMessage: emptyMessage},
-			{name: "empty-object-fallback", payload: "{ \t\r\n }", errorMessage: emptyMessage, fallback: true},
-			{name: "usage-only", payload: "{" + usage + "}", hasUsage: true},
-		} {
-			t.Run(adapter.name+"/"+test.name, func(t *testing.T) {
-				t.Parallel()
-				var primaryHits, fallbackHits atomic.Int64
-				primary := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					primaryHits.Add(1)
-					if r.URL.Path != "/v1internal:generateContent" {
-						t.Errorf("non-stream URL=%s", r.URL.Path)
-					}
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.WriteString(w, `{"response":`+test.payload+`}`)
-				}))
-				fallback := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					fallbackHits.Add(1)
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"fallback answer"}]},"finishReason":"STOP"}]}}`)
-				}))
-				channels := []testChannel{{
-					name: "antigravity-malformed", upstreamProtocol: "gemini", models: "gemini-3-flash,gemini-other", priority: 100,
-					authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-malformed"),
-				}}
-				if test.fallback {
-					channels = append(channels, testChannel{
-						name: "antigravity-fallback", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 10,
-						authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-malformed-fallback"),
-					})
+	for _, test := range []struct {
+		name         string
+		payload      string
+		text         string
+		errorMessage string
+		fallback     bool
+		hasUsage     bool
+	}{
+		{name: "without-parts", payload: `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", errorMessage: abnormalMessage, hasUsage: true},
+		{name: "with-text", payload: `{"candidates":[{"content":{"role":"model","parts":[{"text":"not a successful answer"}]},"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", text: "not a successful answer", hasUsage: true},
+		{name: "later-candidate", payload: `{"candidates":[{"content":{"role":"model","parts":[{"text":"not a successful answer"}]},"finishReason":"STOP"},{"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", text: "not a successful answer", hasUsage: true},
+		{name: "channel-fallback", payload: `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],` + usage + "}", errorMessage: abnormalMessage, fallback: true, hasUsage: true},
+		{name: "empty-object", payload: "{}", errorMessage: emptyMessage},
+		{name: "empty-object-fallback", payload: "{ \t\r\n }", errorMessage: emptyMessage, fallback: true},
+		{name: "usage-only", payload: "{" + usage + "}", hasUsage: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var primaryHits, fallbackHits atomic.Int64
+			primary := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				primaryHits.Add(1)
+				if r.URL.Path != "/v1internal:generateContent" {
+					t.Errorf("non-stream URL=%s", r.URL.Path)
 				}
-				env := setupProxyTestEnv(t, channels, map[int]string{0: primary.URL, 1: fallback.URL})
-				response := doProxyRequest(t, env.engine, adapter.path, adapter.body, nil)
-				switch {
-				case test.fallback:
-					if response.Code != http.StatusOK || gjson.Get(response.Body.String(), adapter.nonStreamTextPath).String() != "fallback answer" {
-						t.Fatalf("fallback status=%d body=%s", response.Code, response.Body.String())
-					}
-				case test.errorMessage != "":
-					if response.Code != http.StatusBadGateway ||
-						gjson.Get(response.Body.String(), "error.code").String() != "gemini_zero_output" ||
-						gjson.Get(response.Body.String(), "error.message").String() != test.errorMessage {
-						t.Fatalf("status=%d body=%s, want structured 502: %q", response.Code, response.Body, test.errorMessage)
-					}
-				default:
-					if response.Code != http.StatusOK || gjson.Get(response.Body.String(), adapter.nonStreamTextPath).String() != test.text {
-						t.Fatalf("output status=%d body=%s, want text=%q", response.Code, response.Body, test.text)
-					}
-				}
-				var wantFallbackHits int64
-				if test.fallback {
-					wantFallbackHits = 1
-				}
-				if primaryHits.Load() != 1 || fallbackHits.Load() != wantFallbackHits {
-					t.Fatalf("primary=%d fallback=%d", primaryHits.Load(), fallbackHits.Load())
-				}
-				entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
-					wantStatus := http.StatusOK
-					if test.errorMessage != "" {
-						wantStatus = http.StatusBadGateway
-					}
-					return entry.StatusCode == wantStatus && entry.ChannelID > 0
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"response":`+test.payload+`}`)
+			}))
+			fallback := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fallbackHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"fallback answer"}]},"finishReason":"STOP"}]}}`)
+			}))
+			channels := []testChannel{{
+				name: "antigravity-malformed", upstreamProtocol: "gemini", models: "gemini-3-flash,gemini-other", priority: 100,
+				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-malformed"),
+			}}
+			if test.fallback {
+				channels = append(channels, testChannel{
+					name: "antigravity-fallback", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 10,
+					authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-malformed-fallback"),
 				})
-				if entry == nil {
-					t.Fatal("missing primary generation log")
+			}
+			ids := env.scenarioChannels(t, channels, map[int]string{0: primary.URL, 1: fallback.URL})
+			response := doProxyRequest(t, env.engine, adapter.path, adapter.body, nil)
+			switch {
+			case test.fallback:
+				if response.Code != http.StatusOK || gjson.Get(response.Body.String(), adapter.nonStreamTextPath).String() != "fallback answer" {
+					t.Fatalf("fallback status=%d body=%s", response.Code, response.Body.String())
 				}
-				wantInput, wantOutput := 0, 0
-				if test.hasUsage {
-					wantInput, wantOutput = 9, 5
+			case test.errorMessage != "":
+				if response.Code != http.StatusBadGateway ||
+					gjson.Get(response.Body.String(), "error.code").String() != "gemini_zero_output" ||
+					gjson.Get(response.Body.String(), "error.message").String() != test.errorMessage {
+					t.Fatalf("status=%d body=%s, want structured 502: %q", response.Code, response.Body, test.errorMessage)
 				}
-				if entry.InputTokens != wantInput || entry.OutputTokens != wantOutput {
-					t.Fatalf("generation log=%+v, want usage preserved", entry)
+			default:
+				if response.Code != http.StatusOK || gjson.Get(response.Body.String(), adapter.nonStreamTextPath).String() != test.text {
+					t.Fatalf("output status=%d body=%s, want text=%q", response.Code, response.Body, test.text)
 				}
-				if test.errorMessage != "" && (entry.Cost != 0 || !strings.Contains(entry.Message, test.errorMessage)) {
-					t.Fatalf("failed generation log=%+v, want usage preserved and no charge", entry)
+			}
+			var wantFallbackHits int64
+			if test.fallback {
+				wantFallbackHits = 1
+			}
+			if primaryHits.Load() != 1 || fallbackHits.Load() != wantFallbackHits {
+				t.Fatalf("primary=%d fallback=%d", primaryHits.Load(), fallbackHits.Load())
+			}
+			entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+				wantStatus := http.StatusOK
+				if test.errorMessage != "" {
+					wantStatus = http.StatusBadGateway
 				}
-				ctx := context.Background()
-				cooldowns, err := env.store.GetAllModelCooldowns(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if test.errorMessage == "" {
-					if len(cooldowns[entry.ChannelID]) != 0 {
-						t.Fatalf("partial output unexpectedly cooled models: %v", cooldowns[entry.ChannelID])
-					}
-				} else if until := cooldowns[entry.ChannelID]["gemini-3-flash"]; !until.After(time.Now()) || len(cooldowns[entry.ChannelID]) != 1 {
-					t.Fatalf("model cooldowns=%v, want only failed model", cooldowns[entry.ChannelID])
-				}
-				stored, err := env.store.GetConfig(ctx, entry.ChannelID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if time.Unix(stored.CooldownUntil, 0).After(time.Now()) {
-					t.Fatalf("channel unexpectedly cooled until %d", stored.CooldownUntil)
-				}
+				return entry.StatusCode == wantStatus && entry.ChannelID == ids[0]
 			})
-		}
+			if entry == nil {
+				t.Fatal("missing primary generation log")
+			}
+			wantInput, wantOutput := 0, 0
+			if test.hasUsage {
+				wantInput, wantOutput = 9, 5
+			}
+			if entry.InputTokens != wantInput || entry.OutputTokens != wantOutput {
+				t.Fatalf("generation log=%+v, want usage preserved", entry)
+			}
+			if test.errorMessage != "" && (entry.Cost != 0 || !strings.Contains(entry.Message, test.errorMessage)) {
+				t.Fatalf("failed generation log=%+v, want usage preserved and no charge", entry)
+			}
+			ctx := context.Background()
+			cooldowns, err := env.store.GetAllModelCooldowns(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.errorMessage == "" {
+				if len(cooldowns[entry.ChannelID]) != 0 {
+					t.Fatalf("partial output unexpectedly cooled models: %v", cooldowns[entry.ChannelID])
+				}
+			} else if until := cooldowns[entry.ChannelID]["gemini-3-flash"]; !until.After(time.Now()) || len(cooldowns[entry.ChannelID]) != 1 {
+				t.Fatalf("model cooldowns=%v, want only failed model", cooldowns[entry.ChannelID])
+			}
+			stored, err := env.store.GetConfig(ctx, entry.ChannelID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if time.Unix(stored.CooldownUntil, 0).After(time.Now()) {
+				t.Fatalf("channel unexpectedly cooled until %d", stored.CooldownUntil)
+			}
+		})
 	}
 }
 
@@ -8059,47 +8153,48 @@ func TestProxy_AntigravityOAuthSingleURLModelCapacityExhaustionBecomes429(t *tes
 
 func TestProxy_AntigravityOAuthCapacityCountResetsAfterDifferentError(t *testing.T) {
 	t.Parallel()
-
-	baseURLs := []string{
-		"https://capacity-1.test",
-		"https://not-found.test",
-		"https://capacity-2.test",
-		"https://capacity-3.test",
-		"https://ordinary-503.test",
-	}
-	var calls atomic.Int32
-	env := setupProxyTestEnv(t, []testChannel{{
-		name: "antigravity-capacity-reset", upstreamProtocol: "gemini", models: "claude-opus-4-6-thinking", priority: 100,
-		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-capacity-reset"),
-	}}, map[int]string{0: strings.Join(baseURLs, "\n")})
-	env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		call := calls.Add(1)
-		status := http.StatusServiceUnavailable
-		body := `{"error":{"code":503,"message":"No capacity available for model claude-opus-4-6-thinking on the server","status":"UNAVAILABLE","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_CAPACITY_EXHAUSTED","domain":"cloudcode-pa.googleapis.com","metadata":{"error_number":"2010","model":"claude-opus-4-6-thinking"}}]}}`
-		if call == 2 {
-			status = http.StatusNotFound
-			body = `{"error":{"code":404,"message":"not found"}}`
-		} else if call == int32(len(baseURLs)) {
-			body = `{"error":{"code":503,"message":"service unavailable"}}`
+	synctest.Test(t, func(t *testing.T) {
+		baseURLs := []string{
+			"https://capacity-1.test",
+			"https://not-found.test",
+			"https://capacity-2.test",
+			"https://capacity-3.test",
+			"https://ordinary-503.test",
 		}
-		return &http.Response{
-			StatusCode: status,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    req,
-		}, nil
-	})}
-	env.server.antigravityClient = env.server.client
+		var calls atomic.Int32
+		env := setupProxyTestEnv(t, []testChannel{{
+			name: "antigravity-capacity-reset", upstreamProtocol: "gemini", models: "claude-opus-4-6-thinking", priority: 100,
+			authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-capacity-reset"),
+		}}, map[int]string{0: strings.Join(baseURLs, "\n")})
+		env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			call := calls.Add(1)
+			status := http.StatusServiceUnavailable
+			body := `{"error":{"code":503,"message":"No capacity available for model claude-opus-4-6-thinking on the server","status":"UNAVAILABLE","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_CAPACITY_EXHAUSTED","domain":"cloudcode-pa.googleapis.com","metadata":{"error_number":"2010","model":"claude-opus-4-6-thinking"}}]}}`
+			if call == 2 {
+				status = http.StatusNotFound
+				body = `{"error":{"code":404,"message":"not found"}}`
+			} else if call == int32(len(baseURLs)) {
+				body = `{"error":{"code":503,"message":"service unavailable"}}`
+			}
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		})}
+		env.server.antigravityClient = env.server.client
 
-	response := doProxyRequest(t, env.engine, "/v1beta/models/claude-opus-4-6-thinking:generateContent", map[string]any{
-		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
-	}, nil)
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d, want 503 after interrupted capacity sequence; body=%s", response.Code, response.Body.String())
-	}
-	if got := calls.Load(); got != int32(len(baseURLs)) {
-		t.Fatalf("attempts=%d, want %d", got, len(baseURLs))
-	}
+		response := doProxyRequest(t, env.engine, "/v1beta/models/claude-opus-4-6-thinking:generateContent", map[string]any{
+			"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
+		}, nil)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status=%d, want 503 after interrupted capacity sequence; body=%s", response.Code, response.Body.String())
+		}
+		if got := calls.Load(); got != int32(len(baseURLs)) {
+			t.Fatalf("attempts=%d, want %d", got, len(baseURLs))
+		}
+	})
 }
 
 func TestProxy_AntigravityOAuthUnwrapsStreamingGeminiResponse(t *testing.T) {
@@ -9618,7 +9713,8 @@ func TestProxy_OAuthRefreshFailureChecksExistingAccessToken(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		for _, outcome := range []struct {
+		env := setupProxyTestEnv(t, nil, nil)
+		for index, outcome := range []struct {
 			name                string
 			rejectAccessToken   bool
 			refreshStatus       int
@@ -9668,13 +9764,15 @@ func TestProxy_OAuthRefreshFailureChecksExistingAccessToken(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					// 刷新记录按 grant 持久化，删除渠道后仍在各场景间生效。
+					credential.RefreshToken += "-" + strconv.Itoa(index)
 					credential.Expired = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 					credentialJSON, err = credential.JSON()
 					if err != nil {
 						t.Fatal(err)
 					}
 				}
-				env := setupProxyTestEnv(t, []testChannel{{
+				env.scenarioChannels(t, []testChannel{{
 					name: tt.name + "-refresh-failure", upstreamProtocol: tt.upstreamProtocol,
 					models: tt.model, priority: 100, authType: tt.authType,
 					oauthCredential: credentialJSON,
@@ -12102,7 +12200,7 @@ func TestDashboardProxy_UsesBoundTokenAndStreams(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupDashboardProxyTestEnv(t, []testChannel{
 		{name: "dashboard-stream", models: "gpt-dashboard", apiKey: "sk-dashboard-upstream"},
 	}, map[int]string{0: upstream.URL})
 	configs, err := env.store.ListConfigs(context.Background())
@@ -12151,7 +12249,7 @@ func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 		}))
 		defer upstream.Close()
 
-		env := setupProxyTestEnv(t, []testChannel{{name: "model-restricted", modelEntries: []model.ModelEntry{
+		env := setupDashboardProxyTestEnv(t, []testChannel{{name: "model-restricted", modelEntries: []model.ModelEntry{
 			{Model: "allowed-model", RedirectModel: "blocked-model"}, {Model: "blocked-model"},
 		}}}, map[int]string{0: upstream.URL})
 		env.server.modelFuzzyMatch = true
@@ -12241,7 +12339,7 @@ func TestDashboardProxy_EnforcesModelAndChannelRestrictions(t *testing.T) {
 		}))
 		defer allowed.Close()
 
-		env := setupProxyTestEnv(t, []testChannel{
+		env := setupDashboardProxyTestEnv(t, []testChannel{
 			{name: "blocked-channel", models: "gpt-dashboard", priority: 100},
 			{name: "allowed-channel", models: "gpt-dashboard", priority: 90},
 		}, map[int]string{0: blocked.URL, 1: allowed.URL})
@@ -12286,7 +12384,7 @@ func TestDashboardProxy_RejectsRevokedToken(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupDashboardProxyTestEnv(t, []testChannel{
 		{name: "revoked-dashboard", models: "gpt-dashboard"},
 	}, map[int]string{0: upstream.URL})
 	authToken := &model.AuthToken{Description: "revoked dashboard owner"}
@@ -12590,26 +12688,23 @@ func TestProxy_CodexUltrafastResponseChargesSixfold(t *testing.T) {
 	}
 }
 
-func waitForProxyLog(t testing.TB, env *proxyTestEnv, modelName string) *model.LogEntry {
+/**
+ * @brief 等待模型的代理日志，复用服务时可限定当前场景的渠道。
+ * @param t 测试上下文
+ * @param env 代理测试环境
+ * @param modelName 业务模型名
+ * @param channelIDs 当前场景的渠道 ID
+ * @return 匹配的代理日志
+ */
+func waitForProxyLog(t testing.TB, env *proxyTestEnv, modelName string, channelIDs ...int64) *model.LogEntry {
 	t.Helper()
-
-	ctx := context.Background()
-	since := time.Now().Add(-time.Minute)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		logs, err := env.store.ListLogs(ctx, since, 20, 0, &model.LogFilter{LogSource: model.LogSourceProxy})
-		if err != nil {
-			t.Fatalf("ListLogs failed: %v", err)
-		}
-		for _, entry := range logs {
-			if entry.Model == modelName {
-				return entry
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
+	entry := waitForProxyLogMatching(t, env, func(e *model.LogEntry) bool {
+		return e.Model == modelName && (len(channelIDs) == 0 || slices.Contains(channelIDs, e.ChannelID))
+	})
+	if entry == nil {
+		t.Fatalf("proxy log for model %q channels %v not found within deadline", modelName, channelIDs)
 	}
-	t.Fatalf("proxy log for model %q not found within deadline", modelName)
-	return nil
+	return entry
 }
 
 // waitForCountTokensLogs 等待 count_tokens 来源的日志条数达到 want，按时间倒序返回。
@@ -12957,15 +13052,12 @@ func TestProxy_DebugLogDistinguishesTransportErrorFromEmptyHTTPResponse(t *testi
 	t.Run("transport error before response", func(t *testing.T) {
 		t.Parallel()
 
-		env := setupProxyTestEnv(t, []testChannel{
+		env := setupProxyTestEnvWithSettings(t, []testChannel{
 			{name: "transport-debug", upstreamProtocol: "openai", models: "gpt-transport-debug", apiKey: "sk-test"},
-		}, map[int]string{0: "https://transport-error.example.com"})
+		}, map[int]string{0: "https://transport-error.example.com"}, debugLogEnabledSettings)
 		env.server.client = &http.Client{Transport: roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
 			return nil, io.ErrUnexpectedEOF
 		})}
-		env.server.configService.mu.Lock()
-		env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
-		env.server.configService.mu.Unlock()
 
 		w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
 			"model":    "gpt-transport-debug",
@@ -12995,9 +13087,9 @@ func TestProxy_DebugLogDistinguishesTransportErrorFromEmptyHTTPResponse(t *testi
 	t.Run("empty HTTP response", func(t *testing.T) {
 		t.Parallel()
 
-		env := setupProxyTestEnv(t, []testChannel{
+		env := setupProxyTestEnvWithSettings(t, []testChannel{
 			{name: "empty-response-debug", upstreamProtocol: "openai", models: "gpt-empty-response", apiKey: "sk-test"},
-		}, map[int]string{0: "https://empty-response.example.com"})
+		}, map[int]string{0: "https://empty-response.example.com"}, debugLogEnabledSettings)
 		env.server.client = &http.Client{Transport: roundTripperFunc(func(_ *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -13005,9 +13097,6 @@ func TestProxy_DebugLogDistinguishesTransportErrorFromEmptyHTTPResponse(t *testi
 				Body:       io.NopCloser(strings.NewReader("")),
 			}, nil
 		})}
-		env.server.configService.mu.Lock()
-		env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
-		env.server.configService.mu.Unlock()
 
 		w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
 			"model":    "gpt-empty-response",
@@ -13294,9 +13383,9 @@ func TestProxy_Success_Streaming_OpenAIToGeminiTransform(t *testing.T) {
 	var gotBody []byte
 	rawUpstreamBody := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" World\"}]}}]}\n\ndata: [DONE]\n\n"
 
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupProxyTestEnvWithSettings(t, []testChannel{
 		{name: "gemini-ch", upstreamProtocol: "gemini", models: "gemini-2.5-pro", apiKey: "sk-gem"},
-	}, map[int]string{0: "https://gemini-upstream.example.com"})
+	}, map[int]string{0: "https://gemini-upstream.example.com"}, debugLogEnabledSettings)
 
 	env.server.client = &http.Client{
 		Transport: automaticFallbackToPath("/v1beta/models/gemini-2.5-pro:streamGenerateContent", roundTripperFunc(func(r *http.Request) (*http.Response, error) {
@@ -13323,9 +13412,6 @@ func TestProxy_Success_Streaming_OpenAIToGeminiTransform(t *testing.T) {
 		t.Fatalf("UpdateConfig failed: %v", err)
 	}
 	env.server.InvalidateChannelListCache()
-	env.server.configService.mu.Lock()
-	env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
-	env.server.configService.mu.Unlock()
 
 	w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
 		"model":    "gemini-2.5-pro",
@@ -19698,67 +19784,68 @@ func TestProxy_StreamTimeoutDoesNotRetryAfterResponseCommit(t *testing.T) {
 
 func TestProxy_MultiURLFirstAttempt_UsesWeightedRandom(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var fastCalls atomic.Int64
+		var slowCalls atomic.Int64
 
-	var fastCalls atomic.Int64
-	var slowCalls atomic.Int64
+		upstreamFast := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fastCalls.Add(1)
+			time.Sleep(5 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"from-fast","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+		}))
+		defer upstreamFast.Close()
 
-	upstreamFast := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fastCalls.Add(1)
-		time.Sleep(5 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"from-fast","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
-	}))
-	defer upstreamFast.Close()
+		upstreamSlow := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			slowCalls.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"from-slow","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+		}))
+		defer upstreamSlow.Close()
 
-	upstreamSlow := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		slowCalls.Add(1)
-		time.Sleep(30 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"from-slow","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
-	}))
-	defer upstreamSlow.Close()
+		env := setupProxyTestEnv(t, []testChannel{
+			{name: "ch-weighted-first", models: "gpt-4", apiKey: "sk-1"},
+		}, map[int]string{
+			0: upstreamSlow.URL + "\n" + upstreamFast.URL,
+		})
 
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "ch-weighted-first", models: "gpt-4", apiKey: "sk-1"},
-	}, map[int]string{
-		0: upstreamSlow.URL + "\n" + upstreamFast.URL,
-	})
-
-	ctx := context.Background()
-	configs, err := env.store.ListConfigs(ctx)
-	if err != nil {
-		t.Fatalf("ListConfigs: %v", err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("expected 1 config, got %d", len(configs))
-	}
-	channelID := configs[0].ID
-
-	// 预热EWMA，确保不是“未探索优先”分支
-	env.server.urlSelector.RecordLatency(channelID, upstreamFast.URL, 5*time.Millisecond)
-	env.server.urlSelector.RecordLatency(channelID, upstreamSlow.URL, 30*time.Millisecond)
-
-	const rounds = 120
-	for range rounds {
-		w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
-			"model":    "gpt-4",
-			"messages": []map[string]string{{"role": "user", "content": "hi"}},
-		}, nil)
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		ctx := context.Background()
+		configs, err := env.store.ListConfigs(ctx)
+		if err != nil {
+			t.Fatalf("ListConfigs: %v", err)
 		}
-	}
+		if len(configs) != 1 {
+			t.Fatalf("expected 1 config, got %d", len(configs))
+		}
+		channelID := configs[0].ID
 
-	fast := fastCalls.Load()
-	slow := slowCalls.Load()
-	if fast <= slow {
-		t.Fatalf("expected weighted random to prefer fast URL, fast=%d slow=%d", fast, slow)
-	}
-	if slow < 5 {
-		t.Fatalf("expected slow URL to be selected sometimes (not deterministic first pick), fast=%d slow=%d", fast, slow)
-	}
+		// 预热EWMA，确保不是“未探索优先”分支
+		env.server.urlSelector.RecordLatency(channelID, upstreamFast.URL, 5*time.Millisecond)
+		env.server.urlSelector.RecordLatency(channelID, upstreamSlow.URL, 30*time.Millisecond)
+
+		const rounds = 120
+		for range rounds {
+			w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+				"model":    "gpt-4",
+				"messages": []map[string]string{{"role": "user", "content": "hi"}},
+			}, nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+		}
+
+		fast := fastCalls.Load()
+		slow := slowCalls.Load()
+		if fast <= slow {
+			t.Fatalf("expected weighted random to prefer fast URL, fast=%d slow=%d", fast, slow)
+		}
+		if slow < 5 {
+			t.Fatalf("expected slow URL to be selected sometimes (not deterministic first pick), fast=%d slow=%d", fast, slow)
+		}
+	})
 }
 
 func TestProxy_KeyRetry_On401(t *testing.T) {
@@ -23841,36 +23928,38 @@ func TestProxy_AnthropicStreamIdleTimeout(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.WriteHeader(http.StatusOK)
-				tt.upstream(w, r)
-			}))
-			defer upstream.Close()
-			env := setupProxyTestEnv(t, []testChannel{
-				{name: "claude", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "sk-1"},
-			}, map[int]string{0: upstream.URL})
-			env.server.protocolTimeouts[string(protocol.Anthropic)] = protocolTimeoutConfig{StreamIdleTimeout: idle}
+			synctest.Test(t, func(t *testing.T) {
+				upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(http.StatusOK)
+					tt.upstream(w, r)
+				}))
+				defer upstream.Close()
+				env := setupProxyTestEnv(t, []testChannel{
+					{name: "claude", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "sk-1"},
+				}, map[int]string{0: upstream.URL})
+				env.server.protocolTimeouts[string(protocol.Anthropic)] = protocolTimeoutConfig{StreamIdleTimeout: idle}
 
-			w := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
-				"model": "claude-sonnet-4-6", "max_tokens": 16, "stream": true,
-				"messages": []map[string]string{{"role": "user", "content": "hi"}},
-			}, nil)
-			events := strings.Split(strings.TrimSpace(w.Body.String()), "\n\n")
-			eventType, _ := parseSSEEventChunk([]byte(events[len(events)-1] + "\n\n"))
-			entry := waitForProxyLog(t, env, "claude-sonnet-4-6")
-			if tt.wantError {
-				if eventType != "error" {
-					t.Fatalf("last event=%q, want error; body=%s", eventType, w.Body.String())
+				w := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+					"model": "claude-sonnet-4-6", "max_tokens": 16, "stream": true,
+					"messages": []map[string]string{{"role": "user", "content": "hi"}},
+				}, nil)
+				events := strings.Split(strings.TrimSpace(w.Body.String()), "\n\n")
+				eventType, _ := parseSSEEventChunk([]byte(events[len(events)-1] + "\n\n"))
+				entry := waitForProxyLog(t, env, "claude-sonnet-4-6")
+				if tt.wantError {
+					if eventType != "error" {
+						t.Fatalf("last event=%q, want error; body=%s", eventType, w.Body.String())
+					}
+					if entry.StatusCode != util.StatusStreamIncomplete || !strings.Contains(entry.Message, "idle timeout") {
+						t.Fatalf("log status=%d message=%q, want 599 idle timeout", entry.StatusCode, entry.Message)
+					}
+					return
 				}
-				if entry.StatusCode != util.StatusStreamIncomplete || !strings.Contains(entry.Message, "idle timeout") {
-					t.Fatalf("log status=%d message=%q, want 599 idle timeout", entry.StatusCode, entry.Message)
+				if eventType != "message_stop" || entry.StatusCode != http.StatusOK {
+					t.Fatalf("last event=%q log status=%d message=%q; body=%s", eventType, entry.StatusCode, entry.Message, w.Body.String())
 				}
-				return
-			}
-			if eventType != "message_stop" || entry.StatusCode != http.StatusOK {
-				t.Fatalf("last event=%q log status=%d message=%q; body=%s", eventType, entry.StatusCode, entry.Message, w.Body.String())
-			}
+			})
 		})
 	}
 }
@@ -24862,184 +24951,206 @@ func TestProxy_GeminiTerminalFilterNotice(t *testing.T) {
 	)
 	for _, antigravity := range []bool{false, true} {
 		for _, adapter := range antigravityProviderAdapterCases() {
-			for _, tt := range []struct {
-				name          string
-				frames        []string
-				blocked       bool
-				committed     bool
-				readError     bool
-				usageTail     bool
-				upstreamError bool
-				antigravity   bool
-				bareNotice    bool
-				trailing      string
-				wantText      []string
-				wantUsage     bool
-				wantCode      bool
-			}{
-				{name: "notice only", frames: []string{notice}, blocked: true},
-				{name: "after output", frames: []string{partial, notice}, blocked: true, committed: true},
-				{name: "quoted before completion", frames: []string{notice, complete}, committed: true, bareNotice: true, wantText: []string{noticeText, "completed answer"}},
-				{name: "after completion", frames: []string{complete, notice}, committed: true, wantText: []string{"completed answer"}},
-				{name: "followed by ordinary output", frames: []string{notice, partial, complete}, committed: true, wantText: []string{noticeText, "partial answer", "completed answer"}},
-				{name: "followed by usage", frames: []string{partial, notice, usageOnly}, committed: true, usageTail: true, blocked: antigravity},
-				{name: "blocked terminal and usage", frames: []string{notice, heartbeat, blocked}, blocked: true, antigravity: true, bareNotice: true, wantUsage: true},
-				{name: "blocked terminal with empty media", frames: []string{notice, emptyMedia}, blocked: true, antigravity: true, bareNotice: true, wantUsage: true},
-				{name: "followed by executable code", frames: []string{notice, heartbeat, code}, committed: true, antigravity: true, bareNotice: true, wantText: []string{noticeText}, wantCode: true},
-				{name: "network interruption", frames: []string{partial, notice}, committed: true, readError: true},
-				{name: "network interruption after partial frame", frames: []string{partial, notice}, committed: true, readError: true, trailing: "data: {", bareNotice: true},
-				{name: "network interruption after invalid terminal", frames: []string{partial, notice}, committed: true, readError: true, trailing: "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]\n\n", bareNotice: true},
-				{name: "explicit error precedes notice", frames: []string{partial, explicitError, notice}, committed: true, upstreamError: true},
-				{name: "explicit error follows notice", frames: []string{partial, notice, explicitError}, committed: true, upstreamError: true, bareNotice: true},
-				{name: "role identifies generated notice", frames: []string{partial, strings.Replace(notice, `"content":{`, `"content":{"role":"model",`, 1)}, committed: true, usageTail: true},
-				{name: "usage identifies generated notice", frames: []string{partial, strings.TrimSuffix(notice, "}") + `,"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":5,"totalTokenCount":1005}}`}, committed: true, usageTail: true},
-			} {
-				if tt.antigravity && !antigravity || tt.wantCode && adapter.name != "Gemini" {
-					continue
+			t.Run(fmt.Sprintf("antigravity=%t/%s", antigravity, adapter.name), func(t *testing.T) {
+				t.Parallel()
+				var handler atomic.Pointer[http.HandlerFunc]
+				upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					(*handler.Load())(w, r)
+				}))
+				channels := []testChannel{
+					{name: "filter-a", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 100},
+					{name: "filter-b", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 200},
 				}
-				t.Run(fmt.Sprintf("antigravity=%t/%s/%s", antigravity, adapter.name, tt.name), func(t *testing.T) {
-					t.Parallel()
-					var calls atomic.Int32
-					upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-						calls.Add(1)
-						w.Header().Set("Content-Type", "text/event-stream")
-						for _, frame := range tt.frames {
-							if frame == heartbeat {
-								_, _ = io.WriteString(w, frame)
-							} else {
-								if antigravity && (!tt.bareNotice || frame != notice) && frame != explicitError {
-									frame = `{"response":` + frame + `}`
+				if antigravity {
+					for i := range channels {
+						channels[i].authType = model.AuthTypeAntigravityOAuth
+						channels[i].oauthCredential = antigravityProxyTestCredential(t, fmt.Sprintf("filter-%d", i))
+					}
+				}
+				env := setupProxyTestEnv(t, nil, nil)
+				configs := env.createChannels(t, channels, map[int]string{0: upstream.URL, 1: upstream.URL})
+				var lastLogID int64
+				for _, tt := range []struct {
+					name          string
+					frames        []string
+					blocked       bool
+					committed     bool
+					readError     bool
+					usageTail     bool
+					upstreamError bool
+					antigravity   bool
+					bareNotice    bool
+					trailing      string
+					wantText      []string
+					wantUsage     bool
+					wantCode      bool
+				}{
+					{name: "notice only", frames: []string{notice}, blocked: true},
+					{name: "after output", frames: []string{partial, notice}, blocked: true, committed: true},
+					{name: "quoted before completion", frames: []string{notice, complete}, committed: true, bareNotice: true, wantText: []string{noticeText, "completed answer"}},
+					{name: "after completion", frames: []string{complete, notice}, committed: true, wantText: []string{"completed answer"}},
+					{name: "followed by ordinary output", frames: []string{notice, partial, complete}, committed: true, wantText: []string{noticeText, "partial answer", "completed answer"}},
+					{name: "followed by usage", frames: []string{partial, notice, usageOnly}, committed: true, usageTail: true, blocked: antigravity},
+					{name: "blocked terminal and usage", frames: []string{notice, heartbeat, blocked}, blocked: true, antigravity: true, bareNotice: true, wantUsage: true},
+					{name: "blocked terminal with empty media", frames: []string{notice, emptyMedia}, blocked: true, antigravity: true, bareNotice: true, wantUsage: true},
+					{name: "followed by executable code", frames: []string{notice, heartbeat, code}, committed: true, antigravity: true, bareNotice: true, wantText: []string{noticeText}, wantCode: true},
+					{name: "network interruption", frames: []string{partial, notice}, committed: true, readError: true},
+					{name: "network interruption after partial frame", frames: []string{partial, notice}, committed: true, readError: true, trailing: "data: {", bareNotice: true},
+					{name: "network interruption after invalid terminal", frames: []string{partial, notice}, committed: true, readError: true, trailing: "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]\n\n", bareNotice: true},
+					{name: "explicit error precedes notice", frames: []string{partial, explicitError, notice}, committed: true, upstreamError: true},
+					{name: "explicit error follows notice", frames: []string{partial, notice, explicitError}, committed: true, upstreamError: true, bareNotice: true},
+					{name: "role identifies generated notice", frames: []string{partial, strings.Replace(notice, `"content":{`, `"content":{"role":"model",`, 1)}, committed: true, usageTail: true},
+					{name: "usage identifies generated notice", frames: []string{partial, strings.TrimSuffix(notice, "}") + `,"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":5,"totalTokenCount":1005}}`}, committed: true, usageTail: true},
+				} {
+					if tt.antigravity && !antigravity || tt.wantCode && adapter.name != "Gemini" {
+						continue
+					}
+					t.Run(tt.name, func(t *testing.T) {
+						var calls atomic.Int32
+						serve := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+							calls.Add(1)
+							w.Header().Set("Content-Type", "text/event-stream")
+							for _, frame := range tt.frames {
+								if frame == heartbeat {
+									_, _ = io.WriteString(w, frame)
+								} else {
+									if antigravity && (!tt.bareNotice || frame != notice) && frame != explicitError {
+										frame = `{"response":` + frame + `}`
+									}
+									_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
 								}
-								_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+								w.(http.Flusher).Flush()
 							}
-							w.(http.Flusher).Flush()
-						}
-						if tt.trailing != "" {
-							_, _ = io.WriteString(w, tt.trailing)
-							w.(http.Flusher).Flush()
-						}
-						if tt.readError {
-							panic(http.ErrAbortHandler)
-						}
-					}))
-					defer upstream.Close()
-					channels := []testChannel{
-						{name: "filter-a", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 100},
-						{name: "filter-b", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 200},
-					}
-					if antigravity {
-						for i := range channels {
-							channels[i].authType = model.AuthTypeAntigravityOAuth
-							channels[i].oauthCredential = antigravityProxyTestCredential(t, fmt.Sprintf("filter-%d", i))
-						}
-					}
-					env := setupProxyTestEnv(t, channels, map[int]string{0: upstream.URL, 1: upstream.URL})
-					body := maps.Clone(adapter.body)
-					path := adapter.path
-					if adapter.streamRequest {
-						body["stream"] = true
-					} else {
-						path = strings.Replace(path, ":generateContent", ":streamGenerateContent", 1) + "?alt=sse"
-					}
-					response := doProxyRequest(t, env.engine, path, body, nil)
-					wantClient := http.StatusOK
-					wantLog := http.StatusOK
-					if tt.blocked {
-						wantLog = http.StatusBadRequest
-						if !tt.committed {
-							wantClient = http.StatusBadRequest
-						}
-					} else if tt.upstreamError {
-						wantLog = http.StatusTooManyRequests
-					} else if tt.readError || tt.usageTail && adapter.name != "Gemini" {
-						wantLog = util.StatusStreamIncomplete
-					}
-					if response.Code != wantClient {
-						t.Fatalf("client status=%d body=%s, want %d", response.Code, response.Body.String(), wantClient)
-					}
-					entry := waitForProxyLog(t, env, "gemini-3-flash")
-					if entry.StatusCode != wantLog || calls.Load() != 1 {
-						t.Fatalf("log status=%d calls=%d, want status=%d with no replay; body=%s", entry.StatusCode, calls.Load(), wantLog, response.Body.String())
-					}
-					if tt.wantUsage && entry.InputTokens != 1000 {
-						t.Fatalf("blocked usage input=%d, want 1000", entry.InputTokens)
-					}
-					if tt.blocked && tt.committed && (entry.InputTokens != 1000 || entry.Cost <= 0) {
-						t.Fatalf("blocked usage input=%d cost=%g", entry.InputTokens, entry.Cost)
-					}
-					if tt.blocked && tt.committed {
-						frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
-						last := frames[len(frames)-1]
-						if adapter.name == "Gemini" {
-							requireGeminiStreamError(t, last, http.StatusBadRequest, "INVALID_ARGUMENT", util.ErrUpstreamPromptBlocked.Error()+": "+noticeText)
+							if tt.trailing != "" {
+								_, _ = io.WriteString(w, tt.trailing)
+								w.(http.Flusher).Flush()
+							}
+							if tt.readError {
+								panic(http.ErrAbortHandler)
+							}
+						})
+						handler.Store(&serve)
+						body := maps.Clone(adapter.body)
+						path := adapter.path
+						if adapter.streamRequest {
+							body["stream"] = true
 						} else {
-							event, terminal := parseSSEEventChunk([]byte(last))
-							errorObject := gjson.GetBytes(terminal, "error")
-							if adapter.name == "Codex" {
-								if event != "response.failed" || gjson.GetBytes(terminal, "response.status").String() != "failed" {
-									t.Fatalf("Responses terminal=%s", terminal)
-								}
-								errorObject = gjson.GetBytes(terminal, "response.error")
+							path = strings.Replace(path, ":generateContent", ":streamGenerateContent", 1) + "?alt=sse"
+						}
+						response := doProxyRequest(t, env.engine, path, body, nil)
+						wantClient := http.StatusOK
+						wantLog := http.StatusOK
+						if tt.blocked {
+							wantLog = http.StatusBadRequest
+							if !tt.committed {
+								wantClient = http.StatusBadRequest
 							}
-							if !errorObject.IsObject() || !strings.Contains(errorObject.Get("message").String(), noticeText) {
-								t.Fatalf("missing filter error terminal: %s", terminal)
+						} else if tt.upstreamError {
+							wantLog = http.StatusTooManyRequests
+						} else if tt.readError || tt.usageTail && adapter.name != "Gemini" {
+							wantLog = util.StatusStreamIncomplete
+						}
+						if response.Code != wantClient {
+							t.Fatalf("client status=%d body=%s, want %d", response.Code, response.Body.String(), wantClient)
+						}
+						entry := waitForProxyLogMatching(t, env, func(e *model.LogEntry) bool {
+							return e.ID > lastLogID && e.Model == "gemini-3-flash"
+						})
+						if entry == nil {
+							t.Fatal("missing Gemini stream log")
+						}
+						lastLogID = entry.ID
+						if entry.StatusCode != wantLog || calls.Load() != 1 {
+							t.Fatalf("log status=%d calls=%d, want status=%d with no replay; body=%s", entry.StatusCode, calls.Load(), wantLog, response.Body.String())
+						}
+						if tt.wantUsage && entry.InputTokens != 1000 {
+							t.Fatalf("blocked usage input=%d, want 1000", entry.InputTokens)
+						}
+						if tt.blocked && tt.committed && (entry.InputTokens != 1000 || entry.Cost <= 0) {
+							t.Fatalf("blocked usage input=%d cost=%g", entry.InputTokens, entry.Cost)
+						}
+						if tt.blocked && tt.committed {
+							frames := strings.Split(strings.TrimSpace(response.Body.String()), "\n\n")
+							last := frames[len(frames)-1]
+							if adapter.name == "Gemini" {
+								requireGeminiStreamError(t, last, http.StatusBadRequest, "INVALID_ARGUMENT", util.ErrUpstreamPromptBlocked.Error()+": "+noticeText)
+							} else {
+								event, terminal := parseSSEEventChunk([]byte(last))
+								errorObject := gjson.GetBytes(terminal, "error")
+								if adapter.name == "Codex" {
+									if event != "response.failed" || gjson.GetBytes(terminal, "response.status").String() != "failed" {
+										t.Fatalf("Responses terminal=%s", terminal)
+									}
+									errorObject = gjson.GetBytes(terminal, "response.error")
+								}
+								if !errorObject.IsObject() || !strings.Contains(errorObject.Get("message").String(), noticeText) {
+									t.Fatalf("missing filter error terminal: %s", terminal)
+								}
 							}
 						}
-					}
-					if tt.readError || tt.upstreamError {
-						if strings.Contains(response.Body.String(), noticeText) {
-							t.Fatalf("filter notice leaked after upstream failure: %s", response.Body.String())
+						if tt.readError || tt.upstreamError {
+							if strings.Contains(response.Body.String(), noticeText) {
+								t.Fatalf("filter notice leaked after upstream failure: %s", response.Body.String())
+							}
 						}
-					}
-					if len(tt.wantText) > 0 {
-						var output []string
-						var executable string
-						for frame := range strings.SplitSeq(response.Body.String(), "\n\n") {
-							event, data := parseSSEEventChunk([]byte(frame))
-							payload := gjson.ParseBytes(data)
-							switch adapter.name {
-							case "Claude":
-								if event == "content_block_delta" && payload.Get("delta.type").String() == "text_delta" {
-									output = append(output, payload.Get("delta.text").String())
-								}
-							case "Codex":
-								if event == "response.output_text.delta" {
-									output = append(output, payload.Get("delta").String())
-								}
-							case "Gemini":
-								for _, part := range payload.Get("candidates.0.content.parts").Array() {
-									if value := part.Get("text").String(); value != "" {
+						if len(tt.wantText) > 0 {
+							var output []string
+							var executable string
+							for frame := range strings.SplitSeq(response.Body.String(), "\n\n") {
+								event, data := parseSSEEventChunk([]byte(frame))
+								payload := gjson.ParseBytes(data)
+								switch adapter.name {
+								case "Claude":
+									if event == "content_block_delta" && payload.Get("delta.type").String() == "text_delta" {
+										output = append(output, payload.Get("delta.text").String())
+									}
+								case "Codex":
+									if event == "response.output_text.delta" {
+										output = append(output, payload.Get("delta").String())
+									}
+								case "Gemini":
+									for _, part := range payload.Get("candidates.0.content.parts").Array() {
+										if value := part.Get("text").String(); value != "" {
+											output = append(output, value)
+										}
+										if value := part.Get("executableCode.code").String(); value != "" {
+											executable = value
+										}
+									}
+								case "OpenAI":
+									if value := payload.Get("choices.0.delta.content").String(); value != "" {
 										output = append(output, value)
 									}
-									if value := part.Get("executableCode.code").String(); value != "" {
-										executable = value
-									}
-								}
-							case "OpenAI":
-								if value := payload.Get("choices.0.delta.content").String(); value != "" {
-									output = append(output, value)
 								}
 							}
+							if !slices.Equal(output, tt.wantText) {
+								t.Fatalf("stream text = %q, want %q", output, tt.wantText)
+							}
+							if tt.wantCode && executable != "print(1)" {
+								t.Fatalf("stream executable code = %q, want print(1)", executable)
+							}
 						}
-						if !slices.Equal(output, tt.wantText) {
-							t.Fatalf("stream text = %q, want %q", output, tt.wantText)
+						if wantLog == http.StatusBadRequest || wantLog == http.StatusOK {
+							modelCooldowns, err := env.store.GetAllModelCooldowns(context.Background())
+							if err != nil || len(modelCooldowns) != 0 {
+								t.Fatalf("unexpected model cooldowns=%v err=%v", modelCooldowns, err)
+							}
+							channelCooldowns, err := env.store.GetAllChannelCooldowns(context.Background())
+							if err != nil || len(channelCooldowns) != 0 {
+								t.Fatalf("unexpected channel cooldowns=%v err=%v", channelCooldowns, err)
+							}
+						} else {
+							for _, cfg := range configs {
+								if err := env.store.ResetAllCooldowns(t.Context(), cfg.ID); err != nil {
+									t.Fatal(err)
+								}
+								env.server.urlSelector.ClearCooldowns(cfg.ID)
+								env.server.invalidateChannelRelatedCache(cfg.ID)
+							}
 						}
-						if tt.wantCode && executable != "print(1)" {
-							t.Fatalf("stream executable code = %q, want print(1)", executable)
-						}
-					}
-					if wantLog == http.StatusBadRequest || wantLog == http.StatusOK {
-						modelCooldowns, err := env.store.GetAllModelCooldowns(context.Background())
-						if err != nil || len(modelCooldowns) != 0 {
-							t.Fatalf("unexpected model cooldowns=%v err=%v", modelCooldowns, err)
-						}
-						channelCooldowns, err := env.store.GetAllChannelCooldowns(context.Background())
-						if err != nil || len(channelCooldowns) != 0 {
-							t.Fatalf("unexpected channel cooldowns=%v err=%v", channelCooldowns, err)
-						}
-					}
-				})
-			}
+					})
+				}
+			})
 		}
 	}
 }

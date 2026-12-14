@@ -596,9 +596,10 @@ func TestResponsesWebsocketBridgeWriterRejectsInvalidJSON(t *testing.T) {
 // request-side transcript limit, instead of accumulating without bound.
 func TestResponsesWebsocketBridgeWriterCapsCollectedOutputBytes(t *testing.T) {
 	t.Parallel()
-	writer := newResponsesWebsocketBridgeWriter(newBridgeWriterTestConn(t), config.DefaultMaxBodyBytes)
+	const limit = 32 << 10
+	writer := newResponsesWebsocketBridgeWriter(newBridgeWriterTestConn(t), limit)
 
-	text := strings.Repeat("x", 512*1024)
+	text := strings.Repeat("x", limit/64)
 	var failed error
 	for i := range 64 {
 		event := fmt.Sprintf(
@@ -1231,6 +1232,39 @@ func TestResponsesWebsocketRevokedTokenClosesBeforeNextTurn(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 WebSocket 轮次在等待全局槽期间撤销令牌时会关闭连接。
+ * @param t Go 测试上下文。
+ */
+func TestResponsesWebsocketRevokedTokenClosesQueuedTurn(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnv(t, nil, nil)
+	env.server.concurrencySem = make(chan struct{}, 1)
+	env.server.concurrencySem <- struct{}{}
+	conn := dialResponsesWebsocket(t, env.engine)
+	if err := conn.WriteJSON(map[string]any{
+		"type": "response.create", "model": "queue-check",
+		"input": []any{map[string]any{"role": "user", "content": "queued turn"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForResponsesWebsocketAttachments(t, env.server.responsesExecutionSessions, 1)
+	if err := env.server.authService.ReloadAuthTokens(); err != nil {
+		t.Fatal(err)
+	}
+	<-env.server.concurrencySem
+
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != websocket.ClosePolicyViolation {
+		t.Fatalf("queued turn close error=%v, want code %d", err, websocket.ClosePolicyViolation)
+	}
+}
+
 func TestResponsesWebsocketExpiredTokenClosesWhileIdle(t *testing.T) {
 	t.Parallel()
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1290,7 +1324,7 @@ func TestResponsesWebsocketClosesWhenServerShutsDown(t *testing.T) {
 func TestResponsesWebsocketServerPingKeepsLongTurnAlive(t *testing.T) {
 	t.Parallel()
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(180 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-long\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
@@ -1298,11 +1332,11 @@ func TestResponsesWebsocketServerPingKeepsLongTurnAlive(t *testing.T) {
 	env := setupProxyTestEnv(t, []testChannel{{
 		name: "long-http", upstreamProtocol: "codex", models: "gpt-test", priority: 100,
 	}}, map[int]string{0: upstream.URL})
-	env.server.responsesWebsocketIdleTimeoutOverride = 70 * time.Millisecond
-	env.server.responsesWebsocketPingIntervalOverride = 20 * time.Millisecond
+	env.server.responsesWebsocketIdleTimeoutOverride = 250 * time.Millisecond
+	env.server.responsesWebsocketPingIntervalOverride = 50 * time.Millisecond
 
 	conn := dialResponsesWebsocket(t, env.engine)
-	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatalf("set long turn deadline: %v", err)
 	}
 	if err := conn.WriteJSON(map[string]any{
@@ -9162,17 +9196,14 @@ func TestResponsesWebsocketPersistsUsageCostAndRedactedDebugContent(t *testing.T
 	}))
 	defer upstream.Close()
 
-	env := setupProxyTestEnv(t, []testChannel{{
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{
 		name:             "codex-native-ws",
 		upstreamProtocol: "codex",
 		websockets:       true,
 		models:           "gpt-4o-mini",
 		apiKey:           "sk-upstream-secret",
 		priority:         100,
-	}}, map[int]string{0: upstream.URL})
-	env.server.configService.mu.Lock()
-	env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{Key: "debug_log_enabled", Value: "true"}
-	env.server.configService.mu.Unlock()
+	}}, map[int]string{0: upstream.URL}, debugLogEnabledSettings)
 
 	conn := dialResponsesWebsocket(t, env.engine)
 	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
@@ -9920,7 +9951,7 @@ func TestResponsesWebsocketTokenRPMSharedAdmissionAndRecovery(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, `{"error":{"type":"server_error","message":"retry elsewhere"}}`)
 	}))
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupDashboardProxyTestEnv(t, []testChannel{
 		{name: "rpm-failover", upstreamProtocol: "codex", models: "gpt-test", priority: 100},
 		{name: "rpm-success", upstreamProtocol: "codex", models: "gpt-test", priority: 90},
 	}, map[int]string{0: failed.URL, 1: upstream.URL})

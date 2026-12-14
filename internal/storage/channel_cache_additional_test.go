@@ -2,7 +2,6 @@ package storage_test
 
 import (
 	"context"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -92,7 +91,23 @@ func (s *cooldownReadStore) GetAllModelCooldowns(ctx context.Context) (map[int64
 	return cooldowns, err
 }
 
+/**
+ * @brief 为每个渠道缓存用例创建独立的内存库。
+ * @param t 测试上下文，结束时关闭存储。
+ * @return 已初始化的 SQLite 存储。
+ */
+func newChannelCacheTestStore(t *testing.T) storage.Store {
+	t.Helper()
+	store, err := storage.CreateSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
 func TestChannelCache_InvalidationRejectsInFlightChannelRefresh(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		authType string
@@ -117,11 +132,7 @@ func TestChannelCache_InvalidationRejectsInFlightChannelRefresh(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			store, err := storage.CreateSQLiteStore(filepath.Join(t.TempDir(), "channel_generation.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = store.Close() }()
+			store := newChannelCacheTestStore(t)
 			cfg, err := store.CreateConfig(ctx, &model.Config{
 				Name: "generation-channel", AuthType: tc.authType, Enabled: true,
 				URLs: model.ChannelURLs{{URL: "https://api.example.com"}}, ModelEntries: []model.ModelEntry{{Model: "m1"}},
@@ -171,6 +182,7 @@ func TestChannelCache_InvalidationRejectsInFlightChannelRefresh(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestChannelCache_InvalidationRejectsInFlightCooldownRefresh(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		read func(context.Context, *storage.ChannelCache, int64) (time.Time, error)
@@ -195,11 +207,7 @@ func TestChannelCache_InvalidationRejectsInFlightCooldownRefresh(t *testing.T) {
 		} {
 			t.Run(tc.name+"/"+invalidation.name, func(t *testing.T) {
 				ctx := t.Context()
-				store, err := storage.CreateSQLiteStore(filepath.Join(t.TempDir(), "cooldown_generation.db"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = store.Close() }()
+				store := newChannelCacheTestStore(t)
 				cfg, err := store.CreateConfig(ctx, &model.Config{
 					Name: "cooldown-channel", Enabled: true,
 					URLs: model.ChannelURLs{{URL: "https://api.example.com"}}, ModelEntries: []model.ModelEntry{{Model: "m1"}},
@@ -244,14 +252,9 @@ func TestChannelCache_InvalidationRejectsInFlightCooldownRefresh(t *testing.T) {
 }
 
 func TestChannelCache_GetConfig(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "cache_getconfig.db")
-	store, err := storage.CreateSQLiteStore(dbPath)
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 
 	created, err := store.CreateConfig(ctx, &model.Config{
 		Name:         "ch",
@@ -275,14 +278,9 @@ func TestChannelCache_GetConfig(t *testing.T) {
 }
 
 func TestChannelCache_InvalidateCache_ForcesRefresh(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "cache_invalidate.db")
-	store, err := storage.CreateSQLiteStore(dbPath)
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 
 	cache := storage.NewChannelCache(store, 24*time.Hour) // 足够大，确保不自动过期
 
@@ -334,14 +332,9 @@ func TestChannelCache_InvalidateCache_ForcesRefresh(t *testing.T) {
 }
 
 func TestChannelCache_APIKeysCacheAndInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "cache_apikeys.db")
-	store, err := storage.CreateSQLiteStore(dbPath)
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 
 	created, err := store.CreateConfig(ctx, &model.Config{
 		Name:         "ch",
@@ -414,12 +407,9 @@ func TestChannelCache_APIKeysCacheAndInvalidation(t *testing.T) {
 }
 
 func TestChannelCache_APIKeysCacheExpires(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store, err := storage.CreateSQLiteStore(filepath.Join(t.TempDir(), "cache_apikey_ttl.db"))
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 
 	channel, err := store.CreateConfig(ctx, &model.Config{
 		Name: "ttl-channel", URLs: model.ChannelURLs{{URL: "https://api.example.com"}}, Enabled: true,
@@ -448,12 +438,9 @@ func TestChannelCache_APIKeysCacheExpires(t *testing.T) {
 }
 
 func TestChannelCache_APIKeyInvalidationRejectsInFlightStaleFill(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store, err := storage.CreateSQLiteStore(filepath.Join(t.TempDir(), "cache_apikey_generation.db"))
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 	channel, err := store.CreateConfig(ctx, &model.Config{
 		Name: "generation-channel", URLs: model.ChannelURLs{{URL: "https://api.example.com"}}, Enabled: true,
 	})
@@ -491,14 +478,9 @@ func TestChannelCache_APIKeyInvalidationRejectsInFlightStaleFill(t *testing.T) {
 }
 
 func TestChannelCache_CooldownCacheAndInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "cache_cooldown.db")
-	store, err := storage.CreateSQLiteStore(dbPath)
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 
 	created, err := store.CreateConfig(ctx, &model.Config{
 		Name:         "ch",
@@ -626,14 +608,9 @@ func TestChannelCache_CooldownCacheAndInvalidation(t *testing.T) {
 // TestChannelCache_DeepCopyPreservesCostMultiplier 锁定 deepCopyConfig 必须保留成本倍率与自定义规则，
 // 否则代理链路从缓存读出的 cfg.CostMultiplier=0，日志与倍率后成本展示被降级为 1。
 func TestChannelCache_DeepCopyPreservesCostMultiplier(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "cache_costmult.db")
-	store, err := storage.CreateSQLiteStore(dbPath)
-	if err != nil {
-		t.Fatalf("CreateSQLiteStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+	store := newChannelCacheTestStore(t)
 
 	created, err := store.CreateConfig(ctx, &model.Config{
 		Name:           "multi",

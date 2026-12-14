@@ -15,6 +15,7 @@ import (
  * @param t 测试上下文。
  */
 func TestMigrate_SQLite_ZAIDirectURLs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "zai-urls.db")
 	store, err := createSQLiteStore(path)

@@ -102,6 +102,14 @@
           <input type="datetime-local" id="customExpiry" class="form-input">
         </div>
         <div class="token-form-row">
+          <label for="tokenPrivacyMode" class="form-label" data-i18n="tokens.privacyModeLabel">隐私模式</label>
+          <select id="tokenPrivacyMode" class="form-input">
+            <option value="" data-i18n="tokens.privacyModeInherit">跟随全局</option>
+            <option value="on" data-i18n="tokens.privacyModeOn">强制开启</option>
+            <option value="off" data-i18n="tokens.privacyModeOff">关闭</option>
+          </select>
+        </div>
+        <div class="token-form-row">
           <span class="form-label" data-i18n="tokens.enableLabel">启用</span>
           <label class="channel-editor-switch">
             <input type="checkbox" id="tokenActive" checked>
@@ -272,6 +280,14 @@
           <div id="editCustomExpiryContainer" class="token-form-row" hidden>
             <label for="editCustomExpiry" class="form-label" data-i18n="tokens.customLabel">自定义</label>
             <input type="datetime-local" id="editCustomExpiry" class="form-input">
+          </div>
+          <div class="token-form-row">
+            <label for="editTokenPrivacyMode" class="form-label" data-i18n="tokens.privacyModeLabel">隐私模式</label>
+            <select id="editTokenPrivacyMode" class="form-input">
+              <option value="" data-i18n="tokens.privacyModeInherit">跟随全局</option>
+              <option value="on" data-i18n="tokens.privacyModeOn">强制开启</option>
+              <option value="off" data-i18n="tokens.privacyModeOff">关闭</option>
+            </select>
           </div>
           <div class="token-form-row">
             <span class="form-label" data-i18n="tokens.enableLabel">启用</span>
@@ -507,6 +523,7 @@
                 </button>
               </span>
               <span class="token-expiry token-expiry--{{statusClass}}">· {{expiryText}}</span>
+              <span>· {{privacyModeLabel}} {{privacyModeText}}</span>
             </div>
           </div>
         </div>

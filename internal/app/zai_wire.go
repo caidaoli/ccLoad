@@ -385,7 +385,7 @@ func resolveZAITrialSession(body []byte, headers http.Header, device string) str
 func prepareZAIPackageRequest(cfg *model.Config, req *http.Request, credential *zaiauth.Credential, trialModel string) (prepared *http.Request, prepareErr error) {
 	defer func() {
 		// 未发送的正文错误复用现有本地 400 契约，不伪装成网络失败或触发渠道冷却。
-		if prepareErr != nil && !errors.Is(prepareErr, errPrivacyMasking) && req.Context().Err() == nil {
+		if prepareErr != nil && !isPrivacyRequestError(prepareErr) && req.Context().Err() == nil {
 			prepareErr = &requestValidationError{message: prepareErr.Error()}
 		}
 	}()

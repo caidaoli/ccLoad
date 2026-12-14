@@ -89,6 +89,7 @@ func assertOAuthQuotaLedgerDialect(t *testing.T, store Store) {
 }
 
 func TestOAuthQuotaLedgerDialect_SQLite(t *testing.T) {
+	t.Parallel()
 	store := createTestSQLiteStore(t)
 	t.Cleanup(func() { _ = store.Close() })
 	assertOAuthQuotaLedgerDialect(t, store)

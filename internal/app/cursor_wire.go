@@ -150,9 +150,10 @@ func (s *Server) forwardCursorAgent(
 		var err error
 		clientBody, compaction, err = prepareCursorResponsesRequest(ctx, reqCtx)
 		if err != nil {
-			if errors.Is(err, errPrivacyMasking) {
-				s.privacyStats.blocked.Add(1)
-				return cursorErrorResult(cfg, http.StatusBadRequest, err.Error(), cooldown.ActionReturnClient, format, ""), nil
+			if isPrivacyRequestError(err) {
+				result := cursorErrorResult(cfg, http.StatusBadRequest, s.rejectPrivacyRequest(reqCtx, err).Error(), cooldown.ActionReturnClient, format, "")
+				result.proxyLogWritten = !reqCtx.skipProxyLog
+				return result, nil
 			}
 			result := cursorErrorResult(cfg, http.StatusBadRequest, err.Error(), cooldown.ActionRetryChannel, format, "")
 			result.protocolCapabilityMissing, result.requestScopedProtocolMiss = true, true
@@ -315,6 +316,11 @@ func (s *Server) forwardCursorAgent(
 	runCtx, cancelRun := context.WithCancel(runBaseCtx)
 	defer cancelRun()
 	request.Model = modelID
+	if err := privacySessionFromContext(ctx).CommitMappings(nil); err != nil {
+		result := cursorErrorResult(cfg, http.StatusBadRequest, s.rejectPrivacyRequest(reqCtx, err).Error(), cooldown.ActionReturnClient, format, "")
+		result.proxyLogWritten = !reqCtx.skipProxyLog
+		return result, nil
+	}
 	events, err := runner.Run(runCtx, credential, request)
 	if errors.Is(err, cursorauth.ErrURLImageUnsupported) {
 		result := cursorErrorResult(cfg, http.StatusBadRequest, err.Error(), cooldown.ActionSkipChannel, format, "")
@@ -547,7 +553,7 @@ func (s *Server) forwardCursorAgent(
 		if !reqCtx.skipProxyLog && !replayed {
 			entry := buildProxyLogEntry(reqCtx, cfg, modelID, "cursor-oauth", result.Status, duration, result, errMsg)
 			cost := entry.Cost
-			s.AddLogAsync(entry)
+			s.addProxyLog(reqCtx, entry)
 			s.updateTokenStatsAsync(reqCtx.tokenHash, reqCtx.attemptCostMultiplier, reqCtx.attemptModelPrice,
 				outcome, duration, reqCtx.isStreaming, result, modelID, &cost)
 		}
@@ -753,7 +759,7 @@ func prepareCursorResponsesRequest(ctx context.Context, reqCtx *proxyRequestCont
 	if !bytes.Equal(expanded, body) {
 		expanded, err = privacySessionFromContext(ctx).MaskJSON(expanded)
 		if err != nil {
-			return nil, nil, errPrivacyMasking
+			return nil, nil, privacyRequestError(err)
 		}
 	}
 	if !responsesCompactionRequested(reqCtx.requestPath, reqCtx.body) {

@@ -177,6 +177,12 @@ func channelRPMRetryAfter(err error) time.Duration {
 func (s *Server) doUpstreamRequest(cfg *model.Config, req *http.Request) (*http.Response, error) {
 	return s.doUpstreamRequestWithSender(cfg, req, func(outbound *http.Request) (*http.Response, error) {
 		release, err := s.reserveUpstreamRequest(cfg)
+		if err == nil {
+			if commitErr := privacySessionFromContext(outbound.Context()).CommitMappings(nil); commitErr != nil {
+				release()
+				return nil, privacyRequestError(commitErr)
+			}
+		}
 		return s.doReservedUpstreamRequest(cfg, outbound, release, err)
 	})
 }

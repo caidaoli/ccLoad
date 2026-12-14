@@ -200,6 +200,16 @@ func TestMySQL(t *testing.T) {
 		verifyPrivacyMaskedMigrationAndRoundTrip(t, env.db, store, DialectMySQL)
 	})
 
+	t.Run("AuthTokenPrivacyModeMigrationAndRoundTrip", func(t *testing.T) {
+		cleanupMySQLTables(t, env.db)
+		store, err := createMySQLStore(env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		verifyAuthTokenPrivacyModeMigrationAndRoundTrip(t, env.db, store, DialectMySQL)
+	})
+
 	t.Run("UsageEstimateMigrationAndRoundTrip", func(t *testing.T) {
 		cleanupMySQLTables(t, env.db)
 		store, err := CreateMySQLStoreForTest(env.dsn)

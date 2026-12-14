@@ -368,7 +368,32 @@ func (s *Server) logProxyResult(
 	res *fwResult,
 	errMsg string,
 ) {
-	s.AddLogAsync(buildProxyLogEntry(reqCtx, cfg, actualModel, selectedKey, statusCode, duration, res, errMsg))
+	s.addProxyLog(reqCtx, buildProxyLogEntry(reqCtx, cfg, actualModel, selectedKey, statusCode, duration, res, errMsg))
+}
+
+/**
+ * @brief 给当前业务日志分配本次请求尚未记录的非判档扫描耗时。
+ * @return 本次分配的纳秒数，尚无扫描或耗时已记录时为零。
+ * @note 只在确定写入日志时调用，避免终止回退时丢弃已分配的耗时。
+ */
+func (reqCtx *proxyRequestContext) takePrivacyMaskNS() int64 {
+	if reqCtx.privacySession == nil {
+		return 0
+	}
+	total := reqCtx.privacySession.BusinessMaskDuration().Nanoseconds()
+	elapsed := total - reqCtx.privacyLoggedNS
+	reqCtx.privacyLoggedNS = total
+	return elapsed
+}
+
+/**
+ * @brief 将本次尚未记录的脱敏耗时随代理日志异步写入。
+ * @param reqCtx 当前代理请求或 WS 回合上下文。
+ * @param entry 已确定写入的尝试或汇总日志。
+ */
+func (s *Server) addProxyLog(reqCtx *proxyRequestContext, entry *model.LogEntry) {
+	entry.PrivacyMaskNS = reqCtx.takePrivacyMaskNS()
+	s.AddLogAsync(entry)
 }
 
 // logCountTokensUpstreamFailure 在服务日志中标出回退本地估算的上游失败；
@@ -892,7 +917,7 @@ func (s *Server) handleProxySuccess(
 	}
 	s.sessionAffinity.bind(reqCtx.sessionAffinityKey, sessionAffinityTarget{channelID: cfg.ID, keyIndex: keyIndex}, time.Now())
 
-	s.AddLogAsync(buildProxyLogEntry(reqCtx, cfg, actualModel, selectedKey, res.Status, duration, res, ""))
+	s.logProxyResult(reqCtx, cfg, actualModel, selectedKey, res.Status, duration, res, "")
 	if !reqCtx.countTokens() {
 		// 异步更新Token统计
 		s.updateTokenStatsForProxy(reqCtx, model.TokenStatsSuccess, duration, res, actualModel)
@@ -1116,7 +1141,7 @@ func (s *Server) handleProxyErrorResponse(
 	if modelCapacityRateLimited || deferAntigravityFallbackLog {
 		failure.deferredLog = logEntry
 	} else {
-		s.AddLogAsync(logEntry)
+		s.addProxyLog(reqCtx, logEntry)
 		failure.proxyLogWritten = true
 	}
 

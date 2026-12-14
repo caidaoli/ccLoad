@@ -966,8 +966,9 @@ func TestStreamChatWithURLHandlesJSONResponseAsFrontendSSE(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	srv := newInMemoryServer(t)
-	srv.client = upstream.Client()
+	store, cleanup := testutil.SetupTestStore(t)
+	defer cleanup()
+	srv := newTestServer(&Server{store: store, client: upstream.Client()})
 	cfg := &model.Config{
 		ID:           1,
 		Name:         "openai-non-stream",
@@ -1374,8 +1375,7 @@ func TestStreamChatWithURLKeepsFirstContentTimeoutUntilValidSSEEvent(t *testing.
 	}))
 	defer upstream.Close()
 
-	srv := newInMemoryServer(t)
-	srv.firstByteTimeout = 25 * time.Millisecond
+	srv := newTestServer(&Server{client: upstream.Client(), firstByteTimeout: 25 * time.Millisecond})
 	cfg := &model.Config{
 		ID:           77,
 		Name:         "chat-first-content-timeout",
@@ -1428,8 +1428,7 @@ func TestStreamChatWithURLDoesNotTreatDoneEventAsFirstContent(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	srv := newInMemoryServer(t)
-	srv.client = upstream.Client()
+	srv := newTestServer(&Server{client: upstream.Client()})
 	cfg := &model.Config{
 		ID:           78,
 		Name:         "chat-done-is-not-content",
@@ -2313,9 +2312,8 @@ func TestTestChannelAPI_OpenCodeFreeNonStreamPreservesToolsAndUsage(t *testing.T
 	for _, endpoint := range []string{"https://opencode.ai/zen", "https://opencode.ai/zen/go"} {
 		for _, tc := range protocols {
 			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
-				srv := newInMemoryServer(t)
 				requests := 0
-				srv.client = &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
+				client := &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
 					requests++
 					if r.URL.String() != endpoint+tc.path {
 						t.Errorf("upstream URL=%s, want %s", r.URL, endpoint+tc.path)
@@ -2329,6 +2327,7 @@ func TestTestChannelAPI_OpenCodeFreeNonStreamPreservesToolsAndUsage(t *testing.T
 					}
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.stream)), Request: r}, nil
 				})}
+				srv := newTestServer(&Server{client: client})
 				cfg := &model.Config{
 					ID: 1, Name: "OpenCode", AuthType: model.AuthTypeAPIKey, Enabled: true,
 					URLs:         model.ChannelURLs{{URL: endpoint, Protocols: []string{tc.name}}},
@@ -2373,10 +2372,10 @@ func TestTestChannelAPI_OpenCodeFreeNonStreamClassifiesFailedSSELikeProxy(t *tes
 					wire += "event: error\ndata: " + `{"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"model quota exceeded"}}` + "\n\n"
 					wantStatus = http.StatusTooManyRequests
 				}
-				srv := newInMemoryServer(t)
-				srv.client = &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
+				client := &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire)), Request: r}, nil
 				})}
+				srv := newTestServer(&Server{client: client})
 				cfg := &model.Config{
 					ID: 1, Name: "OpenCode", AuthType: model.AuthTypeAPIKey, Enabled: true,
 					URLs:         model.ChannelURLs{{URL: "https://opencode.ai/zen", Protocols: []string{string(upstream)}}},
@@ -2420,8 +2419,7 @@ func TestTestChannelAPI_StreamIncludesUsageAndCost(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	srv := newInMemoryServer(t)
-	srv.client = upstream.Client()
+	srv := newTestServer(&Server{client: upstream.Client()})
 
 	cfg := &model.Config{
 		ID:           1,
@@ -2503,8 +2501,7 @@ func TestTestChannelAPI_GeminiStreamIncludesTTFBAndText(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	srv := newInMemoryServer(t)
-	srv.client = upstream.Client()
+	srv := newTestServer(&Server{client: upstream.Client()})
 
 	cfg := &model.Config{
 		ID:           1,
@@ -2551,6 +2548,9 @@ func TestTestChannelAPI_GeminiStreamIncludesTTFBAndText(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestStreamChatWithURLParsesJSONThinkTags(t *testing.T) {
+	store, cleanup := testutil.SetupTestStore(t)
+	defer cleanup()
+	srv := newTestServer(&Server{store: store, client: newTestHTTPClient()})
 	for _, tc := range []struct{ name, content, text, reasoning string }{
 		{name: "complete", content: "before<think>thought</think>after", text: "beforeafter", reasoning: "thought"},
 		{name: "thinking", content: "<thinking>thought</thinking>answer", text: "answer", reasoning: "thought"},
@@ -2567,8 +2567,6 @@ func TestStreamChatWithURLParsesJSONThinkTags(t *testing.T) {
 					}
 				}))
 				defer upstream.Close()
-				srv := newInMemoryServer(t)
-				srv.client = upstream.Client()
 				cfg := &model.Config{ID: 1, Name: "json-think-tags", URLs: model.ChannelURLs{{URL: upstream.URL}}, ModelEntries: []model.ModelEntry{{Model: "gpt-4o-mini"}}, Enabled: true}
 				req := &testutil.TestChannelRequest{Model: "gpt-4o-mini", ClientProtocol: "openai", Stream: stream, Content: "hi"}
 				c, w := newTestContext(t, httptest.NewRequest(http.MethodPost, "/admin/channels/1/chat", nil))
@@ -2587,6 +2585,7 @@ func TestStreamChatWithURLParsesJSONThinkTags(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestStreamChatWithURLTranslatesFragmentedThinkTags(t *testing.T) {
+	srv := newTestServer(&Server{client: newTestHTTPClient()})
 	for _, tc := range []struct{ name, content, text, reasoning string }{
 		{name: "complete", content: "before<think>thought</think>after", text: "beforeafter", reasoning: "thought"},
 		{name: "pending eof", content: "<", text: "<"},
@@ -2604,8 +2603,6 @@ func TestStreamChatWithURLTranslatesFragmentedThinkTags(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			srv := newInMemoryServer(t)
-			srv.client = upstream.Client()
 			cfg := &model.Config{ID: 1, Name: "translated-think-tags", URLs: model.ChannelURLs{{URL: upstream.URL}}, ModelEntries: []model.ModelEntry{{Model: "gpt-4o-mini"}}, Enabled: true}
 			req := &testutil.TestChannelRequest{Model: "gpt-4o-mini", ClientProtocol: "anthropic", Stream: true, Content: "hi"}
 			c, w := newTestContext(t, httptest.NewRequest(http.MethodPost, "/admin/channels/1/chat", nil))

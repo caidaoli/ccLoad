@@ -1782,55 +1782,38 @@ func TestReasoningAutoStateExpiresWithExecutionSessionTTL(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证第 1024 个会话仍可续用，超出容量的同一身份每次独立判档。
+ * @param t 测试上下文。
+ */
 func TestReasoningAutoStateCapacityKeepsExistingSessionsAndIndependentOverflow(t *testing.T) {
 	t.Parallel()
-	const retainedSessions = 1024
-	efforts := make([]string, retainedSessions+2)
-	for i := range efforts {
-		efforts[i] = "high"
-	}
-	efforts[len(efforts)-1] = "low"
-	judge := newReasoningAutoJudge(t, efforts...)
+	judge := newReasoningAutoJudge(t, "medium", "high", "low")
 	business := newReasoningAutoBusiness(t)
 	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
 		name: "bounded-state", upstreamProtocol: "openai", models: "gpt-5.6-sol",
 	}}, []string{business.server.URL})
-	// Under race/load this loop can outlast the auth cache reload interval.
-	// Keep its token in the store so reloading cannot remove a memory-only fixture.
-	if err := env.store.CreateAuthToken(t.Context(), &model.AuthToken{
-		Token: model.HashToken("test-api-key"), CreatedAt: time.Now(), IsActive: true,
-	}); err != nil {
-		t.Fatal(err)
+
+	const retainedSessions = 1024
+	now, ttl := time.Now(), env.server.responsesExecutionSessions.sessionTTL()
+	for session := range retainedSessions - 1 {
+		env.server.reasoningStates.get(fmt.Sprintf("prefill-%d", session), now, ttl)
 	}
-	if err := env.server.authService.ReloadAuthTokens(); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now()
-	for session := range retainedSessions {
-		reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody(fmt.Sprintf("Complex task %d.", session)), map[string]string{
-			"Session-Id": fmt.Sprintf("retained-session-%d", session),
-		})
-	}
+
+	retainedHeaders := map[string]string{"Session-Id": "last-retained-session"}
 	overflowHeaders := map[string]string{"Session-Id": "overflow-session"}
+	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("Retained task."), retainedHeaders)
 	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("New complex task."), overflowHeaders)
 	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("New mechanical task."), overflowHeaders)
-	// Reuse the last admitted identity to verify the boundary accepts all 1024 sessions.
-	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoToolBody("completed"), map[string]string{
-		"Session-Id": fmt.Sprintf("retained-session-%d", retainedSessions-1),
-	})
-	decisions := judge.snapshot()
-	if len(decisions) != retainedSessions+2 {
-		t.Fatalf("decision count=%d, want %d", len(decisions), retainedSessions+2)
+	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoToolBody("completed"), retainedHeaders)
+
+	if got := len(judge.snapshot()); got != 3 {
+		t.Fatalf("decision count=%d, want 3", got)
 	}
-	if previous := reasoningAutoJudgedPreviousEfforts(t, env, retainedSessions+2); previous[retainedSessions] != "" || previous[retainedSessions+1] != "" {
-		t.Fatalf("overflow retained state or displaced an existing session: previous=%v", previous[retainedSessions:])
+	if previous := reasoningAutoJudgedPreviousEfforts(t, env, 3); !slices.Equal(previous, []string{"", "", ""}) {
+		t.Fatalf("expected independent decisions, previous efforts=%v", previous)
 	}
-	requests := business.snapshot()
-	if len(requests) != retainedSessions+3 {
-		t.Fatalf("capacity limit rejected business requests: sends=%d", len(requests))
-	}
-	assertReasoningAutoEfforts(t, requests[retainedSessions:], "high", "low", "high")
-	t.Logf("%d retained sessions, %d successful business sends, %d decision calls completed in %s", retainedSessions, len(requests), len(decisions), time.Since(started))
+	assertReasoningAutoEfforts(t, business.snapshot(), "medium", "high", "low", "medium")
 }
 
 func TestReasoningAutoFailoverReusesSuggestionAndCommitsSupportedTarget(t *testing.T) {

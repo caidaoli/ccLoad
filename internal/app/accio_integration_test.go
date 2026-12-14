@@ -111,7 +111,7 @@ func TestAccioOAuthBrowserLogin(t *testing.T) {
 				code := fmt.Sprintf("code-%d", attempt)
 				validCallback := callbackURL + "?code=" + code + "&state=" + url.QueryEscape(state)
 				if region == "cn" {
-					client := &http.Client{Timeout: 2 * time.Second}
+					client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 2 * time.Second}
 					for _, suffix := range []string{"?code=bad&state=wrong", "?error=access_denied&state=wrong", "?code=bad"} {
 						response, err := client.Get(callbackURL + suffix)
 						if err != nil {
@@ -380,6 +380,10 @@ func TestAccioBatchImportDeduplicatesRenamedAccount(t *testing.T) {
  * @param t 当前测试上下文。
  */
 func TestAccioSessionFieldsCrossProtocol(t *testing.T) {
+	env := setupProxyTestEnv(t, nil, nil)
+	setTransport := accioSerialScenarioClient(env.server)
+	channels := []testChannel{{name: "accio-session", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "session-access"), models: "accio-test", upstreamProtocol: "openai"}}
+	upstreamURLs := map[int]string{0: "https://phoenix-gw.alibaba.com/v1/chat/completions"}
 	for _, tc := range []struct {
 		name string ///< 客户端协议。
 		path string ///< 客户端生成端点。
@@ -392,9 +396,8 @@ func TestAccioSessionFieldsCrossProtocol(t *testing.T) {
 	} {
 		for _, invalid := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/invalid=%v", tc.name, invalid), func(t *testing.T) {
-				env := setupProxyTestEnv(t, []testChannel{{name: "accio-session", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "session-access"), models: "accio-test", upstreamProtocol: "openai"}}, map[int]string{0: "https://phoenix-gw.alibaba.com/v1/chat/completions"})
 				var chats atomic.Int32
-				accioTestClient(env.server, func(r *http.Request) (*http.Response, error) {
+				setTransport(func(r *http.Request) (*http.Response, error) {
 					if r.URL.Path == "/api/llm/config" {
 						return accioTestResponse(r, 200, accioTestCatalog), nil
 					}
@@ -410,6 +413,7 @@ func TestAccioSessionFieldsCrossProtocol(t *testing.T) {
 					}
 					return accioTestResponse(r, 200, accioTestCompletion), nil
 				})
+				env.scenarioChannels(t, channels, upstreamURLs)
 				var request map[string]any
 				mustUnmarshalJSON(t, []byte(tc.body), &request)
 				request["session_key"] = nil
@@ -503,12 +507,15 @@ data: {"content":{"parts":[{"function_call":{"id":"call-accio","name":"lookup","
 data: {"turn_complete":true,"finish_reason":"tool_calls","usage_metadata":{"prompt_token_count":10,"candidates_token_count":7,"total_token_count":17}}
 
 `
+	env := setupProxyTestEnv(t, nil, nil)
+	setTransport := accioSerialScenarioClient(env.server)
+	channels := []testChannel{{name: "accio", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "tool-access"), models: "accio-test", upstreamProtocol: "openai"}}
+	upstreamURLs := map[int]string{0: "https://phoenix-gw.alibaba.com/v1/chat/completions"}
 	for _, client := range []string{"openai", "responses", "anthropic", "gemini"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%v", client, stream), func(t *testing.T) {
-				env := setupProxyTestEnv(t, []testChannel{{name: "accio", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "tool-access"), models: "accio-test", upstreamProtocol: "openai"}}, map[int]string{0: "https://phoenix-gw.alibaba.com/v1/chat/completions"})
 				var chats atomic.Int32
-				accioTestClient(env.server, func(r *http.Request) (*http.Response, error) {
+				setTransport(func(r *http.Request) (*http.Response, error) {
 					if r.URL.Path == "/api/llm/config" {
 						return accioTestResponse(r, 200, accioTestCatalog), nil
 					}
@@ -522,6 +529,7 @@ data: {"turn_complete":true,"finish_reason":"tool_calls","usage_metadata":{"prom
 					}
 					return accioTestResponse(r, 200, native), nil
 				})
+				env.scenarioChannels(t, channels, upstreamURLs)
 				path := "/v1/responses"
 				request := map[string]any{"model": "accio-test", "stream": stream, "input": "hi", "tools": []any{map[string]any{"type": "function", "name": "lookup", "parameters": map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}}}}}
 				switch client {
@@ -919,6 +927,21 @@ func accioTestClient(s *Server, transport roundTripperFunc) {
 	s.client = &http.Client{Transport: transport}
 	s.accioService.Client = s.client
 }
+
+/**
+ * @brief 为复用服务的 Accio 串行子测试安装一次 HTTP 客户端。
+ * @param s 尚未发送测试请求的服务。
+ * @return 发布当前场景的模拟传输函数，须在该场景首次请求前调用。
+ * @note 适用于每个子测试返回前已完成上游请求的场景。
+ */
+func accioSerialScenarioClient(s *Server) func(roundTripperFunc) {
+	var transport atomic.Pointer[roundTripperFunc]
+	accioTestClient(s, func(req *http.Request) (*http.Response, error) {
+		return (*transport.Load())(req)
+	})
+	return func(next roundTripperFunc) { transport.Store(&next) }
+}
+
 func accioTestResponse(r *http.Request, status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}
 }
@@ -1116,7 +1139,15 @@ func TestAccioProxyAndAdminWire(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证代理和管理端归一化 Accio 非 SSE 拒绝响应并清除敏感诊断信息。
+ * @param t 当前测试上下文。
+ */
 func TestAccioGatewayAndNonSSEResponse(t *testing.T) {
+	env := setupProxyTestEnvWithSettings(t, nil, nil, debugLogEnabledSettings)
+	setTransport := accioSerialScenarioClient(env.server)
+	channels := []testChannel{{name: "accio", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "access-secret"), models: "accio-test", upstreamProtocol: "openai"}}
+	upstreamURLs := map[int]string{0: "https://phoenix-gw.alibaba.com/v1/chat/completions"}
 	for _, tc := range []struct {
 		name, contentType, body, punish, code, message string
 		status, wantStatus                             int
@@ -1133,9 +1164,8 @@ func TestAccioGatewayAndNonSSEResponse(t *testing.T) {
 		for _, admin := range []bool{false, true} {
 			for _, stream := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/admin=%v/stream=%v", tc.name, admin, stream), func(t *testing.T) {
-					env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "accio", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "access-secret"), models: "accio-test", upstreamProtocol: "openai"}}, map[int]string{0: "https://phoenix-gw.alibaba.com/v1/chat/completions"}, map[string]string{"debug_log_enabled": "true"})
 					var chats, refreshes atomic.Int32
-					accioTestClient(env.server, func(req *http.Request) (*http.Response, error) {
+					setTransport(func(req *http.Request) (*http.Response, error) {
 						switch req.URL.Path {
 						case "/api/llm/config":
 							return accioTestResponse(req, http.StatusOK, accioTestCatalog), nil
@@ -1153,15 +1183,12 @@ func TestAccioGatewayAndNonSSEResponse(t *testing.T) {
 							return resp, nil
 						}
 					})
+					channelID := env.scenarioChannels(t, channels, upstreamURLs)[0]
 					var response *httptest.ResponseRecorder
 					var failure gjson.Result
 					if admin {
-						configs, err := env.store.ListConfigs(context.Background())
-						if err != nil || len(configs) != 1 {
-							t.Fatalf("configs=%d err=%v", len(configs), err)
-						}
-						c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/test", configs[0].ID), map[string]any{"model": "accio-test", "client_protocol": "openai", "content": "hi", "stream": stream}))
-						c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(configs[0].ID)}}
+						c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/test", channelID), map[string]any{"model": "accio-test", "client_protocol": "openai", "content": "hi", "stream": stream}))
+						c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(channelID)}}
 						env.server.HandleChannelTest(c)
 						response = w
 						data := gjson.GetBytes(w.Body.Bytes(), "data")

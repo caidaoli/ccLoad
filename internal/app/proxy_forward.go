@@ -3373,7 +3373,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 		resp, err = s.doUpstreamRequest(cfg, req)
 	}
 	// 后移的套餐最终化仍遵守隐私失败先于 Debug 与外发统计的契约。
-	if errors.Is(err, errPrivacyMasking) {
+	if isPrivacyRequestError(err) {
 		return nil, reqCtx.Duration().Seconds(), err
 	}
 	req, sentBody, zaiRepairBody = captureZAIForwardRequest(cfg, resp, req, sentBody)
@@ -4116,9 +4116,8 @@ func (s *Server) forwardAttempt(
 		translatedRequestOverride,
 		false, upstreamWireAliases{}, reqCtx.requireFastFallback,
 	)
-	if errors.Is(err, errPrivacyMasking) {
-		s.privacyStats.blocked.Add(1)
-		result := &proxyResult{status: http.StatusBadRequest, body: []byte(errPrivacyMasking.Error()), nextAction: cooldown.ActionReturnClient}
+	if isPrivacyRequestError(err) {
+		result := s.privacyRejectedResult(reqCtx, err)
 		return result, result.nextAction, nil
 	}
 	// 传递 debug 数据与脱敏计数到 proxyRequestContext（用于日志记录）
@@ -4240,9 +4239,8 @@ func (s *Server) forwardAttempt(
 			res.wireAliases,
 			reqCtx.requireFastFallback,
 		)
-		if errors.Is(err, errPrivacyMasking) {
-			s.privacyStats.blocked.Add(1)
-			result := &proxyResult{status: http.StatusBadRequest, body: []byte(errPrivacyMasking.Error()), nextAction: cooldown.ActionReturnClient}
+		if isPrivacyRequestError(err) {
+			result := s.privacyRejectedResult(reqCtx, err)
 			return result, result.nextAction, nil
 		}
 		bodyRepaired = true
@@ -5299,7 +5297,7 @@ func (s *Server) attemptKeyAcrossURLs(
 	capabilityModel := s.protocolCapabilityModel(cfg, reqCtx, requestFamily)
 	defer func() {
 		if deferredFallbackLog != nil {
-			s.AddLogAsync(deferredFallbackLog)
+			s.addProxyLog(reqCtx, deferredFallbackLog)
 		}
 	}()
 	for urlIdx, urlEntry := range sortedURLs {

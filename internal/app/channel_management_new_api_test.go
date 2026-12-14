@@ -406,14 +406,14 @@ func TestNewAPICheckinStateMachine(t *testing.T) {
 
 func TestChannelManagementServiceNewAPIRefreshBalancePersistsSnapshot(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
-	cfg := createChannelManagementTestConfig(t, server.store, "new-api-balance")
-	cfg = seedChannelManagementTestEnvelope(t, server.store, cfg, newAPITestEnvelope(new(int64(42))))
+	store := newCodexAuthTestStore(t)
+	cfg := createChannelManagementTestConfig(t, store, "new-api-balance")
+	cfg = seedChannelManagementTestEnvelope(t, store, cfg, newAPITestEnvelope(new(int64(42))))
 	script := &newAPIScript{t: t, steps: []newAPIStep{{
 		method: http.MethodGet, target: "https://panel.example.com/api/user/self",
 		status: http.StatusOK, body: `{"success":true,"data":{"id":42,"quota":750000,"used_quota":250000}}`,
 	}}}
-	service := newChannelManagementService(server.store, func(*model.Config) *http.Client {
+	service := newChannelManagementService(store, func(*model.Config) *http.Client {
 		return &http.Client{Transport: script}
 	})
 	fixedNow := time.Date(2026, time.August, 25, 9, 30, 0, 0, time.UTC)
@@ -427,7 +427,7 @@ func TestChannelManagementServiceNewAPIRefreshBalancePersistsSnapshot(t *testing
 		t.Fatalf("balance view = %#v", view)
 	}
 	script.finishedRequests()
-	stored, err := server.store.GetConfig(context.Background(), cfg.ID)
+	stored, err := store.GetConfig(context.Background(), cfg.ID)
 	if err != nil {
 		t.Fatalf("GetConfig: %v", err)
 	}

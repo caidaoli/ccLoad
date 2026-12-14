@@ -28,7 +28,7 @@ import (
 // TestAdminAPI_ExportChannelsCSV 测试CSV导出功能
 func TestAdminAPI_ExportChannelsCSV(t *testing.T) {
 	// 创建测试环境
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	// 先创建测试渠道
 	ctx := context.Background()
@@ -162,7 +162,7 @@ func TestAdminAPI_ExportChannelsCSV(t *testing.T) {
 
 func TestAdminAPI_ExportChannelsCSVSelectedIDs(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 
 	ids := make([]int64, 0, 3)
@@ -211,7 +211,7 @@ func TestAdminAPI_ExportChannelsCSVSelectedIDs(t *testing.T) {
 
 func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 	t.Parallel()
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 	// Today's scheduled day keeps the server's background check-in scan from rewriting the envelope.
 	scheduledDay := time.Now().Format("2006-01-02")
@@ -370,7 +370,7 @@ func TestAdminAPI_CSVExportImportsChannelManagementEnvelope(t *testing.T) {
 }
 
 func TestAdminAPI_CSVExportImportOAuthChannelWithFilters(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 	const desiredCredential = `{"type":"codex","access_token":"wanted-access","refresh_token":"wanted-refresh","expired":"2030-01-01T00:00:00Z"}`
 
@@ -500,7 +500,7 @@ func TestAdminAPI_CSVExportImportOAuthChannelWithFilters(t *testing.T) {
 }
 
 func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
-	source := newInMemoryServer(t)
+	source := newCSVTestServer(t)
 	ctx := context.Background()
 
 	cfg := &model.Config{
@@ -531,7 +531,7 @@ func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
 
-	target := newInMemoryServer(t)
+	target := newCSVTestServer(t)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 	part, err := writer.CreateFormFile("file", "key-multipliers.csv")
@@ -590,7 +590,7 @@ func TestAdminAPI_CSVExportImportRoundtripsAPIKeyCostMultipliers(t *testing.T) {
 }
 
 func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
-	source := newInMemoryServer(t)
+	source := newCSVTestServer(t)
 	ctx := context.Background()
 	entries := []model.ModelEntry{
 		{Model: "auto", RedirectModel: "upstream-a", Disabled: true, Pricing: channelPrice(1, 2)},
@@ -611,7 +611,7 @@ func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
 	if exportW.Code != http.StatusOK {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
-	target := newInMemoryServer(t)
+	target := newCSVTestServer(t)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 	part, err := writer.CreateFormFile("file", "variants.csv")
@@ -648,7 +648,7 @@ func TestAdminAPI_CSVRoundTripsModelVariants(t *testing.T) {
  * @note 使用独立内存数据库；Loomy 同时验证签到、任务及额度快照完整保留。
  */
 func TestAdminAPI_CSVExportImportSupportsEveryOAuthType(t *testing.T) {
-	source := newInMemoryServer(t)
+	source := newCSVTestServer(t)
 	ctx := context.Background()
 	testChannels := []*model.Config{
 		{
@@ -694,7 +694,7 @@ func TestAdminAPI_CSVExportImportSupportsEveryOAuthType(t *testing.T) {
 		t.Fatalf("export status=%d", exportW.Code)
 	}
 
-	target := newInMemoryServer(t)
+	target := newCSVTestServer(t)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 	part, err := writer.CreateFormFile("file", "oauth-channels.csv")
@@ -777,7 +777,7 @@ func TestAdminAPI_ImportChannelsCSVValidatesExistingOAuthBeforeUpdate(t *testing
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newInMemoryServer(t)
+			server := newCSVTestServer(t)
 			ctx := context.Background()
 			originalCredential := `{"type":"codex","access_token":"at-original","refresh_token":"rt-original","expired":"2030-01-01T00:00:00Z"}`
 			created, err := server.store.CreateConfig(ctx, &model.Config{
@@ -856,7 +856,7 @@ func TestAdminAPI_ImportChannelsCSVValidatesExistingOAuthBeforeUpdate(t *testing
 
 func TestAdminAPI_ImportChannelsCSV(t *testing.T) {
 	// 创建测试环境
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	// 创建测试CSV文件（注意：列名是api_key而不是api_keys）
 	csvContent := `name,urls,priority,rpm_limit,max_concurrency,websockets,models,model_redirects,protocol_transform_mode,protocol_transforms,enabled,api_key,key_strategy,scheduled_check_model,api_key_allowed_models
@@ -990,7 +990,7 @@ Import-Test-2,"[{""url"":""https://import2.example.com"",""exact"":true}]",5,0,0
 }
 
 func TestAdminAPI_ImportChannelsCSV_IgnoresIDAndMatchesByName(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 
 	IDOwner, err := server.store.CreateConfig(ctx, &model.Config{
@@ -1158,7 +1158,7 @@ func TestAdminAPI_ImportChannelsCSV_IgnoresIDAndMatchesByName(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnPreservesExistingValue(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 
 	created, err := server.store.CreateConfig(ctx, &model.Config{
@@ -1282,7 +1282,7 @@ Import-Preserve-Scheduled,"[{""url"":""https://new.example.com""}]",20,"old-mode
 }
 
 func TestAdminAPI_ImportChannelsCSV_MissingScheduledCheckColumnClearsInvalidLegacyValue(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 
 	created, err := server.store.CreateConfig(ctx, &model.Config{
@@ -1349,7 +1349,7 @@ Import-Clear-Scheduled,"[{""url"":""https://new.example.com""}]",20,new-model,{}
 }
 
 func TestAdminAPI_ImportChannelsCSV_InvalidURLRejected(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	csvContent := `name,urls,priority,models,model_redirects,enabled,api_key,key_strategy
 Bad-URL,"[{""url"":""https://bad.example.com/v1""}]",10,test-model,{},true,sk-import-key-1,sequential
@@ -1418,7 +1418,7 @@ Good-URL,"[{""url"":""https://good.example.com""}]",10,test-model,{},true,sk-imp
 }
 
 func TestAdminAPI_ImportChannelsCSV_InvalidScheduledCheckModelRejected(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	csvContent := `name,urls,priority,models,model_redirects,enabled,api_key,key_strategy,scheduled_check_model
 Bad-Scheduled-Model,"[{""url"":""https://bad.example.com""}]",10,test-model,{},true,sk-import-key-1,sequential,missing-model
@@ -1458,7 +1458,7 @@ Bad-Scheduled-Model,"[{""url"":""https://bad.example.com""}]",10,test-model,{},t
 }
 
 func TestAdminAPI_ImportChannelsCSV_RemovedProtocolColumnsAreIgnored(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	csvContent := `name,urls,priority,models,model_redirects,protocol_transforms,enabled,api_key,key_strategy
 Bad-Transforms,"[{""url"":""https://bad.example.com""}]",10,test-model,{},"openai,gemini,openai",true,sk-import-key-1,sequential
@@ -1515,7 +1515,7 @@ Good-Transforms,"[{""url"":""https://good.example.com""}]",10,test-model,{},open
 }
 
 func TestAdminAPI_ImportChannelsCSV_PrunesURLSelectorStateForUpdatedChannel(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 
 	targetCfg, err := server.store.CreateConfig(ctx, &model.Config{
@@ -1601,7 +1601,7 @@ Import-Prune-Target,"[{""url"":""https://keep-import.example.com""}]",10,m1,{},t
 }
 
 func TestAdminAPI_ImportChannelsCSV_CleansOrphanedURLDisabledStateForNameUpdate(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 
 	targetCfg, err := server.store.CreateConfig(ctx, &model.Config{
@@ -1699,7 +1699,7 @@ Import-URL-State,"[{""url"":""https://keep-import-state.example.com""}]",10,m1,{
  */
 func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 	// 创建测试环境
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	ctx := context.Background()
 
@@ -1844,7 +1844,7 @@ func TestAdminAPI_ExportImportRoundTrip(t *testing.T) {
 
 // TestAdminAPI_ImportCSV_InvalidFormat 测试无效CSV格式
 func TestAdminAPI_ImportCSV_InvalidFormat(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	// 缺少必要字段的CSV
 	invalidCSV := `name,urls
@@ -1884,7 +1884,7 @@ Test-Invalid,"[{""url"":""https://invalid.com""}]"
 
 // TestAdminAPI_ExportCSV_EmptyDatabase 测试空数据库导出
 func TestAdminAPI_ExportCSV_EmptyDatabase(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/export", nil))
 	server.HandleExportChannelsCSV(c)
@@ -1908,7 +1908,7 @@ func TestAdminAPI_ExportCSV_EmptyDatabase(t *testing.T) {
 
 // TestHealthEndpoint 测试健康检查端点
 func TestHealthEndpoint(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 
 	r := gin.New()
 	server.SetupRoutes(r)
@@ -1933,7 +1933,7 @@ func TestHealthEndpoint(t *testing.T) {
 }
 
 func TestAdminAPI_CSVKeyPriorityValidation(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	type invalidCase struct{ column, value string }
 	cases := []invalidCase{{"weight", "-1"}, {"weight", "10001"}, {"weight", "1.5"}}
 	for _, priorities := range []string{`[1]`, `[1,2,3]`, `[1.5,0]`, `[null,0]`, `[10000000,0]`, `[-100000,0]`} {
@@ -1979,7 +1979,7 @@ func TestAdminAPI_CSVKeyPriorityValidation(t *testing.T) {
 }
 
 func TestAdminAPI_CSVReorderedKeysRetainDiscovery(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 	cfg, err := server.store.CreateConfig(ctx, &model.Config{Name: "review-reordered", URLs: model.ChannelURLs{{URL: "https://example.com"}}, ModelEntries: []model.ModelEntry{{Model: "auto", RedirectModel: "a"}, {Model: "auto", RedirectModel: "b"}}, Enabled: true})
 	if err != nil {

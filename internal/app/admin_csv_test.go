@@ -21,6 +21,17 @@ import (
 )
 
 /**
+ * @brief 为 CSV 导入导出提供独立的渠道库和模拟上游客户端。
+ * @param t 测试上下文，结束时关闭存储。
+ * @return 不启动后台任务的测试服务。
+ */
+func newCSVTestServer(t *testing.T) *Server {
+	t.Helper()
+	client := newTestHTTPClient()
+	return newTestServer(&Server{store: newCodexAuthTestStore(t), client: client, antigravityClient: client})
+}
+
+/**
  * @brief CSV 新建和覆盖均接受零模型体验账号，验证身份但不要求套餐已发放。
  * @param t 测试上下文。
  * @note 通过导入 API 检查持久化、失败不写入及凭证元数据保留。
@@ -28,7 +39,7 @@ import (
 func TestAdminAPI_CSVImportZAITrial(t *testing.T) {
 	for _, outcome := range []string{"new", "empty", "pending", "legacy", "models", "unauthorized", "business_error", "network_error", "non_zai", "null_models", "mixed_valid", "mixed_unauthorized"} {
 		t.Run(outcome, func(t *testing.T) {
-			server := newInMemoryServer(t)
+			server := newCSVTestServer(t)
 			ctx := context.Background()
 			original, err := server.store.CreateConfig(ctx, &model.Config{
 				Name: "ZAI CSV", AuthType: model.AuthTypeZAIOAuth, OAuthCredential: `{"jwt_token":"old-jwt"}`,
@@ -164,7 +175,7 @@ func TestAdminAPI_CSVRoundTripZAIEmptyModels(t *testing.T) {
 	for _, site := range []zaiauth.Site{zaiauth.SiteZAI, zaiauth.SiteBigModel} {
 		t.Run(string(site), func(t *testing.T) {
 			ctx := context.Background()
-			source := newInMemoryServer(t)
+			source := newCSVTestServer(t)
 			freeFirst := false
 			credential := &zaiauth.Credential{Site: site, JWTToken: "trial-jwt", FreeFirst: &freeFirst}
 			raw, err := credential.JSON()
@@ -203,7 +214,7 @@ func TestAdminAPI_CSVRoundTripZAIEmptyModels(t *testing.T) {
 				target := source
 				wantCreated, wantUpdated := 0, 1
 				if !overwrite {
-					target = newInMemoryServer(t)
+					target = newCSVTestServer(t)
 					wantCreated, wantUpdated = 1, 0
 				}
 				target.client = &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
@@ -261,7 +272,7 @@ func TestAdminAPI_CSVRoundTripZAIEmptyModels(t *testing.T) {
 func TestAdminAPI_CSVImportLoomyCredentialValidation(t *testing.T) {
 	for _, outcome := range []string{"accepted", "rejected", "unavailable", "invalid_json", "missing_session", "missing_identity", "header_injection"} {
 		t.Run(outcome, func(t *testing.T) {
-			server := newInMemoryServer(t)
+			server := newCSVTestServer(t)
 			ctx := context.Background()
 			original, err := server.store.CreateConfig(ctx, &model.Config{
 				Name: "Loomy CSV Update", AuthType: model.AuthTypeLoomySession,
@@ -377,7 +388,7 @@ func TestAdminAPI_CSVImportValidatesVertexBeforeWrite(t *testing.T) {
 					}
 					_, _ = io.WriteString(w, `{"access_token":"csv-validated-token","expires_in":3600,"token_type":"Bearer"}`)
 				}))
-				server := newInMemoryServer(t)
+				server := newCSVTestServer(t)
 				ctx := context.Background()
 				var original *model.Config
 				if existingAuth != "" {
@@ -580,7 +591,7 @@ func TestAdminAPI_CSVImportModelScopeSources(t *testing.T) {
 		{name: "wrong count rejected", key: "sk-existing", auto: `[]`, wantSkipped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newInMemoryServer(t)
+			server := newCSVTestServer(t)
 			ctx := context.Background()
 			cfg, err := server.store.CreateConfig(ctx, &model.Config{
 				Name: "scope", URLs: model.ChannelURLs{{URL: "https://example.com"}},
@@ -660,7 +671,7 @@ func TestAdminAPI_CSVImportModelScopeSources(t *testing.T) {
 }
 
 func TestAdminAPI_CSVImportMissingModelScopeSourcePreservesExisting(t *testing.T) {
-	server := newInMemoryServer(t)
+	server := newCSVTestServer(t)
 	ctx := context.Background()
 	cfg, err := server.store.CreateConfig(ctx, &model.Config{
 		Name: "scope source", URLs: model.ChannelURLs{{URL: "https://example.com"}},

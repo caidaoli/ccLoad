@@ -205,7 +205,26 @@ func prepareResponsesCompactionSummary(body []byte) ([]byte, error) {
 	return sjson.SetBytes(out, "stream", false)
 }
 
+/**
+ * @brief 把成功的上游摘要转换成可回放的 Responses 压缩响应。
+ * @param response 已转换为 Responses 格式的上游摘要响应。
+ * @param compactEndpoint 是否生成 `/responses/compact` 的响应对象类型。
+ * @return 可按默认请求体上限回放的压缩响应，失败时为 nil。
+ * @return 摘要未完成、无效、超限或无法编码为压缩响应时返回错误。
+ */
 func buildResponsesCompactionResponse(response []byte, compactEndpoint bool) ([]byte, error) {
+	return buildResponsesCompactionResponseWithLimit(response, compactEndpoint, config.DefaultMaxBodyBytes)
+}
+
+/**
+ * @brief 按指定的请求体上限生成可回放的 Responses 压缩响应。
+ * @param response 已转换为 Responses 格式的上游摘要响应。
+ * @param compactEndpoint 是否生成 `/responses/compact` 的响应对象类型。
+ * @param maxBodyBytes 序列化摘要与完整压缩响应的字节数上限。
+ * @return 可在指定上限内回放的压缩响应，失败时为 nil。
+ * @return 摘要未完成、无效、超限或无法编码为压缩响应时返回错误。
+ */
+func buildResponsesCompactionResponseWithLimit(response []byte, compactEndpoint bool, maxBodyBytes int) ([]byte, error) {
 	if !sonic.Valid(response) || !gjson.ParseBytes(response).IsObject() {
 		return nil, errors.New("invalid compaction summary response JSON object")
 	}
@@ -252,7 +271,7 @@ func buildResponsesCompactionResponse(response []byte, compactEndpoint bool) ([]
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > config.DefaultMaxBodyBytes {
+	if len(data) > maxBodyBytes {
 		return nil, errors.New("compaction summary exceeds maximum body size")
 	}
 	item := map[string]any{
@@ -278,7 +297,7 @@ func buildResponsesCompactionResponse(response []byte, compactEndpoint bool) ([]
 	if strings.TrimSpace(gjson.GetBytes(out, "id").String()) == "" {
 		out, err = sjson.SetBytes(out, "id", "resp_"+uuid.NewString())
 	}
-	if err == nil && len(out) > config.DefaultMaxBodyBytes {
+	if err == nil && len(out) > maxBodyBytes {
 		return nil, errors.New("compaction response exceeds maximum reusable body size")
 	}
 	return out, err

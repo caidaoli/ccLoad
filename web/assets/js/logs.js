@@ -619,16 +619,39 @@ const LOG_PRIVACY_GROUPS = [
   ['custom', 'settings.privacyRedaction.rules']
 ];
 
+/**
+ * @brief 将日志中的脱敏扫描纳秒数转换为易读的时长。
+ * @param ns 日志 API 的耗时，缺省或零表示无记录。
+ * @return 带单位的时长，无记录时为空字符串。
+ */
+function formatLogPrivacyDuration(ns) {
+  if (!Number.isFinite(ns) || ns <= 0) return '';
+  if (ns < 1e3) return `${ns} ns`;
+  // 按舍入后的值选单位，避免 999999 ns 显示为 1000.0 µs
+  const micros = Number((ns / 1e3).toFixed(1));
+  if (micros < 1e3) return `${micros.toFixed(1)} µs`;
+  const millis = Number((ns / 1e6).toFixed(1));
+  if (millis < 1e3) return `${millis.toFixed(1)} ms`;
+  return `${(ns / 1e9).toFixed(2)} s`;
+}
+
+/**
+ * @brief 展示实际命中数量和本条日志归集的扫描耗时。
+ * @param entry 管理员日志条目，旧日志可能只有命中数据。
+ * @return 脱敏徽章或扫描耗时 HTML，无数据时为空字符串。
+ */
 function renderLogPrivacyBadge(entry) {
-  // privacy_masked and its group counts are omitted when zero.
   const masked = entry.privacy_masked;
-  if (!masked) return '';
-  const groups = LOG_PRIVACY_GROUPS
+  const duration = formatLogPrivacyDuration(entry.privacy_mask_ns);
+  const groups = masked ? LOG_PRIVACY_GROUPS
     .map(([key, labelKey]) => [t(labelKey), masked[key] || 0])
-    .filter(([, count]) => count > 0);
+    .filter(([, count]) => count > 0) : [];
   const total = groups.reduce((sum, [, count]) => sum + count, 0);
-  const title = t('logs.privacyMaskedTitle', {groups: groups.map(([label, count]) => `${label} ${count}`).join(' · ')});
-  return `<span class="log-privacy-badge" title="${escapeHtml(title)}">🛡️ ${total}</span>`;
+  const timing = duration ? t('logs.privacyMaskDuration', {duration}) : '';
+  if (!total) return duration ? `<span class="log-privacy-badge" title="${escapeHtml(timing)}">${duration}</span>` : '';
+  const counts = t('logs.privacyMaskedTitle', {groups: groups.map(([label, count]) => `${label} ${count}`).join(' · ')});
+  const title = [counts, timing].filter(Boolean).join(' · ');
+  return `<span class="log-privacy-badge log-privacy-badge--masked" title="${escapeHtml(title)}">🛡︎ ${total}</span>`;
 }
 
 function canInspectDebugLog(entry) {
@@ -659,6 +682,11 @@ function reasoningDecisionDescription(entry) {
   return '';
 }
 
+/**
+ * @brief 生成日志消息及详情入口，传递本条日志的脱敏耗时。
+ * @param entry 日志 API 条目。
+ * @return 转义后的消息及徽章 HTML。
+ */
 function buildLogMessageContent(entry) {
   const badgeHtml = renderLogSourceBadge(entry.log_source || 'proxy') + renderLogPrivacyBadge(entry);
   const badges = badgeHtml ? `<span class="log-badges">${badgeHtml}</span>` : '';
@@ -676,7 +704,9 @@ function buildLogMessageContent(entry) {
   } else {
     const logId = Number(entry?.id);
     const logIdAttr = Number.isFinite(logId) && logId > 0 ? ` data-log-id="${logId}"` : '';
-    inner = `<span class="logs-message-text debug-log-link has-upstream-detail"${logIdAttr}${titleAttr}>${messageText}</span>`;
+    const privacyMaskNS = entry.privacy_mask_ns;
+    const privacyAttr = Number.isFinite(privacyMaskNS) && privacyMaskNS > 0 ? ` data-privacy-mask-ns="${privacyMaskNS}"` : '';
+    inner = `<span class="logs-message-text debug-log-link has-upstream-detail"${logIdAttr}${privacyAttr}${titleAttr}>${messageText}</span>`;
   }
   return `${badges}${inner}`;
 }
@@ -2096,7 +2126,7 @@ window.initPageBootstrap({
       if (debugLink) {
         const logId = parseInt(debugLink.dataset.logId, 10);
         if (Number.isFinite(logId) && logId > 0) {
-          showDebugLogModal(logId);
+          showDebugLogModal(logId, Number(debugLink.dataset.privacyMaskNs));
         }
         return;
       }
@@ -2606,8 +2636,14 @@ const debugMergedStates = {
   'translated-response': { visible: false, sourceBody: null, loading: false }
 };
 
-async function showDebugLogModal(logId) {
-  return showDebugLogModalFromUrl(`/admin/debug-logs/${logId}`, { activeRequestId: 0 });
+/**
+ * @brief 打开历史日志详情，包括列表 API 返回的脱敏耗时。
+ * @param logId 历史日志 ID。
+ * @param privacyMaskNS 当前日志的扫描纳秒数，缺省为 NaN。
+ * @return 详情完成加载的 Promise。
+ */
+async function showDebugLogModal(logId, privacyMaskNS) {
+  return showDebugLogModalFromUrl(`/admin/debug-logs/${logId}`, { privacyMaskNS });
 }
 
 async function showActiveDebugLogModal(activeRequestId) {
@@ -2650,6 +2686,7 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
         loading.style.display = 'none';
         error.innerHTML = buildDebugLogUnavailableHtml(payload.data || null);
         error.style.display = '';
+        renderDebugPrivacySummary(null, opts.privacyMaskNS);
         return;
       }
       throw new Error(payload.error || t('logs.loadFailed'));
@@ -2661,7 +2698,7 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
     content.style.display = 'flex';
 
     configureDebugProtocolTabs(data);
-    renderDebugPrivacySummary(data);
+    renderDebugPrivacySummary(data, opts.privacyMaskNS);
     window.setHighlightedCodeContent('debugReqRaw', composeDebugRawRequest(data), 'request');
     window.setHighlightedCodeContent('debugTranslatedReqRaw', composeDebugTranslatedRequest(data), 'request');
     window.setHighlightedCodeContent('debugRespRaw', composeDebugRawResponse(data), 'response');
@@ -2700,33 +2737,38 @@ function setDebugLogStatus(kind) {
 }
 
 /**
- * @brief 展示实际外发请求的脱敏统计与按类别定位按钮；无占位符时隐藏。
- * @param data Debug 日志数据；null 时清空统计。
+ * @brief 展示日志脱敏扫描耗时、外发占位符统计与按类别定位按钮。
+ * @param data 可选的 Debug 日志正文和请求信息。
+ * @param privacyMaskNS 可选的扫描纳秒数；与正文均未提供时清空面板。
  */
-function renderDebugPrivacySummary(data) {
+function renderDebugPrivacySummary(data, privacyMaskNS) {
   const el = document.getElementById('debugPrivacySummary');
   if (!el) return;
   const stats = data ? window.privacyPlaceholderStats(data.req_body) : null;
-  if (!stats || stats.values === 0) {
-    el.hidden = true;
-    el.replaceChildren();
-    return;
+  const duration = formatLogPrivacyDuration(privacyMaskNS);
+  el.replaceChildren();
+  if (duration) {
+    const timing = document.createElement('span');
+    timing.textContent = t('logs.privacyMaskDuration', {duration});
+    el.append(timing);
   }
-  const text = document.createElement('span');
-  text.textContent = t('logs.debugPrivacySummary', { values: stats.values, count: stats.occurrences });
-  const kinds = document.createElement('span');
-  kinds.className = 'debug-privacy-summary__kinds';
-  for (const [kind, count] of stats.kinds) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'debug-privacy-summary__kind';
-    chip.dataset.privacyKind = kind;
-    chip.textContent = `${kind} ×${count}`;
-    chip.title = t('logs.debugPrivacyJump', { kind });
-    kinds.append(chip);
+  if (stats?.values > 0) {
+    const text = document.createElement('span');
+    text.textContent = t('logs.debugPrivacySummary', { values: stats.values, count: stats.occurrences });
+    const kinds = document.createElement('span');
+    kinds.className = 'debug-privacy-summary__kinds';
+    for (const [kind, count] of stats.kinds) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'debug-privacy-summary__kind';
+      chip.dataset.privacyKind = kind;
+      chip.textContent = `${kind} ×${count}`;
+      chip.title = t('logs.debugPrivacyJump', { kind });
+      kinds.append(chip);
+    }
+    el.append(text, kinds);
   }
-  el.replaceChildren(text, kinds);
-  el.hidden = false;
+  el.hidden = !el.hasChildNodes();
 }
 
 /**

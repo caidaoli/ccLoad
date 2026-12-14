@@ -261,6 +261,7 @@ func TestConfiguredChannelTestContentUsesFirstPipeSeparatedValue(t *testing.T) {
 }
 
 func TestScheduledCheckUsesURLProtocol(t *testing.T) {
+	srv := newInMemoryServer(t)
 	for _, mode := range []string{model.ProtocolTransformModeAuto, model.ProtocolTransformModeLocal, model.ProtocolTransformModeUpstream} {
 		for _, tc := range []struct {
 			name      string
@@ -316,7 +317,6 @@ func TestScheduledCheckUsesURLProtocol(t *testing.T) {
 					}
 				}))
 				defer upstream.Close()
-				srv := newInMemoryServer(t)
 				urls := model.ChannelURLs{{URL: upstream.URL, Protocols: tc.protocols}}
 				if tc.multiURL {
 					urls = append(model.ChannelURLs{{URL: upstream.URL + "/first", Protocols: []string{"anthropic"}}}, urls...)
@@ -326,6 +326,12 @@ func TestScheduledCheckUsesURLProtocol(t *testing.T) {
 					URLs:                  urls,
 					ProtocolTransformMode: mode, ModelEntries: []model.ModelEntry{{Model: "test-model"}},
 				}, &model.APIKey{APIKey: "sk-test", DetectedModels: []string{"test-model"}})
+				t.Cleanup(func() {
+					if err := srv.store.DeleteConfig(context.Background(), cfg.ID); err != nil {
+						t.Fatal(err)
+					}
+					srv.removeDeletedChannelRuntimeState(cfg)
+				})
 				if tc.multiURL {
 					// 已探索的 URL 排在未探索 URL 之后，失败 URL 稳定先行以覆盖回退。
 					srv.urlSelector.RecordLatency(cfg.ID, cfg.URLs[1].RuntimeURL(), time.Millisecond)
@@ -337,7 +343,7 @@ func TestScheduledCheckUsesURLProtocol(t *testing.T) {
 				if strings.Join(paths, ",") != strings.Join(tc.paths, ",") {
 					t.Fatalf("paths = %v, want %v", paths, tc.paths)
 				}
-				logs, err := srv.store.ListLogs(ctx, time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: model.LogSourceScheduledCheck})
+				logs, err := srv.store.ListLogs(ctx, time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: model.LogSourceScheduledCheck, ChannelID: &cfg.ID})
 				if err != nil || len(logs) != 1 {
 					t.Fatalf("logs = %v, err = %v", logs, err)
 				}

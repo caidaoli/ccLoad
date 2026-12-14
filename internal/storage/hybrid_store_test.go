@@ -21,9 +21,14 @@ import (
 	"ccLoad/internal/util"
 )
 
+/**
+ * @brief 从已迁移的空库快照创建独立的 SQLite 测试库。
+ * @param t 测试上下文。
+ * @return 调用方负责关闭的内存库。
+ */
 func createTestSQLiteStore(t *testing.T) *sqlstore.SQLStore {
 	t.Helper()
-	store, err := CreateSQLiteStore(t.TempDir() + "/hybrid_test.db")
+	store, err := CreateSQLiteStore(":memory:")
 	if err != nil {
 		t.Fatalf("创建测试 SQLite 失败: %v", err)
 	}
@@ -168,6 +173,7 @@ func assertCodexRefreshJournal(t *testing.T, store Store) {
  * @param t 测试上下文
  */
 func TestCodexRefreshJournal_SQLite(t *testing.T) {
+	t.Parallel()
 	store := createTestSQLiteStore(t)
 	t.Cleanup(func() { _ = store.Close() })
 	assertCodexRefreshJournal(t, store)
@@ -178,6 +184,7 @@ func TestCodexRefreshJournal_SQLite(t *testing.T) {
  * @param t 测试上下文
  */
 func TestCodexRefreshJournal_PersistsAcrossRestartAndChannelReimport(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/refresh.db"
 	store, err := CreateSQLiteStore(path)
 	if err != nil {
@@ -232,6 +239,7 @@ func TestCodexRefreshJournal_PersistsAcrossRestartAndChannelReimport(t *testing.
  * @param t 测试上下文
  */
 func TestHybridStore_RefreshJournalUsesSQLiteOnly(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -293,6 +301,7 @@ func TestHybridStore_RefreshJournalUsesSQLiteOnly(t *testing.T) {
 }
 
 func TestHybridStore_SQLiteSuccessDoesNotWaitForPrimary(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -335,6 +344,7 @@ func TestHybridStore_SQLiteSuccessDoesNotWaitForPrimary(t *testing.T) {
 }
 
 func TestHybridStore_ChannelFinalStateConvergesToPrimary(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -413,6 +423,7 @@ func TestHybridStore_ChannelFinalStateConvergesToPrimary(t *testing.T) {
 }
 
 func TestHybridStore_OAuthQuotaCostConvergesWithoutReplicaDoubleCount(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -512,6 +523,7 @@ func TestHybridStore_OAuthQuotaCostConvergesWithoutReplicaDoubleCount(t *testing
 }
 
 func TestHybridStore_FullReconcileMirrorsOAuthQuotaLedger(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sqlite := createTestSQLiteStore(t)
 	primary := createTestSQLiteStore(t)
@@ -544,6 +556,7 @@ func TestHybridStore_FullReconcileMirrorsOAuthQuotaLedger(t *testing.T) {
 }
 
 func TestHybridStore_OAuthQuotaLedgerEqualDespiteSQLCollationOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sqlite := createTestSQLiteStore(t)
 	primary := createTestSQLiteStore(t)
@@ -581,6 +594,7 @@ func TestHybridStore_OAuthQuotaLedgerEqualDespiteSQLCollationOrder(t *testing.T)
 }
 
 func TestHybridStore_CreateUpdateDeleteKeepsTombstone(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -639,6 +653,7 @@ func TestHybridStore_CreateUpdateDeleteKeepsTombstone(t *testing.T) {
 }
 
 func TestHybridStore_ChannelReplicaUpdateIsAtomic(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -696,6 +711,7 @@ func TestHybridStore_ChannelReplicaUpdateIsAtomic(t *testing.T) {
 }
 
 func TestHybridStore_StaleNaturalKeysConvergeToSQLiteIDs(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	ctx := context.Background()
@@ -755,6 +771,7 @@ func TestHybridStore_StaleNaturalKeysConvergeToSQLiteIDs(t *testing.T) {
 }
 
 func TestHybridStore_OAuthCASHasSingleSQLiteWinner(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -823,6 +840,7 @@ func TestHybridStore_OAuthCASHasSingleSQLiteWinner(t *testing.T) {
 }
 
 func TestHybridStore_ChannelAuthTypeChangeConvergesByReplacingPrimaryAggregate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sqlite := createTestSQLiteStore(t)
 	primary := createTestSQLiteStore(t)
@@ -876,6 +894,7 @@ func TestHybridStore_HighCardinalityDirtyStateCollapsesToFullReconcile(t *testin
 }
 
 func TestHybridStore_AnalyticsReadFailureCanUsePrimaryHistory(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -899,6 +918,7 @@ func TestHybridStore_AnalyticsReadFailureCanUsePrimaryHistory(t *testing.T) {
 }
 
 func TestHybridStore_AuthoritativeSQLiteFailureIsReturned(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -919,6 +939,7 @@ func TestHybridStore_AuthoritativeSQLiteFailureIsReturned(t *testing.T) {
 }
 
 func TestPrimaryWriteBehindDoesNotClearNewGeneration(t *testing.T) {
+	t.Parallel()
 	w := newPrimaryWriteBehind(10*time.Millisecond, time.Second)
 	t.Cleanup(w.close)
 	started := make(chan struct{})
@@ -940,6 +961,7 @@ func TestPrimaryWriteBehindDoesNotClearNewGeneration(t *testing.T) {
 }
 
 func TestPrimaryWriteBehindRetriesFailedFinalState(t *testing.T) {
+	t.Parallel()
 	w := newPrimaryWriteBehind(10*time.Millisecond, time.Second)
 	t.Cleanup(w.close)
 	var attempts atomic.Int64
@@ -956,6 +978,7 @@ func TestPrimaryWriteBehindRetriesFailedFinalState(t *testing.T) {
 }
 
 func TestPrimaryWriteBehindDoesNotRetryBestEffortLogs(t *testing.T) {
+	t.Parallel()
 	w := newPrimaryWriteBehind(10*time.Millisecond, time.Second)
 	t.Cleanup(w.close)
 	var attempts atomic.Int64
@@ -971,6 +994,7 @@ func TestPrimaryWriteBehindDoesNotRetryBestEffortLogs(t *testing.T) {
 }
 
 func TestPrimaryWriteBehindPublishesReconcileOnlyAfterDirtyMarker(t *testing.T) {
+	t.Parallel()
 	w := newPrimaryWriteBehind(10*time.Millisecond, time.Second)
 	t.Cleanup(w.close)
 	dirtyStarted := make(chan struct{})
@@ -1006,6 +1030,7 @@ func TestPrimaryWriteBehindPublishesReconcileOnlyAfterDirtyMarker(t *testing.T) 
 }
 
 func TestHybridStore_CloseIsIdempotent(t *testing.T) {
+	t.Parallel()
 	hybrid := NewHybridStore(createTestSQLiteStore(t), createTestSQLiteStore(t))
 	if err := hybrid.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
@@ -1072,6 +1097,7 @@ func TestHybridStore_MySQLWriteBehindIntegration(t *testing.T) {
 }
 
 func TestHybridStore_ChannelManagementCASMarksDirtyOnlyOnSuccess(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -1120,6 +1146,7 @@ func TestHybridStore_ChannelManagementCASMarksDirtyOnlyOnSuccess(t *testing.T) {
  * @param t 测试上下文
  */
 func TestHybridStoreDecisionMetadataReplicated(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)
@@ -1130,13 +1157,13 @@ func TestHybridStoreDecisionMetadataReplicated(t *testing.T) {
 	estimate := &model.TokenUsageEstimate{InputTokens: 200, OutputTokens: 30}
 	breakdown := &util.StandardCostBreakdown{Input: util.CostComponent{Quantity: 20, PricePerMillion: 5000, Cost: 0.1}, Total: 0.1}
 	entry := &model.LogEntry{Time: model.JSONTime{Time: time.Now()}, ClientProtocol: "system_one", ReasoningDecision: metadata,
-		PrivacyMasked: masked, UsageEstimate: estimate, Model: "jev-latest", StatusCode: 200, Cost: 0.1, InputTokens: 20, CostBreakdown: breakdown}
+		PrivacyMasked: masked, PrivacyMaskNS: 12345, UsageEstimate: estimate, Model: "jev-latest", StatusCode: 200, Cost: 0.1, InputTokens: 20, CostBreakdown: breakdown}
 	if err := hybrid.AddLog(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
 	replicated := func(logs []*model.LogEntry) bool {
 		return len(logs) == 1 && logs[0].ReasoningDecision != nil && *logs[0].ReasoningDecision == *metadata &&
-			logs[0].PrivacyMasked != nil && *logs[0].PrivacyMasked == *masked &&
+			logs[0].PrivacyMasked != nil && *logs[0].PrivacyMasked == *masked && logs[0].PrivacyMaskNS == entry.PrivacyMaskNS &&
 			logs[0].UsageEstimate != nil && *logs[0].UsageEstimate == *estimate &&
 			logs[0].CostBreakdown != nil && *logs[0].CostBreakdown == *breakdown && logs[0].InputTokens == 20 && logs[0].Cost == 0.1
 	}
@@ -1152,6 +1179,7 @@ func TestHybridStoreDecisionMetadataReplicated(t *testing.T) {
 }
 
 func TestHybridStore_ChannelAndKeyTransactionsConverge(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -69,6 +70,7 @@ type entry struct {
 	used                               time.Time     ///< 最近使用时间，受 Engine.mu 保护。
 	urlAlias                           atomic.Bool   ///< URL 编码表示曾经给客户端使用，后续请求须重新遮蔽。
 	matchedVersion                     atomic.Uint64 ///< 最近认出该值的自定义策略版本。
+	aliases                            []string      ///< 并发请求按其他类型为同一原值发出的占位符，随本条目淘汰，受 Engine.mu 保护。
 }
 
 /**
@@ -132,13 +134,54 @@ type Session struct {
 
 	observe              bool
 	restored, unrestored atomic.Uint64
-	masking              atomic.Int64 // nanoseconds spent in MaskText and MaskJSON
+	masking              atomic.Int64        // nanoseconds spent in MaskText and MaskJSON
+	decisionTime         atomic.Int64        ///< 本次业务请求下判档扫描的总耗时。
+	parent               *Session            ///< 判档会话对应的业务会话。
+	pending              map[valueKey]*entry ///< 当前扫描尚未发布的映射，受 Engine.mu 保护。
+	pendingBytes         int                 ///< 暂存值和占位符总字节数。
 }
 
 // Session returns a request session. policy must not be nil; it stays fixed
 // for the request's retries and protocol conversions.
 func (e *Engine) Session(scope string, policy *Policy) *Session {
 	return &Session{engine: e, scope: sha256.Sum256([]byte(scope)), policy: policy}
+}
+
+/**
+ * @brief 为可能被策略拦截的请求暂存新映射，直到全部外发检查通过。
+ * @param scope 调用方身份。
+ * @param policy 请求策略快照。
+ * @return 贯穿入口扫描和最终外发检查的会话。
+ * @note 有拦截规则时，调用方须在外发前调用 CommitMappings。
+ */
+func (e *Engine) RequestSession(scope string, policy *Policy) *Session {
+	s := e.Session(scope, policy)
+	if policy.Enabled() && len(policy.config.BlockKinds) != 0 {
+		s.pending = make(map[valueKey]*entry)
+	}
+	return s
+}
+
+/**
+ * @brief 每次自动判档独立计时，继承已遮蔽的入口内容，隔离判档规则新引入的原值。
+ * @return 判档会话；没有业务会话时返回 nil。
+ * @note 业务和判档可并发进行，外发计数和总耗时归入同一个请求。
+ */
+func (s *Session) DecisionSession() *Session {
+	if s == nil {
+		return nil
+	}
+	child := &Session{engine: s.engine, scope: s.scope, policy: s.policy, parent: s}
+	if s.pending != nil {
+		s.engine.mu.Lock()
+		child.pending = maps.Clone(s.pending)
+		child.pendingBytes = s.pendingBytes
+		s.engine.mu.Unlock()
+		for _, item := range child.pending {
+			child.index(item)
+		}
+	}
+	return child
 }
 
 // Enabled reports whether this request's policy masks new sensitive values.
@@ -178,11 +221,22 @@ func (s *Session) MaskText(text string) (string, error) {
 		return text, nil
 	}
 	defer s.addMaskTime(time.Now())
-	return s.maskText(text)
+	return s.maskText(text, false)
 }
 
-// MaskDuration returns the total time this session spent in MaskText and MaskJSON.
-func (s *Session) MaskDuration() time.Duration { return time.Duration(s.masking.Load()) }
+/**
+ * @brief 统计本次请求所有扫描，包括自动判档。
+ * @return 总扫描耗时。
+ */
+func (s *Session) MaskDuration() time.Duration {
+	return s.BusinessMaskDuration() + time.Duration(s.decisionTime.Load())
+}
+
+/**
+ * @brief 获取当前会话自身的扫描时间，排除子会话。
+ * @return 供本次业务尝试分摊的扫描耗时。
+ */
+func (s *Session) BusinessMaskDuration() time.Duration { return time.Duration(s.masking.Load()) }
 
 /**
  * @brief 累计扫描耗时，同一时钟刻度内完成的扫描仍计为已执行
@@ -191,12 +245,30 @@ func (s *Session) MaskDuration() time.Duration { return time.Duration(s.masking.
  */
 func (s *Session) addMaskTime(start time.Time) {
 	// 统计层以零值识别未扫描；粗粒度时钟不应让已完成扫描消失。
-	s.masking.Add(int64(max(time.Since(start), time.Nanosecond)))
+	elapsed := int64(max(time.Since(start), time.Nanosecond))
+	s.masking.Add(elapsed)
+	if s.parent != nil {
+		s.parent.decisionTime.Add(elapsed)
+	}
 }
 
-func (s *Session) maskText(text string) (string, error) {
+/**
+ * @brief 对普通文本和工具密钥字段应用拦截及替换规则。
+ * @param text 明文。
+ * @param namedSecret 是否按工具字段名遮蔽整个值。
+ * @return 遮蔽后文本，出错时为空。
+ * @return 命中拦截类型返回 ErrBlocked，检测或字典容量超限返回对应错误。
+ */
+func (s *Session) maskText(text string, namedSecret bool) (string, error) {
 	if len(text) > maxTextBytes {
 		return "", errors.New("privacy text exceeds 64 MiB")
+	}
+	var found []match
+	if namedSecret {
+		found = []match{{0, len(text), "SECRET", "", false}}
+		if len(s.policy.config.BlockKinds) == 0 {
+			return s.apply(text, found)
+		}
 	}
 	detected, err := s.policy.find(text)
 	if err != nil {
@@ -205,13 +277,14 @@ func (s *Session) maskText(text string) (string, error) {
 	// A secret found on an earlier turn stays masked when later prose no
 	// longer has the label that originally identified it.
 	known := s.knownMatches(text)
-	if len(detected)+len(known) > maxMatches {
+	total := len(found) + len(detected) + len(known)
+	if total > maxMatches {
 		return "", errTooManyMatches
 	}
-	if len(detected)+len(known) == 0 {
+	if total == 0 {
 		return text, nil
 	}
-	found := make([]match, 0, len(detected)+len(known))
+	found = slices.Grow(found, len(detected)+len(known))
 	found = append(append(found, detected...), known...)
 	return s.apply(text, found)
 }
@@ -222,9 +295,10 @@ func (s *Session) maskText(text string) (string, error) {
  * @param found 规则与已知值的候选命中。
  * @param onClip 命中裁剪时通知预览沿用原规则来源；可为 nil。
  * @return 按文本顺序排列的非重叠命中，无命中时为空。
+ * @return 按首次命中顺序去重的拦截类型，包含被更大遮蔽范围覆盖的命中。
  * @note 就地重排 found。
  */
-func (s *Session) selectMatches(text string, found []match, onClip func(original, clipped match)) []match {
+func (s *Session) selectMatches(text string, found []match, onClip func(original, clipped match)) ([]match, []string) {
 	sort.SliceStable(found, func(i, j int) bool {
 		if found[i].start != found[j].start {
 			return found[i].start < found[j].start
@@ -233,6 +307,7 @@ func (s *Session) selectMatches(text string, found []match, onClip func(original
 	})
 	protected := placeholderPattern.FindAllStringIndex(text, -1)
 	selected := make([]match, 0, len(found))
+	var blocked []string
 	end, p := 0, 0
 	for _, m := range found {
 		for p < len(protected) && protected[p][1] <= m.start {
@@ -240,6 +315,9 @@ func (s *Session) selectMatches(text string, found []match, onClip func(original
 		}
 		if m.end <= m.start || p < len(protected) && protected[p][0] < m.end || s.policy.allowed(text[m.start:m.end]) {
 			continue
+		}
+		if slices.Contains(s.policy.config.BlockKinds, m.kind) && !slices.Contains(blocked, m.kind) {
+			blocked = append(blocked, m.kind)
 		}
 		if m.start < end {
 			previous := len(selected) - 1
@@ -264,7 +342,7 @@ func (s *Session) selectMatches(text string, found []match, onClip func(original
 		selected = append(selected, m)
 		end = m.end
 	}
-	return selected
+	return selected, blocked
 }
 
 /**
@@ -282,8 +360,29 @@ func (m match) keepsTailAfter(previous match) bool {
 		previous.category == "custom" || previous.category == "word")
 }
 
+/**
+ * @brief 在登记字典前执行拦截策略。
+ * @param text 原始文本。
+ * @param found 规则和已知值命中，会就地重排。
+ * @return 遮蔽后文本，失败时为空。
+ * @return ErrBlocked 或字典容量错误。
+ */
 func (s *Session) apply(text string, found []match) (string, error) {
-	selected := s.selectMatches(text, found, nil)
+	selected, blocked := s.selectMatches(text, found, nil)
+	if len(blocked) > 0 {
+		return "", ErrBlocked
+	}
+	return s.replaceSelected(text, selected)
+}
+
+/**
+ * @brief 将按顺序选定的值登记在当前作用域内并替换为占位符。
+ * @param text 原始文本。
+ * @param selected 不重叠的命中。
+ * @return 遮蔽后文本，失败时为空。
+ * @return 字典容量不足时返回 errCapacity。
+ */
+func (s *Session) replaceSelected(text string, selected []match) (string, error) {
 	if len(selected) == 0 {
 		return text, nil
 	}
@@ -329,7 +428,10 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[valu
 		if _, ok := out[key]; ok {
 			continue
 		}
-		item := held.values[key]
+		item := s.pending[key]
+		if item == nil {
+			item = held.values[key]
+		}
 		if item == nil {
 			h := hmac.New(sha256.New, e.key[:])
 			_, _ = h.Write(s.scope[:])
@@ -353,19 +455,111 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[valu
 			added = append(added, item)
 			size += len(item.value) + len(item.placeholder)
 		}
-		item.used = now
-		if item.category == "word" || item.category == "custom" {
-			item.matchedVersion.Store(s.policy.version)
+		if held.values[key] == item {
+			held.used = now
+			item.used = now
+			if item.category == "word" || item.category == "custom" {
+				item.matchedVersion.Store(s.policy.version)
+			}
 		}
 		out[key] = item.placeholder
 		items = append(items, item)
 	}
-	if len(added) > 0 {
-		if err := e.makeRoom(held, len(added), size, now); err != nil {
+	if s.pending != nil {
+		if len(s.pending)+len(added) > maxScopeItems || s.pendingBytes+size > maxHeldBytes {
 			e.mu.Unlock()
-			return nil, err
+			return nil, errCapacity
 		}
 		for _, item := range added {
+			s.pending[valueKey{item.value, item.syntax, item.rawURL}] = item
+		}
+		s.pendingBytes += size
+	} else if err := s.publish(held, added, size, now); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	e.mu.Unlock()
+	s.learn(items)
+	return out, nil
+}
+
+/**
+ * @brief 外发检查全部通过后一次发布暂存映射，检查失败时随请求丢弃。
+ * @param body 判档实际发送的正文；业务传 nil 以保留完整重放与增量请求中的映射。
+ * @return 字典容量不足时返回 errCapacity，调用方必须停止外发。
+ * @note nil 会话或没有暂存项时不做操作。并发请求只在发布时合并，不回滚其他请求。
+ */
+func (s *Session) CommitMappings(body []byte) error {
+	if s == nil || s.pending == nil {
+		return nil
+	}
+	var sent map[string]bool
+	if body != nil {
+		sent = make(map[string]bool)
+		for _, span := range placeholderPattern.FindAllIndex(body, -1) {
+			sent[string(body[span[0]:span[1]])] = true
+		}
+	}
+	e := s.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(s.pending) == 0 {
+		return nil
+	}
+	now := e.now()
+	held := e.scopes[s.scope]
+	if held == nil {
+		held = &scopeValues{key: s.scope, values: make(map[valueKey]*entry), placeholders: make(map[string]*entry)}
+	}
+	added := make([]*entry, 0, len(s.pending))
+	aliases := make(map[string]*entry)
+	size := 0
+	for key, item := range s.pending {
+		if sent != nil && !sent[item.placeholder] {
+			continue
+		}
+		if current := held.values[key]; current != nil {
+			// 并发请求可能按不同类型为同一原值生成了占位符，本请求正文已带上自己的那个，须一并可还原。
+			current.used = now
+			if current.placeholder != item.placeholder && held.placeholders[item.placeholder] == nil {
+				aliases[item.placeholder] = current
+				size += len(item.placeholder)
+			}
+			continue
+		}
+		added = append(added, item)
+		size += len(item.value) + len(item.placeholder)
+	}
+	if err := s.publish(held, added, size, now); err != nil {
+		return err
+	}
+	for placeholder, current := range aliases {
+		current.aliases = append(current.aliases, placeholder)
+		held.placeholders[placeholder] = current
+	}
+	clear(s.pending)
+	s.pendingBytes = 0
+	return nil
+}
+
+/**
+ * @brief 检查整个批次的容量后再发布，不能部分登记。
+ * @param held 当前调用方的字典。
+ * @param added 已去重的新映射。
+ * @param size 新增映射与并发别名的总字节数；别名不占条目数。
+ * @param now 统一的登记时间。
+ * @return 无法容纳整个批次时返回 errCapacity。
+ * @note 调用者持有 Engine.mu。
+ */
+func (s *Session) publish(held *scopeValues, added []*entry, size int, now time.Time) error {
+	e := s.engine
+	if size != 0 {
+		if err := e.makeRoom(held, len(added), size, now); err != nil {
+			return err
+		}
+		for _, item := range added {
+			item.used = now
+			item.matchedVersion.Store(s.policy.version)
 			held.values[valueKey{item.value, item.syntax, item.rawURL}] = item
 			held.placeholders[item.placeholder] = item
 		}
@@ -374,9 +568,7 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[valu
 		e.scopes[s.scope] = held
 	}
 	held.used = now
-	e.mu.Unlock()
-	s.learn(items)
-	return out, nil
+	return nil
 }
 
 func (e *Engine) prune(now time.Time) {
@@ -396,6 +588,10 @@ func (e *Engine) prune(now time.Time) {
 func (e *Engine) drop(held *scopeValues, item *entry) {
 	delete(held.values, valueKey{item.value, item.syntax, item.rawURL})
 	delete(held.placeholders, item.placeholder)
+	for _, alias := range item.aliases {
+		delete(held.placeholders, alias)
+		e.bytes -= len(alias)
+	}
 	e.entries--
 	e.bytes -= len(item.value) + len(item.placeholder)
 	if len(held.values) == 0 {
@@ -513,15 +709,21 @@ func (k *knownIndex) add(item *entry) {
 	}
 }
 
+/**
+ * @brief 查找当前调用方已登记的原值，按当前文本重新判定边界。
+ * @param text 待扫描文本。
+ * @return 原文中的命中，超出上限时多返回一项供调用方拒绝外发。
+ */
 func (k *knownIndex) find(text string) []match {
 	if k.size == 0 {
 		return nil
 	}
 	var out []match
-	afterWord := false
+	var previous rune
 	for i := 0; i < len(text); {
-		if !afterWord {
-			if item := k.at(text, i); item != nil {
+		afterHan := text[i] < utf8.RuneSelf && previous >= utf8.RuneSelf && unicode.Is(unicode.Han, previous)
+		if !wordRune(previous) || afterHan {
+			if item := k.at(text, i, afterHan); item != nil {
 				out = append(out, match{i, i + len(item.value), item.kind, item.category, item.rawURL})
 				if len(out) > maxMatches {
 					return out
@@ -532,16 +734,28 @@ func (k *knownIndex) find(text string) []match {
 		if r >= utf8.RuneSelf {
 			r, size = utf8.DecodeRuneInString(text[i:])
 		}
-		afterWord = wordRune(r)
+		previous = r
 		i += size
 	}
 	return out
 }
 
-func (k *knownIndex) at(text string, i int) *entry {
+/**
+ * @brief 获取当前位置最长的可遮蔽已知值，且继续校验手机号的当前语境。
+ * @param text 待扫描文本。
+ * @param i 候选值首字节，左侧为普通分隔符或汉字。
+ * @param afterHan 左侧为汉字时仅接受强 ASCII 凭据。
+ * @return 合法的字典项，无匹配时为 nil。
+ */
+func (k *knownIndex) at(text string, i int, afterHan bool) *entry {
 	accept := func(item *entry) bool {
 		end := i + len(item.value)
-		return whole(text, i, end) && (item.kind != "PHONE" || phoneAt(text, i, end))
+		next, _ := utf8.DecodeRuneInString(text[end:])
+		beforeWord := wordRune(next)
+		if beforeWord && !unicode.Is(unicode.Han, next) || (afterHan || beforeWord) && !item.allowsHanBoundary() {
+			return false
+		}
+		return item.kind != "PHONE" || phoneAt(text, i, end)
 	}
 	if i+1 < len(text) {
 		for _, g := range k.pairs[uint16(text[i])<<8|uint16(text[i+1])] {
@@ -556,6 +770,29 @@ func (k *knownIndex) at(text string, i int) *entry {
 		return item
 	}
 	return nil
+}
+
+/**
+ * @brief 判断已登记的凭据是否可与汉字相邻；词表和个人信息沿用 Unicode 词边界。
+ * @return 8 字节以上、同时含英文字母和数字或标点的紧凑 ASCII 原值返回 true。
+ */
+func (item *entry) allowsHanBoundary() bool {
+	if item.category != "" || item.rawURL || len(item.value) < 8 {
+		return false
+	}
+	var hasLetter, hasOther bool
+	for i := range len(item.value) {
+		c := item.value[i]
+		if c <= ' ' || c >= 0x7f {
+			return false
+		}
+		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' {
+			hasLetter = true
+		} else {
+			hasOther = true
+		}
+	}
+	return hasLetter && hasOther
 }
 
 func (s *Session) knownMatches(text string) []match {
@@ -586,7 +823,7 @@ func (s *Session) learn(items []*entry) {
  * @details 用户词表和规则继续按当前匹配结果生效，包括 URL 编码前仍命中的完整值。
  */
 func (s *Session) index(item *entry) {
-	if item.syntax || !s.policy.covers(item.category) || s.policy.allowed(item.value) {
+	if item.syntax || !s.policy.config.covers(item.category) || s.policy.allowed(item.value) {
 		return
 	}
 	configured := item.category == "word" || item.category == "custom"
@@ -650,6 +887,9 @@ func (c *Counts) add(category string) {
 func (s *Session) CountSent(body []byte) Counts {
 	if s == nil || !s.policy.Enabled() || !bytes.Contains(body, []byte("{{CCLOAD_")) {
 		return Counts{}
+	}
+	if s.parent != nil {
+		return s.parent.CountSent(body)
 	}
 	found := s.engine.categories(s.scope, body)
 	var counts Counts
@@ -939,7 +1179,7 @@ func (e *Engine) categories(scope [32]byte, body []byte) map[string]string {
 	for _, span := range spans {
 		placeholder := body[span[0]:span[1]]
 		if item := held.placeholders[string(placeholder)]; item != nil && now.Sub(item.used) < mappingTTL {
-			out[item.placeholder] = item.category
+			out[string(placeholder)] = item.category
 		}
 	}
 	return out

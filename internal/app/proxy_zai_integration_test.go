@@ -524,7 +524,7 @@ func TestProxy_ZAITrialReauthorizationInFlight(t *testing.T) {
  */
 func TestProxy_ZAIBusyRetryContract(t *testing.T) {
 	for _, scenario := range []string{"recover_second", "recover_third", "rpm_abort", "cancel"} {
-		t.Run(scenario, func(t *testing.T) {
+		run := func(t *testing.T) {
 			env, configs := newZAIStartHarness(t)
 			cfg := configs[0]
 			cfg.MaxConcurrency = 1
@@ -609,6 +609,9 @@ func TestProxy_ZAIBusyRetryContract(t *testing.T) {
 					t.Fatalf("response=%d", response.Code)
 				}
 			}
+		}
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, run)
 		})
 	}
 }
@@ -710,6 +713,24 @@ func TestProxy_ZAIPackageFinalization(t *testing.T) {
  */
 func TestProxy_ZAIThinkingDefaults(t *testing.T) {
 	for _, paid := range []bool{false, true} {
+		env, configs := newZAIStartHarness(t)
+		base := configs[0]
+		if paid {
+			previous := base.OAuthCredential
+			credential, err := zaiauth.ParseCredential([]byte(previous))
+			if err != nil {
+				t.Fatal(err)
+			}
+			credential.JWTToken = ""
+			base.OAuthCredential, err = credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := env.store.CompareAndSwapOAuthCredential(context.Background(), base.ID, model.AuthTypeZAIOAuth, previous, base.OAuthCredential); err != nil || !changed {
+				t.Fatalf("replace test credential: changed=%v err=%v", changed, err)
+			}
+		}
+		control := env.server.client
 		for _, tc := range []struct {
 			name      string
 			path      string
@@ -758,23 +779,7 @@ func TestProxy_ZAIThinkingDefaults(t *testing.T) {
 				continue // 测试套餐只提供 Flash 的体验权益，其他模型验证付费出站。
 			}
 			t.Run(fmt.Sprintf("paid=%t/%s", paid, tc.name), func(t *testing.T) {
-				env, configs := newZAIStartHarness(t)
-				cfg := configs[0]
-				if paid {
-					previous := cfg.OAuthCredential
-					credential, err := zaiauth.ParseCredential([]byte(previous))
-					if err != nil {
-						t.Fatal(err)
-					}
-					credential.JWTToken = ""
-					cfg.OAuthCredential, err = credential.JSON()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if changed, err := env.store.CompareAndSwapOAuthCredential(context.Background(), cfg.ID, model.AuthTypeZAIOAuth, previous, cfg.OAuthCredential); err != nil || !changed {
-						t.Fatalf("replace test credential: changed=%v err=%v", changed, err)
-					}
-				}
+				cfg := base.Clone()
 				cfg.CustomRequestRules = &model.CustomRequestRules{Body: tc.rules}
 				if tc.paidOnly {
 					cfg.ModelEntries = append(cfg.ModelEntries, model.ModelEntry{Model: gjson.Get(tc.extra, "model").String()})
@@ -783,7 +788,6 @@ func TestProxy_ZAIThinkingDefaults(t *testing.T) {
 					t.Fatal(err)
 				}
 				env.server.InvalidateChannelListCache()
-				control := env.server.client
 				var captured []byte
 				calls := 0
 				env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -858,23 +862,24 @@ func TestProxy_ZAIThinkingDefaults(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestZAIChannelTestThinkingDefaults(t *testing.T) {
+	env, configs := newZAIStartHarness(t)
+	control := env.server.client
+	var captured []byte
+	env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(req.URL.Path, "/messages") {
+			return control.Do(req)
+		}
+		var err error
+		captured, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		return zaiStartTestResponse(req, 200, `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3-Flash","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`), nil
+	})}
 	for _, client := range []string{"anthropic", "openai", "codex", "gemini"} {
 		for _, mode := range []string{"default", "blank", "none", "normalized_none", "suffix_none", "suffix_zero"} {
 			t.Run(client+"/"+mode, func(t *testing.T) {
-				env, configs := newZAIStartHarness(t)
-				control := env.server.client
-				var captured []byte
-				env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-					if !strings.HasSuffix(req.URL.Path, "/messages") {
-						return control.Do(req)
-					}
-					var err error
-					captured, err = io.ReadAll(req.Body)
-					if err != nil {
-						t.Error(err)
-					}
-					return zaiStartTestResponse(req, 200, `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3-Flash","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`), nil
-				})}
+				captured = nil
 				body := map[string]any{"model": "GLM-5.3-Flash", "max_tokens": 4096, "content": "hello", "client_protocol": client, "stream": false}
 				switch mode {
 				case "blank":
@@ -913,6 +918,7 @@ func TestZAIChannelTestThinkingDefaults(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestProxy_ZAIEnvironmentPrivacyFailure(t *testing.T) {
+	t.Parallel()
 	env, configs := newZAIStartHarness(t)
 	if w := batchUpdateSetting(t, env.server, privacySettingKey, `{"enabled":true,"rules":[{"kind":"TEST","regex":"private-value-[0-9]+"}]}`); w.Code != 200 {
 		t.Fatal(w.Body.String())
@@ -953,6 +959,18 @@ func TestProxy_ZAIEnvironmentPrivacyFailure(t *testing.T) {
  */
 func newZAIStartHarness(t *testing.T) (*proxyTestEnv, []*model.Config) {
 	t.Helper()
+	return newZAIStartHarnessWithServer(t, newProxyTestServer(t, nil))
+}
+
+/**
+ * @brief 配置 ZAI 测试渠道，允许服务启动前安装故障注入存储。
+ * @param t 测试上下文。
+ * @param srv 已创建的测试服务。
+ * @return 代理测试环境。
+ * @return 四个渠道快照，最后一个与第一个属于同一账号。
+ */
+func newZAIStartHarnessWithServer(t *testing.T, srv *Server) (*proxyTestEnv, []*model.Config) {
+	t.Helper()
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -972,7 +990,7 @@ func newZAIStartHarness(t *testing.T) (*proxyTestEnv, []*model.Config) {
 			oauthCredential: fmt.Sprintf(`{"api_key":"key-%s.secret","jwt_token":"jwt-%s","user_id":"%s"}`, account, account, account)})
 		urls[i] = upstream.URL
 	}
-	env := setupProxyTestEnv(t, channels, urls)
+	env := setupProxyTestEnvWithServer(t, srv, channels, urls)
 	env.server.zaiService.OAuthBaseURL, env.server.zaiService.BizBaseURL = upstream.URL+"/api/v1", upstream.URL
 	configs, err := env.store.ListConfigs(context.Background())
 	if err != nil {
@@ -1638,13 +1656,13 @@ func waitForZAITrialProxyQueue(t *testing.T, admin http.Handler, channelID int64
 }
 
 /**
- * @brief 本地并发和 RPM 拒绝不冷却账号或模型，重复渠道可以继续使用。
+ * @brief 本地并发、RPM 和隐私拒绝不冷却账号或模型，重复渠道可以继续使用。
  * @param t 测试上下文。
  */
 func TestProxy_ZAIStartBusyAccountRemainsActive(t *testing.T) {
 
 	env, configs := newZAIStartHarness(t)
-	for _, localErr := range []error{ErrChannelConcurrencyExceeded, ErrChannelRPMExceeded} {
+	for _, localErr := range []error{ErrChannelConcurrencyExceeded, ErrChannelRPMExceeded, errPrivacyMasking} {
 		resp, err := callZAIStart(context.Background(), env.server, configs[0], "GLM-5.3-Flash-Trial", func(*http.Request) (*http.Response, error) { return nil, localErr })
 		if resp != nil {
 			_ = resp.Body.Close()
@@ -1946,44 +1964,44 @@ func TestProxy_ZAIStartQueueOperatorAbort(t *testing.T) {
 }
 
 /**
- * @brief 首次繁忙只发送一次并立即冷却同账号模型，后续本地拒绝不续期。
+ * @brief 繁忙重试耗尽后冷却同账号模型，后续本地拒绝不续期。
  * @param t 测试上下文。
  */
 func TestProxy_ZAIStartBusyWindow(t *testing.T) {
-
-	env, configs := newZAIStartHarness(t)
-	var sends atomic.Int32
-	control := env.server.client
-	env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		if !strings.HasSuffix(req.URL.Path, "/messages") {
-			return control.Do(req)
+	synctest.Test(t, func(t *testing.T) {
+		env, configs := newZAIStartHarness(t)
+		var sends atomic.Int32
+		control := env.server.client
+		env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if !strings.HasSuffix(req.URL.Path, "/messages") {
+				return control.Do(req)
+			}
+			sends.Add(1)
+			return zaiStartTestResponse(req, 429, `{"code":3008,"msg":"concurrency limit exceeded"}`), nil
+		})}
+		request := func() *httptest.ResponseRecorder {
+			return doProxyRequest(t, env.engine, "/v1/messages", map[string]any{"model": "GLM-5.3-Flash-Trial", "max_tokens": 16, "messages": []map[string]string{{"role": "user", "content": "hello"}}}, map[string]string{"X-CCLoad-Channel": configs[0].Name})
 		}
-		sends.Add(1)
-		return zaiStartTestResponse(req, 429, `{"code":3008,"msg":"concurrency limit exceeded"}`), nil
-	})}
-	request := func() *httptest.ResponseRecorder {
-		return doProxyRequest(t, env.engine, "/v1/messages", map[string]any{"model": "GLM-5.3-Flash-Trial", "max_tokens": 16, "messages": []map[string]string{{"role": "user", "content": "hello"}}}, map[string]string{"X-CCLoad-Channel": configs[0].Name})
-	}
-	if result := request(); result.Code != 429 {
-		t.Fatalf("busy=%d %s", result.Code, result.Body.String())
-	}
-	first, err := env.store.GetAllModelCooldowns(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	until := first[configs[0].ID]["GLM-5.3-Flash-Trial"]
-	if !until.After(time.Now()) || !first[configs[3].ID]["GLM-5.3-Flash-Trial"].Equal(until) {
-		t.Fatalf("missing shared cooldown: %v", first)
-	}
-	_ = request()
-	next, err := env.store.GetAllModelCooldowns(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sends.Load() != 3 || !next[configs[0].ID]["GLM-5.3-Flash-Trial"].Equal(until) {
-		t.Fatalf("busy retried or extended: sends=%d %v", sends.Load(), next)
-	}
-
+		if result := request(); result.Code != 429 {
+			t.Fatalf("busy=%d %s", result.Code, result.Body.String())
+		}
+		first, err := env.store.GetAllModelCooldowns(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		until := first[configs[0].ID]["GLM-5.3-Flash-Trial"]
+		if !until.After(time.Now()) || !first[configs[3].ID]["GLM-5.3-Flash-Trial"].Equal(until) {
+			t.Fatalf("missing shared cooldown: %v", first)
+		}
+		_ = request()
+		next, err := env.store.GetAllModelCooldowns(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sends.Load() != 3 || !next[configs[0].ID]["GLM-5.3-Flash-Trial"].Equal(until) {
+			t.Fatalf("busy retried or extended: sends=%d %v", sends.Load(), next)
+		}
+	})
 }
 
 /**
@@ -2079,33 +2097,31 @@ func TestProxy_ZAIStartCancellation(t *testing.T) {
 func TestProxy_ZAIStartRetryBoundary(t *testing.T) {
 	for _, scenario := range []string{"sse_first", "sse_started", "malformed", "unrelated_field"} {
 		t.Run(scenario, func(t *testing.T) {
-			env, configs := newZAIStartHarness(t)
-			now := time.Now()
-			env.server.zaiStart.now = func() time.Time { return now }
-			calls := 0
-			send := func(req *http.Request) (*http.Response, error) {
-				calls++
-				if calls%2 == 0 {
-					return zaiStartTestResponse(req, 200, `{}`), nil
-				}
-				switch scenario {
-				case "sse_first", "sse_started":
-					body := "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":3008,\"message\":\"busy\"}}\n\n"
-					if scenario == "sse_started" {
-						body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\n" + body
+			synctest.Test(t, func(t *testing.T) {
+				env, configs := newZAIStartHarness(t)
+				calls := 0
+				send := func(req *http.Request) (*http.Response, error) {
+					calls++
+					if calls%2 == 0 {
+						return zaiStartTestResponse(req, 200, `{}`), nil
 					}
-					resp := zaiStartTestResponse(req, 200, body)
-					resp.Header.Set("Content-Type", "text/event-stream")
-					return resp, nil
-				case "malformed":
-					return zaiStartTestResponse(req, 429, `{"code":3008,"msg":"concurrency limit exceeded"`), nil
-				case "unrelated_field":
-					return zaiStartTestResponse(req, 429, `{"code":1302,"msg":"limited","example":"concurrency limit exceeded"}`), nil
-				default:
-					return zaiStartTestResponse(req, 429, `{"code":3009,"msg":"busy"}`), nil
+					switch scenario {
+					case "sse_first", "sse_started":
+						body := "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":3008,\"message\":\"busy\"}}\n\n"
+						if scenario == "sse_started" {
+							body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}\n\n" + body
+						}
+						resp := zaiStartTestResponse(req, 200, body)
+						resp.Header.Set("Content-Type", "text/event-stream")
+						return resp, nil
+					case "malformed":
+						return zaiStartTestResponse(req, 429, `{"code":3008,"msg":"concurrency limit exceeded"`), nil
+					case "unrelated_field":
+						return zaiStartTestResponse(req, 429, `{"code":1302,"msg":"limited","example":"concurrency limit exceeded"}`), nil
+					default:
+						return zaiStartTestResponse(req, 429, `{"code":3009,"msg":"busy"}`), nil
+					}
 				}
-			}
-			for range 1 {
 				resp, err := callZAIStart(context.Background(), env.server, configs[0], "GLM-5.3-Flash-Trial", send)
 				if err != nil {
 					t.Fatal(err)
@@ -2115,15 +2131,14 @@ func TestProxy_ZAIStartRetryBoundary(t *testing.T) {
 				}
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
-				now = now.Add(61 * time.Second)
-			}
-			want := 1
-			if scenario == "sse_first" {
-				want = 2
-			}
-			if calls != want {
-				t.Fatalf("calls=%d want=%d", calls, want)
-			}
+				want := 1
+				if scenario == "sse_first" {
+					want = 2
+				}
+				if calls != want {
+					t.Fatalf("calls=%d want=%d", calls, want)
+				}
+			})
 		})
 	}
 }
@@ -2199,9 +2214,11 @@ func TestProxy_ZAIStartReserveRecovery(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestProxy_ZAIStartPlanEligibility(t *testing.T) {
+	t.Parallel()
 	for _, refreshOnly := range []bool{false, true} {
 		for _, state := range []string{"exhausted", "expired", "unknown", "other_model"} {
 			t.Run(fmt.Sprintf("%s/refresh_only=%t", state, refreshOnly), func(t *testing.T) {
+				t.Parallel()
 				env, configs := newZAIStartHarness(t)
 				send := func(req *http.Request) (*http.Response, error) {
 					return zaiStartTestResponse(req, 200, `{}`), nil
@@ -3102,7 +3119,7 @@ func TestProxy_ZAITrialCooldownBoundaries(t *testing.T) {
 		{"truncated quota", 429, `{"error":{"code":1302`, true, true},
 		{"truncated soft quota", 200, `{"code":1113`, true, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T) {
 			var trialCalls, paidCalls, balanceCalls atomic.Int32
 			firstTrial := int32(1)
 			if zaiConcurrencyError([]byte(tc.body)) {
@@ -3188,7 +3205,9 @@ func TestProxy_ZAITrialCooldownBoundaries(t *testing.T) {
 			} else if response.Code != 200 || trialCalls.Load() != wantTrial+1 || paidCalls.Load() != wantPaid {
 				t.Fatalf("explicit Trial blocked by ordinary failure: status=%d trial=%d paid=%d", response.Code, trialCalls.Load(), paidCalls.Load())
 			}
-
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, run)
 		})
 	}
 }
@@ -3977,78 +3996,80 @@ func TestProxy_ZAIActivationAfterPendingRequest(t *testing.T) {
 		delayed bool   ///< 付费查询是否跨过体验开始时间。
 	}{{"GLM-5.3", false}, {"GLM-5.3-Trial", false}, {"GLM-5.3", true}} {
 		t.Run(fmt.Sprintf("%s/delayed=%v", tc.name, tc.delayed), func(t *testing.T) {
-			name := tc.name
-			boundary := time.Now().Add(time.Hour).Unix()
-			var activated atomic.Bool
-			var inference atomic.Int32
-			var giftQueries atomic.Int32
-			giftReturned := make(chan struct{})
-			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == "/api/biz/subscription/list" {
-					if !activated.Load() {
-						<-giftReturned
-						time.Sleep(1200 * time.Millisecond)
+			synctest.Test(t, func(t *testing.T) {
+				name := tc.name
+				boundary := time.Now().Add(time.Hour).Unix()
+				var activated atomic.Bool
+				var inference atomic.Int32
+				var giftQueries atomic.Int32
+				giftReturned := make(chan struct{})
+				upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/api/biz/subscription/list" {
+						if !activated.Load() {
+							<-giftReturned
+							time.Sleep(1200 * time.Millisecond)
+						}
+						_, _ = io.WriteString(w, `{"code":0,"data":[]}`)
+						return
 					}
-					_, _ = io.WriteString(w, `{"code":0,"data":[]}`)
-					return
-				}
-				now := boundary - 1
-				balances := []any{}
-				if activated.Load() {
-					now = boundary
-					balances = append(balances, map[string]any{"plan_id": "p", "entitlement_id": "e", "bucket_id": "b", "show_name": "GLM-5.3", "total_units": 100, "remaining_units": 100})
-				}
-				w.Header().Set("Date", time.Unix(now, 0).UTC().Format(http.TimeFormat))
-				if r.URL.Path == "/api/v1/zcode-plan/billing/balance" {
-					if giftQueries.Add(1) == 1 {
-						defer close(giftReturned)
+					now := boundary - 1
+					balances := []any{}
+					if activated.Load() {
+						now = boundary
+						balances = append(balances, map[string]any{"plan_id": "p", "entitlement_id": "e", "bucket_id": "b", "show_name": "GLM-5.3", "total_units": 100, "remaining_units": 100})
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"plans": []any{map[string]any{"plan_id": "p", "status": "active", "starts_at": boundary, "entitlements": []any{map[string]any{"entitlement_id": "e", "effective_at": boundary, "show_name": "GLM-5.3"}}}}, "balances": balances}})
-					return
+					w.Header().Set("Date", time.Unix(now, 0).UTC().Format(http.TimeFormat))
+					if r.URL.Path == "/api/v1/zcode-plan/billing/balance" {
+						if giftQueries.Add(1) == 1 {
+							defer close(giftReturned)
+						}
+						_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"plans": []any{map[string]any{"plan_id": "p", "status": "active", "starts_at": boundary, "entitlements": []any{map[string]any{"entitlement_id": "e", "effective_at": boundary, "show_name": "GLM-5.3"}}}}, "balances": balances}})
+						return
+					}
+					if r.URL.Path != "/api/v1/zcode-plan/anthropic/v1/messages" {
+						t.Errorf("unexpected inference URL: %s", r.URL.Path)
+					}
+					inference.Add(1)
+					_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+				}))
+				credential := `{"jwt_token":"jwt"}`
+				if tc.delayed {
+					credential = `{"api_key":"key","jwt_token":"jwt"}`
 				}
-				if r.URL.Path != "/api/v1/zcode-plan/anthropic/v1/messages" {
-					t.Errorf("unexpected inference URL: %s", r.URL.Path)
+				env := setupProxyTestEnv(t, []testChannel{{name: "pending", upstreamProtocol: "anthropic", models: "GLM-5.3,GLM-5.3-Trial", authType: model.AuthTypeZAIOAuth, oauthCredential: credential}}, map[int]string{0: upstream.URL})
+				env.server.zaiService.OAuthBaseURL = upstream.URL + "/api/v1"
+				env.server.zaiService.BizBaseURL = upstream.URL
+				body := map[string]any{"model": name, "max_tokens": 16, "messages": []any{map[string]any{"role": "user", "content": "hello"}}}
+				first := doProxyRequest(t, env.engine, "/v1/messages", body, nil)
+				if first.Code != http.StatusBadRequest || inference.Load() != 0 {
+					t.Fatalf("pending status=%d calls=%d", first.Code, inference.Load())
 				}
-				inference.Add(1)
-				_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
-			}))
-			credential := `{"jwt_token":"jwt"}`
-			if tc.delayed {
-				credential = `{"api_key":"key","jwt_token":"jwt"}`
-			}
-			env := setupProxyTestEnv(t, []testChannel{{name: "pending", upstreamProtocol: "anthropic", models: "GLM-5.3,GLM-5.3-Trial", authType: model.AuthTypeZAIOAuth, oauthCredential: credential}}, map[int]string{0: upstream.URL})
-			env.server.zaiService.OAuthBaseURL = upstream.URL + "/api/v1"
-			env.server.zaiService.BizBaseURL = upstream.URL
-			body := map[string]any{"model": name, "max_tokens": 16, "messages": []any{map[string]any{"role": "user", "content": "hello"}}}
-			first := doProxyRequest(t, env.engine, "/v1/messages", body, nil)
-			if first.Code != http.StatusBadRequest || inference.Load() != 0 {
-				t.Fatalf("pending status=%d calls=%d", first.Code, inference.Load())
-			}
-			configs, err := env.store.ListConfigs(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			cooldowns, err := env.store.GetAllModelCooldowns(context.Background())
-			if err != nil || len(cooldowns[configs[0].ID]) != 0 {
-				t.Fatalf("local rejection left cooldown: %v err=%v", cooldowns, err)
-			}
-			activated.Store(true)
-			if !tc.delayed {
-				// 通过额度 API 获取新的上游时间和余额，验证已有冷却不会阻止生效。
-				path := fmt.Sprintf("/admin/channels/%d/oauth-usage", configs[0].ID)
-				c, response := newTestContext(t, newRequest(http.MethodPost, path, nil))
-				c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(configs[0].ID)}}
-				env.server.HandleOAuthUsage(c)
-				if response.Code != http.StatusOK {
-					t.Fatalf("refresh status=%d body=%s", response.Code, response.Body.String())
+				configs, err := env.store.ListConfigs(context.Background())
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			// 查询期间跨过生效时间的快照不得缓存；下一次调用直接发现已发放的桶。
-			second := doProxyRequest(t, env.engine, "/v1/messages", body, nil)
-			if second.Code != http.StatusOK || inference.Load() != 1 {
-				t.Fatalf("active plan blocked: status=%d calls=%d body=%s", second.Code, inference.Load(), second.Body.String())
-			}
+				cooldowns, err := env.store.GetAllModelCooldowns(context.Background())
+				if err != nil || len(cooldowns[configs[0].ID]) != 0 {
+					t.Fatalf("local rejection left cooldown: %v err=%v", cooldowns, err)
+				}
+				activated.Store(true)
+				if !tc.delayed {
+					// 通过额度 API 获取新的上游时间和余额，验证已有冷却不会阻止生效。
+					path := fmt.Sprintf("/admin/channels/%d/oauth-usage", configs[0].ID)
+					c, response := newTestContext(t, newRequest(http.MethodPost, path, nil))
+					c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(configs[0].ID)}}
+					env.server.HandleOAuthUsage(c)
+					if response.Code != http.StatusOK {
+						t.Fatalf("refresh status=%d body=%s", response.Code, response.Body.String())
+					}
+				}
+				// 查询期间跨过生效时间的快照不得缓存；下一次调用直接发现已发放的桶。
+				second := doProxyRequest(t, env.engine, "/v1/messages", body, nil)
+				if second.Code != http.StatusOK || inference.Load() != 1 {
+					t.Fatalf("active plan blocked: status=%d calls=%d body=%s", second.Code, inference.Load(), second.Body.String())
+				}
+			})
 		})
 	}
 }
@@ -4683,9 +4704,13 @@ func (s *zaiQuotaReadErrorStore) GetAllModelCooldowns(ctx context.Context) (map[
  * @param t 测试上下文。
  */
 func TestZAIQuotaReadErrorPreservesCooldown(t *testing.T) {
-	env, configs := newZAIStartHarness(t)
+	wrapper := &zaiQuotaReadErrorStore{}
+	srv := newInMemoryServerWithCustomStore(t, func(store storage.Store) storage.Store {
+		wrapper.Store = store
+		return wrapper
+	})
+	env, configs := newZAIStartHarnessWithServer(t, srv)
 	cfg := configs[0]
-	env.server.store = &zaiQuotaReadErrorStore{Store: env.store}
 	until := time.Now().Add(30 * time.Second).Truncate(time.Second)
 	var paidCalls int
 	resp, err := callZAIStart(context.Background(), env.server, cfg, "GLM-5.3-Flash", func(req *http.Request) (*http.Response, error) {
@@ -4706,7 +4731,7 @@ func TestZAIQuotaReadErrorPreservesCooldown(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || paidCalls != 1 || isZAITrialResponse(resp) {
 		t.Fatalf("paid fallback: status=%d calls=%d", resp.StatusCode, paidCalls)
 	}
-	cooldowns, err := env.store.GetAllModelCooldowns(context.Background())
+	cooldowns, err := wrapper.Store.GetAllModelCooldowns(context.Background())
 	if err != nil || !cooldowns[cfg.ID]["GLM-5.3-Flash-Trial"].Equal(until) {
 		t.Fatalf("read failure extended cooldown: %v err=%v", cooldowns, err)
 	}
@@ -4785,8 +4810,13 @@ func TestZAIQuotaIdentityWriteRace(t *testing.T) {
 		{"same-account-refresh", `{"api_key":"key-a.secret","jwt_token":"jwt-refreshed","user_id":"a"}`, 429, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env, configs := newZAIStartHarness(t)
-			wrapper := &zaiQuotaSwapStore{Store: env.store, target: configs[0].ID}
+			wrapper := &zaiQuotaSwapStore{}
+			srv := newInMemoryServerWithCustomStore(t, func(store storage.Store) storage.Store {
+				wrapper.Store = store
+				return wrapper
+			})
+			env, configs := newZAIStartHarnessWithServer(t, srv)
+			wrapper.target = configs[0].ID
 			wrapper.beforeWrite = func() {
 				replacement := configs[0].Clone()
 				replacement.OAuthCredential = tc.credential
@@ -4798,7 +4828,6 @@ func TestZAIQuotaIdentityWriteRace(t *testing.T) {
 					t.Fatalf("swap failed: %t %v", ok, err)
 				}
 			}
-			env.server.store = wrapper
 			resp, err := callZAIStart(context.Background(), env.server, configs[0], "GLM-5.3-Flash", func(req *http.Request) (*http.Response, error) {
 				if strings.Contains(req.URL.Path, "/zcode-plan/") {
 					return zaiStartTestResponse(req, 429, `{"code":1113,"msg":"quota exhausted"}`), nil
@@ -4948,6 +4977,7 @@ func TestZAILatestModelEligibility(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestProxy_ZAITrialSuccessResetsExpiredHistory(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"proxy", "admin", "admin_wait"} {
 		for _, change := range []struct {
 			name       string        ///< 恢复过程中的凭证变化。
@@ -4960,7 +4990,16 @@ func TestProxy_ZAITrialSuccessResetsExpiredHistory(t *testing.T) {
 			{"new_account", `{"api_key":"key-new.secret","jwt_token":"jwt-new","user_id":"new"}`, 2 * time.Minute},
 		} {
 			t.Run(mode+"/"+change.name, func(t *testing.T) {
-				env, configs := newZAIStartHarness(t)
+				t.Parallel()
+				wrapper := &zaiQuotaSwapStore{}
+				srv := newInMemoryServerWithCustomStore(t, func(store storage.Store) storage.Store {
+					if change.credential == "" {
+						return store
+					}
+					wrapper.Store = store
+					return wrapper
+				})
+				env, configs := newZAIStartHarnessWithServer(t, srv)
 				ctx := context.Background()
 				const name = "GLM-5.3-Flash-Trial"
 				past := time.Now().Add(-time.Hour)
@@ -4974,13 +5013,12 @@ func TestProxy_ZAITrialSuccessResetsExpiredHistory(t *testing.T) {
 				}
 				if change.credential != "" {
 					// 在读取目标之后、事务校验之前更新凭证，成功结果仍属于原账号。
-					wrapper := &zaiQuotaSwapStore{Store: env.store, target: configs[0].ID}
+					wrapper.target = configs[0].ID
 					wrapper.beforeWrite = func() {
 						if ok, err := env.store.CompareAndSwapOAuthCredential(ctx, configs[0].ID, configs[0].AuthType, configs[0].OAuthCredential, change.credential); err != nil || !ok {
 							t.Fatalf("credential change: matched=%t err=%v", ok, err)
 						}
 					}
-					env.server.store = wrapper
 				}
 				control := env.server.client
 				env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {

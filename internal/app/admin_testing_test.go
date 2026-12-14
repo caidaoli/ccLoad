@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"ccLoad/internal/accioauth"
@@ -1825,7 +1826,7 @@ func TestAnthropicChannelTestUsesLightweightClaudeCodeWire(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("oauth=%v/%s", oauth, tc.name), func(t *testing.T) {
 				t.Parallel()
-				srv := newInMemoryServer(t)
+				srv := newTestServer(&Server{})
 				cfg := &model.Config{Name: "anthropic-test"}
 				if oauth {
 					cfg.AuthType = model.AuthTypeAnthropicOAuth
@@ -3809,113 +3810,116 @@ func TestHandleChannelTest_AntigravityInBandRateLimit(t *testing.T) {
 func TestHandleChannelTest_GeminiNonStreamZeroOutput(t *testing.T) {
 	t.Parallel()
 	for _, provider := range []string{"gemini", "antigravity"} {
-		reasons := []string{"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"}
-		if provider == "antigravity" {
-			reasons = append(reasons, "empty-response")
-		}
-		for _, clientProtocol := range []string{"openai", "anthropic", "codex", "gemini"} {
-			for _, reason := range reasons {
-				for _, text := range []string{"", "partial"} {
-					if reason == "empty-response" && text != "" {
-						continue
-					}
-					t.Run(provider+"/"+clientProtocol+"/"+reason+"/"+text, func(t *testing.T) {
-						t.Parallel()
-						upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-							w.Header().Set("Content-Type", "application/json")
-							payload := fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":%q}]},"finishReason":%q}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":5,"totalTokenCount":14}}`, text, reason)
-							if reason == "empty-response" {
-								payload = "{ \t\r\n }"
-							}
+		t.Run(provider, func(t *testing.T) {
+			t.Parallel()
+			srv := newInMemoryServer(t)
+			reasons := []string{"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"}
+			if provider == "antigravity" {
+				reasons = append(reasons, "empty-response")
+			}
+			for _, clientProtocol := range []string{"openai", "anthropic", "codex", "gemini"} {
+				for _, reason := range reasons {
+					for _, text := range []string{"", "partial"} {
+						if reason == "empty-response" && text != "" {
+							continue
+						}
+						t.Run(clientProtocol+"/"+reason+"/"+text, func(t *testing.T) {
+							upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+								w.Header().Set("Content-Type", "application/json")
+								payload := fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":%q}]},"finishReason":%q}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":5,"totalTokenCount":14}}`, text, reason)
+								if reason == "empty-response" {
+									payload = "{ \t\r\n }"
+								}
+								if provider == "antigravity" {
+									payload = `{"response":` + payload + `}`
+								}
+								_, _ = io.WriteString(w, payload)
+							}))
+							ctx := t.Context()
+							var created *model.Config
 							if provider == "antigravity" {
-								payload = `{"response":` + payload + `}`
+								created = createAntigravityOAuthChannelForAdminTest(t, srv, upstream.URL)
+							} else {
+								var err error
+								created, err = srv.store.CreateConfigWithAPIKeys(ctx, &model.Config{
+									Name: "gemini-admin-test", URLs: model.ChannelURLs{{URL: upstream.URL, Protocols: []string{util.ProtocolGemini}}},
+									ProtocolTransformMode: model.ProtocolTransformModeLocal, ModelEntries: []model.ModelEntry{{Model: "gemini-3-flash"}}, Enabled: true,
+								}, []*model.APIKey{{APIKey: "sk-test-key"}})
+								if err != nil {
+									t.Fatal(err)
+								}
 							}
-							_, _ = io.WriteString(w, payload)
-						}))
-						srv := newInMemoryServer(t)
-						ctx := context.Background()
-						var created *model.Config
-						if provider == "antigravity" {
-							srv.antigravityClient = upstream.Client()
-							created = createAntigravityOAuthChannelForAdminTest(t, srv, upstream.URL)
-						} else {
-							srv.client = upstream.Client()
-							var err error
-							created, err = srv.store.CreateConfig(ctx, &model.Config{
-								Name: "gemini-admin-test", URLs: model.ChannelURLs{{URL: upstream.URL, Protocols: []string{util.ProtocolGemini}}},
-								ProtocolTransformMode: model.ProtocolTransformModeLocal, ModelEntries: []model.ModelEntry{{Model: "gemini-3-flash"}}, Enabled: true,
+							t.Cleanup(func() {
+								if err := srv.store.DeleteConfig(context.Background(), created.ID); err != nil {
+									t.Fatalf("delete channel %d: %v", created.ID, err)
+								}
+								srv.removeDeletedChannelRuntimeState(created)
 							})
+							created.ModelEntries = append(created.ModelEntries, model.ModelEntry{Model: "gemini-other"})
+							if _, err := srv.store.UpdateConfig(ctx, created.ID, created); err != nil {
+								t.Fatal(err)
+							}
+							channelID := fmt.Sprintf("%d", created.ID)
+							c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/test", map[string]any{
+								"model": "gemini-3-flash", "client_protocol": clientProtocol, "stream": false, "content": "hello",
+							}))
+							c.Params = gin.Params{{Key: "id", Value: channelID}}
+							srv.HandleChannelTest(c)
+							if w.Code != http.StatusOK {
+								t.Fatalf("admin status=%d body=%s", w.Code, w.Body.String())
+							}
+							resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
+							success, _ := resp.Data["success"].(bool)
+							cooldowns, err := srv.store.GetAllModelCooldowns(ctx)
 							if err != nil {
 								t.Fatal(err)
 							}
-							if err := srv.store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: created.ID, KeyIndex: 0, APIKey: "sk-test-key"}}); err != nil {
+							if text != "" {
+								incomplete := clientProtocol == "codex" && reason != "UNEXPECTED_TOOL_CALL"
+								if success == incomplete || resp.Data["response_text"] != text || resp.Data["status_code"] != float64(http.StatusOK) {
+									t.Fatalf("partial answer lost: %+v", resp.Data)
+								}
+								if incomplete {
+									apiResponse, _ := resp.Data["api_response"].(map[string]any)
+									if apiResponse["status"] != "incomplete" {
+										t.Fatalf("partial response status changed: %+v", apiResponse)
+									}
+								} else if len(cooldowns[created.ID]) != 0 {
+									t.Fatalf("partial answer caused cooldown: %v", cooldowns[created.ID])
+								}
+								return
+							}
+							if success || resp.Data["status_code"] != float64(http.StatusBadGateway) || resp.Data["upstream_status_code"] != float64(http.StatusOK) {
+								t.Fatalf("zero output reported as success: %+v", resp.Data)
+							}
+							wantError := "Gemini response finished with " + reason
+							if reason == "empty-response" {
+								wantError = "Antigravity returned an empty response object"
+							}
+							if resp.Data["cooldown_action"] != "model_cooldown_applied" || resp.Data["error"] != wantError {
+								t.Fatalf("failure classification=%+v", resp.Data)
+							}
+							if gjson.Get(fmt.Sprint(resp.Data["raw_response"]), "error.code").String() != "gemini_zero_output" {
+								t.Fatalf("missing structured error: %+v", resp.Data)
+							}
+							if cost, _ := resp.Data["cost_usd"].(float64); cost != 0 {
+								t.Fatalf("failed generation charged %v", cost)
+							}
+							if until := cooldowns[created.ID]["gemini-3-flash"]; !until.After(time.Now()) || len(cooldowns[created.ID]) != 1 {
+								t.Fatalf("model cooldowns=%v", cooldowns[created.ID])
+							}
+							stored, err := srv.store.GetConfig(ctx, created.ID)
+							if err != nil {
 								t.Fatal(err)
 							}
-						}
-						created.ModelEntries = append(created.ModelEntries, model.ModelEntry{Model: "gemini-other"})
-						if _, err := srv.store.UpdateConfig(ctx, created.ID, created); err != nil {
-							t.Fatal(err)
-						}
-						channelID := fmt.Sprintf("%d", created.ID)
-						c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/test", map[string]any{
-							"model": "gemini-3-flash", "client_protocol": clientProtocol, "stream": false, "content": "hello",
-						}))
-						c.Params = gin.Params{{Key: "id", Value: channelID}}
-						srv.HandleChannelTest(c)
-						if w.Code != http.StatusOK {
-							t.Fatalf("admin status=%d body=%s", w.Code, w.Body.String())
-						}
-						resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
-						success, _ := resp.Data["success"].(bool)
-						cooldowns, err := srv.store.GetAllModelCooldowns(ctx)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if text != "" {
-							incomplete := clientProtocol == "codex" && reason != "UNEXPECTED_TOOL_CALL"
-							if success == incomplete || resp.Data["response_text"] != text || resp.Data["status_code"] != float64(http.StatusOK) {
-								t.Fatalf("partial answer lost: %+v", resp.Data)
+							if time.Unix(stored.CooldownUntil, 0).After(time.Now()) {
+								t.Fatalf("channel unexpectedly cooled until %d", stored.CooldownUntil)
 							}
-							if incomplete {
-								apiResponse, _ := resp.Data["api_response"].(map[string]any)
-								if apiResponse["status"] != "incomplete" {
-									t.Fatalf("partial response status changed: %+v", apiResponse)
-								}
-							} else if len(cooldowns[created.ID]) != 0 {
-								t.Fatalf("partial answer caused cooldown: %v", cooldowns[created.ID])
-							}
-							return
-						}
-						if success || resp.Data["status_code"] != float64(http.StatusBadGateway) || resp.Data["upstream_status_code"] != float64(http.StatusOK) {
-							t.Fatalf("zero output reported as success: %+v", resp.Data)
-						}
-						wantError := "Gemini response finished with " + reason
-						if reason == "empty-response" {
-							wantError = "Antigravity returned an empty response object"
-						}
-						if resp.Data["cooldown_action"] != "model_cooldown_applied" || resp.Data["error"] != wantError {
-							t.Fatalf("failure classification=%+v", resp.Data)
-						}
-						if gjson.Get(fmt.Sprint(resp.Data["raw_response"]), "error.code").String() != "gemini_zero_output" {
-							t.Fatalf("missing structured error: %+v", resp.Data)
-						}
-						if cost, _ := resp.Data["cost_usd"].(float64); cost != 0 {
-							t.Fatalf("failed generation charged %v", cost)
-						}
-						if until := cooldowns[created.ID]["gemini-3-flash"]; !until.After(time.Now()) || len(cooldowns[created.ID]) != 1 {
-							t.Fatalf("model cooldowns=%v", cooldowns[created.ID])
-						}
-						stored, err := srv.store.GetConfig(ctx, created.ID)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if time.Unix(stored.CooldownUntil, 0).After(time.Now()) {
-							t.Fatalf("channel unexpectedly cooled until %d", stored.CooldownUntil)
-						}
-					})
+						})
+					}
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -7881,7 +7885,7 @@ func TestDownstreamEndpointPath(t *testing.T) {
 // 管理测试与代理链路必须发出同一套上游契约，思考后缀在两边都要落进请求体。
 func TestBuildTestUpstreamRequestPlanAppliesThinkingSuffix(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	cfg := &model.Config{
 		ID: 11, Name: "codex-test", AuthType: model.AuthTypeAPIKey,
 		URLs:         model.ChannelURLs{{URL: "https://upstream.example.com", Protocols: []string{util.ProtocolCodex}}},
@@ -7906,7 +7910,7 @@ func TestBuildTestUpstreamRequestPlanAppliesThinkingSuffix(t *testing.T) {
 // 跨协议转到 Codex 时，patch 不能用模板默认 medium 盖掉后缀。
 func TestBuildTestUpstreamRequestPlanKeepsThinkingSuffixAcrossCodexTransform(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	cfg := &model.Config{
 		ID: 12, Name: "codex-transform-test", AuthType: model.AuthTypeAPIKey,
 		URLs:         model.ChannelURLs{{URL: "https://upstream.example.com", Protocols: []string{util.ProtocolCodex}}},
@@ -7933,7 +7937,7 @@ func TestBuildTestUpstreamRequestPlanKeepsThinkingSuffixAcrossCodexTransform(t *
  * @param t 测试上下文。
  */
 func TestBuildTestUpstreamRequestPlanUsesClaudeThinkingCapabilities(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	for _, tc := range []struct {
 		client, model, suffix, option, mode, effort string
 		budget                                      int64
@@ -7983,7 +7987,7 @@ func TestBuildTestUpstreamRequestPlanUsesClaudeThinkingCapabilities(t *testing.T
  * @param t 当前测试上下文。
  */
 func TestBuildTestUpstreamRequestPlanClaude52PreservesThinkingSuffix(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2"} {
 		for _, client := range []string{util.ProtocolOpenAI, util.ProtocolCodex} {
 			for _, effort := range []string{"xhigh", "max"} {
@@ -8014,7 +8018,7 @@ func TestBuildTestUpstreamRequestPlanClaude52PreservesThinkingSuffix(t *testing.
  * @param t 当前测试上下文。
  */
 func TestBuildTestUpstreamRequestPlanClaude55MinimumThinking(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	for _, modelName := range []string{"claude-sonnet-5-5", "claude-haiku-5-5"} {
 		for _, client := range []string{util.ProtocolAnthropic, util.ProtocolOpenAI, util.ProtocolCodex} {
 			t.Run(modelName+"/"+client, func(t *testing.T) {
@@ -8183,47 +8187,49 @@ func TestAdminZAIPlanResponseTimeoutDoesNotReplayPaid(t *testing.T) {
 func TestAdminZAIBusyTimeoutOwnership(t *testing.T) {
 	for _, wait := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wait=%t", wait), func(t *testing.T) {
-			env, configs := newZAIStartHarness(t)
-			cfg := configs[0]
-			cfg.MaxConcurrency = 1
-			env.server.protocolTimeouts = map[string]protocolTimeoutConfig{"anthropic": {NonStreamTimeout: 250 * time.Millisecond}}
-			control := env.server.client
-			var calls atomic.Int32
-			var capacityReleased atomic.Bool
-			env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-				if !strings.HasSuffix(req.URL.Path, "/messages") {
-					return control.Do(req)
+			synctest.Test(t, func(t *testing.T) {
+				env, configs := newZAIStartHarness(t)
+				cfg := configs[0]
+				cfg.MaxConcurrency = 1
+				env.server.protocolTimeouts = map[string]protocolTimeoutConfig{"anthropic": {NonStreamTimeout: 250 * time.Millisecond}}
+				control := env.server.client
+				var calls atomic.Int32
+				var capacityReleased atomic.Bool
+				env.server.client = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					if !strings.HasSuffix(req.URL.Path, "/messages") {
+						return control.Do(req)
+					}
+					n := calls.Add(1)
+					// 从真实发送边界验证容量等待，不依赖内部计时 context 的表示。
+					if wait && !capacityReleased.Load() {
+						t.Error("request sent before capacity was released")
+					}
+					if n == 1 {
+						return zaiStartTestResponse(req, 429, `{"code":3009,"msg":"busy"}`), nil
+					}
+					return zaiStartTestResponse(req, 200, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`), nil
+				})}
+				if wait {
+					release, err := env.server.reserveUpstreamRequest(cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer release()
+					timer := time.AfterFunc(80*time.Millisecond, func() { capacityReleased.Store(true); release() })
+					defer timer.Stop()
 				}
-				n := calls.Add(1)
-				// 从真实发送边界验证容量等待，不依赖内部计时 context 的表示。
-				if wait && !capacityReleased.Load() {
-					t.Error("request sent before capacity was released")
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				request := &testutil.TestChannelRequest{Model: "GLM-5.3-Flash-Trial", Content: "hello", ClientProtocol: "anthropic", WaitForCapacity: wait}
+				result := env.server.executeChannelTestWithCooldown(ctx, cfg, cooldown.NoKeyIndex, "key-a.secret", request, false)
+				if wait {
+					if result["success"] != true || calls.Load() != 2 {
+						t.Fatalf("independent timer success=%v calls=%d error=%v", result["success"], calls.Load(), result["error"])
+					}
+				} else if result["success"] != false || calls.Load() != 1 {
+					t.Fatalf("shared budget success=%v calls=%d", result["success"], calls.Load())
 				}
-				if n == 1 {
-					return zaiStartTestResponse(req, 429, `{"code":3009,"msg":"busy"}`), nil
-				}
-				return zaiStartTestResponse(req, 200, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`), nil
-			})}
-			if wait {
-				release, err := env.server.reserveUpstreamRequest(cfg)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer release()
-				timer := time.AfterFunc(80*time.Millisecond, func() { capacityReleased.Store(true); release() })
-				defer timer.Stop()
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			request := &testutil.TestChannelRequest{Model: "GLM-5.3-Flash-Trial", Content: "hello", ClientProtocol: "anthropic", WaitForCapacity: wait}
-			result := env.server.executeChannelTestWithCooldown(ctx, cfg, cooldown.NoKeyIndex, "key-a.secret", request, false)
-			if wait {
-				if result["success"] != true || calls.Load() != 2 {
-					t.Fatalf("independent timer success=%v calls=%d error=%v", result["success"], calls.Load(), result["error"])
-				}
-			} else if result["success"] != false || calls.Load() != 1 {
-				t.Fatalf("shared budget success=%v calls=%d", result["success"], calls.Load())
-			}
+			})
 		})
 	}
 }
@@ -8340,9 +8346,10 @@ func TestAdminZAITrialFinalHeaders(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestAdminZAITrialFailureIsolation(t *testing.T) {
+	t.Parallel()
 	for _, chat := range []bool{false, true} {
 		for _, outcome := range []string{"unauthorized", "forbidden", "server", "busy", "soft_quota", "network", "read", "read_probe", "read_quota", "cancel", "method", "notfound", "pending", "upstream_plan_error", "long_prompt", "bad_image"} {
-			t.Run(fmt.Sprintf("chat=%v/%s", chat, outcome), func(t *testing.T) {
+			run := func(t *testing.T) {
 				srv := newInMemoryServer(t)
 				// 明确 busy 最多三次；付费 Key 与 URL 不参与 Trial 重试。
 				if outcome == "long_prompt" || outcome == "bad_image" {
@@ -8465,6 +8472,10 @@ func TestAdminZAITrialFailureIsolation(t *testing.T) {
 				if err != nil || current.CooldownUntil != 0 || !current.Enabled {
 					t.Fatalf("trial failure affected account: %+v %v", current, err)
 				}
+			}
+			t.Run(fmt.Sprintf("chat=%v/%s", chat, outcome), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, run)
 			})
 		}
 	}
@@ -8475,6 +8486,7 @@ func TestAdminZAITrialFailureIsolation(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestAdminZAIStartFinalFailureRetiresAccount(t *testing.T) {
+	t.Parallel()
 	const success = `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3-Flash","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 	const prefix = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"GLM-5.3-Flash\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n" +
 		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
@@ -8492,6 +8504,7 @@ func TestAdminZAIStartFinalFailureRetiresAccount(t *testing.T) {
 			{"client-canceled", prefix, context.Canceled, false},
 		} {
 			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				env, configs := newZAIStartHarness(t)
 				controlClient := env.server.client
 				var fail atomic.Bool
@@ -9607,7 +9620,7 @@ func TestSystemOneChannelTestLocalLimitsDoNotCooldown(t *testing.T) {
 }
 
 func TestAnthropicOAuthChannelTestUsesAccountPlatformAndBaselineSoftware(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	credential, err := anthropicauth.ParseCredential([]byte(anthropicProxyTestCredential(t, "test-token")))
 	if err != nil {
 		t.Fatal(err)

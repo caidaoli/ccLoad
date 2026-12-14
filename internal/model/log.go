@@ -108,7 +108,8 @@ type LogEntry struct {
 	ServiceTier          string             `json:"service_tier,omitempty"`       // 上游 service_tier/speed；Codex ultrafast 按模型计10倍
 	CodexHasCredits      bool               `json:"codex_has_credits,omitempty"`  // 窗口耗尽且使用购买额度，排除窗口成本对账
 	ReasoningDecision    *ReasoningDecision `json:"reasoning_decision,omitempty"`
-	PrivacyMasked        *privacy.Counts    `json:"privacy_masked,omitempty"` // 本次尝试实际外发的脱敏占位符按组计数
+	PrivacyMasked        *privacy.Counts    `json:"privacy_masked,omitempty"`  // 本次尝试实际外发的脱敏占位符按组计数
+	PrivacyMaskNS        int64              `json:"privacy_mask_ns,omitempty"` ///< 自同一请求上一条代理日志以来累计的脱敏扫描纳秒数。
 	ThinkingEffort       string             `json:"thinking_effort,omitempty"`
 
 	UsageEstimate *TokenUsageEstimate `json:"usage_estimate,omitempty"` ///< 仅供展示的估算用量，nil 表示没有估算

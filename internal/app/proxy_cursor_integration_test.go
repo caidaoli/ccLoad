@@ -1893,7 +1893,7 @@ func TestProxy_CursorOAuthFirstByteTimeoutPersistsActualDuration(t *testing.T) {
 }
 
 /**
- * @brief 网关仅在未输出时切换中断的 Cursor 流，且按失败模型冷却。
+ * @brief 网关仅在未输出时切换中断的 Cursor 流，按失败模型冷却并按尝试记录脱敏耗时。
  * @param t 测试上下文。
  */
 func TestProxy_CursorInterruptedStreamCooldownAndFallback(t *testing.T) {
@@ -1911,12 +1911,12 @@ func TestProxy_CursorInterruptedStreamCooldownAndFallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const modelID = "composer-2.5"
-			env := setupProxyTestEnv(t, []testChannel{
+			env := setupProxyTestEnvWithSettings(t, []testChannel{
 				{name: "cursor-primary", upstreamProtocol: "openai", models: modelID + ",grok-4.6",
 					authType: model.AuthTypeCursorOAuth, oauthCredential: `{"access_token":"session","api_key":"primary-key"}`},
 				{name: "cursor-backup", upstreamProtocol: "openai", models: modelID,
 					authType: model.AuthTypeCursorOAuth, oauthCredential: `{"access_token":"session","api_key":"backup-key"}`},
-			}, map[int]string{0: "https://unused.invalid", 1: "https://unused.invalid"})
+			}, map[int]string{0: "https://unused.invalid", 1: "https://unused.invalid"}, map[string]string{privacySettingKey: `{"enabled":true}`})
 			env.server.streamIdleTimeout = 50 * time.Millisecond
 			backupRuns := 0
 			env.server.cursorRunner = cursorRunnerFunc(func(ctx context.Context, credential *cursorauth.Credential, _ cursorauth.Request) (<-chan cursorauth.Event, error) {
@@ -1980,6 +1980,21 @@ func TestProxy_CursorInterruptedStreamCooldownAndFallback(t *testing.T) {
 			if !strings.Contains(entry.Message, wantDiagnostic) || (entry.FirstByteTime > 0) != tc.committed {
 				t.Fatalf("unexpected failure log %+v", entry)
 			}
+			if entry.PrivacyMaskNS <= 0 || entry.PrivacyMasked != nil {
+				t.Fatalf("failed attempt: privacy_mask_ns=%d privacy_masked=%+v, want scan time and no matches", entry.PrivacyMaskNS, entry.PrivacyMasked)
+			}
+			totalMaskNS := entry.PrivacyMaskNS
+			if !tc.committed {
+				backup := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+					return entry.Model == modelID && entry.StatusCode == http.StatusOK
+				})
+				if backup.PrivacyMaskNS != 0 || backup.PrivacyMasked != nil {
+					t.Fatalf("successful attempt: privacy_mask_ns=%d privacy_masked=%+v, want no repeat scan or matches", backup.PrivacyMaskNS, backup.PrivacyMasked)
+				}
+			}
+			if got := readPrivacyRuntime(t, env.server).MaskAvgNs; got != uint64(totalMaskNS) {
+				t.Fatalf("request scan time=%d ns, logged attempts sum to %d ns", got, totalMaskNS)
+			}
 			modelCooldowns, err := env.store.GetAllModelCooldowns(t.Context())
 			if err != nil || len(modelCooldowns) != 1 || len(modelCooldowns[entry.ChannelID]) != 1 ||
 				!modelCooldowns[entry.ChannelID][modelID].After(time.Now()) {
@@ -2025,6 +2040,10 @@ func TestProxy_CursorOAuthBillsSelectedSpeed(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 Cursor 支持 Responses 流式及非流式协议并记录成功请求的脱敏耗时。
+ * @param t 测试上下文。
+ */
 func TestProxy_CursorOAuthSupportsResponses(t *testing.T) {
 	t.Parallel()
 
@@ -2049,15 +2068,14 @@ func TestProxy_CursorOAuthSupportsResponses(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode cursor credential: %v", err)
 			}
-			env := setupProxyTestEnv(t, []testChannel{{
+			settings := map[string]string{privacySettingKey: `{"enabled":true}`}
+			if streaming {
+				settings["debug_log_enabled"] = "true"
+			}
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{
 				name: "cursor-responses", upstreamProtocol: "openai", models: "composer-2.5",
 				authType: model.AuthTypeCursorOAuth, oauthCredential: credentialJSON,
-			}}, map[int]string{0: upstream.URL})
-			if streaming {
-				env.server.configService.cache["debug_log_enabled"] = &model.SystemSetting{
-					Key: "debug_log_enabled", Value: "true",
-				}
-			}
+			}}, map[int]string{0: upstream.URL}, settings)
 			runner := &fakeCursorRunner{text: "MacBook M5 answer", usage: &cursorauth.Usage{
 				InputTokens: 11, OutputTokens: 7, CacheReadTokens: 5, CacheWriteTokens: 3,
 			}}
@@ -2088,6 +2106,9 @@ func TestProxy_CursorOAuthSupportsResponses(t *testing.T) {
 				t.Fatalf("caller-provided prompt content was rewritten: %q", runner.prompt)
 			}
 			entry := waitForProxyLog(t, env, "composer-2.5")
+			if got := readPrivacyRuntime(t, env.server).MaskAvgNs; got == 0 || uint64(entry.PrivacyMaskNS) != got {
+				t.Fatalf("request scan time=%d ns, successful attempt logged %d ns", got, entry.PrivacyMaskNS)
+			}
 			if entry.CacheCreationInputTokens != 3 {
 				t.Fatalf("logged cache creation = %d, want 3", entry.CacheCreationInputTokens)
 			}
@@ -2158,10 +2179,8 @@ func TestProxy_CursorResponsesContinuation(t *testing.T) {
 	}
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
-			env, bridge := setupCursorRoutingTest(t, []model.ModelEntry{
-				{Model: "custom-model", RedirectModel: "upstream-a"},
-				{Model: "custom-model", RedirectModel: "upstream-b"},
-			})
+			env, bridge := setupCursorRoutingTest(t)
+			setupCursorRoutingChannels(t, env)
 			if res := batchUpdateSetting(t, env.server, privacySettingKey, `{"enabled":true,"words":["tool-output"]}`); res.Code != http.StatusOK {
 				t.Fatalf("enable privacy restoration: HTTP %d %s", res.Code, res.Body)
 			}
@@ -2629,6 +2648,7 @@ func TestProxy_CursorOAuthResponsesTranslationFailureRetainsUsageAfterCancel(t *
 		authType:     model.AuthTypeCursorOAuth, oauthCredential: credentialJSON,
 	}}, map[int]string{0: "https://unused.invalid"})
 	translationErr := errors.New("Cursor response translation failed")
+	env.server.protocolRegistry = newProtocolRegistry()
 	env.server.protocolRegistry.RegisterStreamResponse(protocol.OpenAI, protocol.Codex,
 		func(_ context.Context, _ string, _, _, raw []byte, _ *any) ([][]byte, error) {
 			if len(raw) == 0 {
@@ -3071,8 +3091,9 @@ func (b *cursorRoutingBridge) CreateAgent(_ context.Context, req *connect.Reques
 	key := req.Msg.GetOptions().GetApiKey()
 	b.mu.Lock()
 	b.created = append(b.created, key)
+	id := fmt.Sprintf("%s/%d", key, len(b.created))
 	b.mu.Unlock()
-	return connect.NewResponse(&sdkv1.CreateAgentResponse{AgentId: key}), nil
+	return connect.NewResponse(&sdkv1.CreateAgentResponse{AgentId: id}), nil
 }
 
 /**
@@ -3084,13 +3105,20 @@ func (b *cursorRoutingBridge) CreateAgent(_ context.Context, req *connect.Reques
  */
 func (b *cursorRoutingBridge) Send(ctx context.Context, req *connect.Request[sdkv1.SendRequest], stream *connect.ServerStream[sdkv1.RunStreamMessage]) error {
 	agentID := req.Msg.GetAgentId()
+	owner, _, _ := strings.Cut(agentID, "/")
 	runID := "run-" + agentID
 	var text string
 	if strings.Contains(req.Msg.GetMessage().GetText(), "HOST_SESSION_RECOVERY") {
-		text = "created fresh on " + agentID
+		text = "created fresh on " + owner
 	} else {
 		status, _ := structpb.NewStruct(map[string]any{"status": "RUNNING", "run_id": runID, "agent_id": agentID})
 		if err := stream.Send(&sdkv1.RunStreamMessage{Envelope: &sdkv1.RunStreamMessage_SdkMessage{SdkMessage: &sdkv1.SdkMessage{Type: "status", Message: status}}}); err != nil {
+			return err
+		}
+		usage, _ := structpb.NewStruct(map[string]any{
+			"agent_id": agentID, "run_id": runID, "usage": map[string]any{"inputTokens": 2, "outputTokens": 1, "totalTokens": 3},
+		})
+		if err := stream.Send(&sdkv1.RunStreamMessage{Envelope: &sdkv1.RunStreamMessage_SdkMessage{SdkMessage: &sdkv1.SdkMessage{Type: "usage", Message: usage}}}); err != nil {
 			return err
 		}
 		b.mu.Lock()
@@ -3103,7 +3131,7 @@ func (b *cursorRoutingBridge) Send(ctx context.Context, req *connect.Request[sdk
 		if err != nil {
 			return err
 		}
-		text = agentID + " received " + response.Msg.GetResult().GetFields()["value"].GetStringValue()
+		text = owner + " received " + response.Msg.GetResult().GetFields()["value"].GetStringValue()
 	}
 	if err := stream.Send(&sdkv1.RunStreamMessage{Envelope: &sdkv1.RunStreamMessage_Result{Result: &sdkv1.RunStreamResult{
 		RunId: runID, AgentId: agentID, Status: sdkv1.RunLifecycleStatus_RUN_LIFECYCLE_STATUS_FINISHED,
@@ -3133,6 +3161,7 @@ func TestProxy_CursorToolContinuationRouting(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Cursor Bridge discovery fixture uses a shell executable")
 	}
+	env, bridge := setupCursorRoutingTest(t)
 	type scenario struct {
 		name, path, first, continuation, callPath, resultPath string
 		constraints                                           string
@@ -3174,14 +3203,11 @@ func TestProxy_CursorToolContinuationRouting(t *testing.T) {
 				scenario.path, scenario.first, scenario.continuation = chat.path, chat.first, chat.continuation
 				scenario.callPath, scenario.resultPath = chat.callPath, chat.resultPath
 			}
-			modelEntries := []model.ModelEntry{
-				{Model: "custom-model", RedirectModel: "upstream-a"},
-				{Model: "custom-model", RedirectModel: "upstream-b"},
-			}
-			env, bridge := setupCursorRoutingTest(t, modelEntries)
+			setupCursorRoutingChannels(t, env)
+			before := len(bridge.createdAgents())
 			headers := map[string]string{}
 			if scenario.constraints == "" {
-				headers["Session-Id"], headers["Thread-Id"] = "tool-session", "tool-thread"
+				headers["Session-Id"], headers["Thread-Id"] = "tool-session-"+scenario.name, "tool-thread"
 			}
 			if scenario.name == "messages" {
 				headers["X-Claude-Code-Agent-Id"] = "child"
@@ -3192,7 +3218,7 @@ func TestProxy_CursorToolContinuationRouting(t *testing.T) {
 			if first.Code != http.StatusOK || id == "" {
 				t.Fatalf("first response HTTP %d, %s", first.Code, first.Body)
 			}
-			created := bridge.createdAgents()
+			created := bridge.createdAgents()[before:]
 			if len(created) != 1 {
 				t.Fatalf("expected one Agent after the initial request, created = %v", created)
 			}
@@ -3234,7 +3260,7 @@ func TestProxy_CursorToolContinuationRouting(t *testing.T) {
 				delete(headers, "X-Claude-Code-Session-Id")
 			}
 			second := doProxyRequest(t, env.engine, scenario.path, payload, headers)
-			created = bridge.createdAgents()
+			created = bridge.createdAgents()[before:]
 			wantText, wantCreated := owner+" received tool-output", []string{owner}
 			if scenario.constraints != "" {
 				wantText, wantCreated = "created fresh on "+alternate, []string{owner, alternate}
@@ -3244,7 +3270,7 @@ func TestProxy_CursorToolContinuationRouting(t *testing.T) {
 			}
 			if scenario.constraints == "" {
 				repeat := doProxyRequest(t, env.engine, scenario.path, payload, headers)
-				created = bridge.createdAgents()
+				created = bridge.createdAgents()[before:]
 				if text := gjson.GetBytes(repeat.Body.Bytes(), scenario.resultPath).String(); repeat.Code != http.StatusOK || text != wantText || !slices.Equal(created, wantCreated) {
 					t.Fatalf("replay HTTP %d, created = %v, body = %s", repeat.Code, created, repeat.Body)
 				}
@@ -3254,24 +3280,37 @@ func TestProxy_CursorToolContinuationRouting(t *testing.T) {
 }
 
 /**
- * @brief 建立使用真实 Cursor SDK runner 和本地模拟 Bridge 的两个等优先级渠道。
+ * @brief 建立使用真实 Cursor SDK runner 和本地模拟 Bridge 的代理环境。
  * @param t 当前测试上下文。
- * @param modelEntries 两个渠道使用的模型配置。
  * @return 代理测试环境。
  * @return 用于观察所创建 Agent 的 Bridge。
  */
-func setupCursorRoutingTest(t *testing.T, modelEntries []model.ModelEntry) (*proxyTestEnv, *cursorRoutingBridge) {
+func setupCursorRoutingTest(t *testing.T) (*proxyTestEnv, *cursorRoutingBridge) {
 	t.Helper()
 
 	dir := t.TempDir()
 	bridge := &cursorRoutingBridge{stopPath: filepath.Join(dir, "stop")}
 	runner := newCursorProxyTestRunner(t, dir, bridge)
-	env := setupProxyTestEnv(t, []testChannel{
+	env := setupProxyTestEnv(t, nil, nil)
+	env.server.cursorRunner = runner
+	return env, bridge
+}
+
+/**
+ * @brief 用独立的渠道 ID 隔离各场景的模型轮询位置和冷却状态。
+ * @param t 当前子测试。
+ * @param env 共享的 Cursor 代理环境。
+ */
+func setupCursorRoutingChannels(t *testing.T, env *proxyTestEnv) {
+	t.Helper()
+	modelEntries := []model.ModelEntry{
+		{Model: "custom-model", RedirectModel: "upstream-a"},
+		{Model: "custom-model", RedirectModel: "upstream-b"},
+	}
+	env.scenarioChannels(t, []testChannel{
 		{name: "route-a", models: "custom-model", modelEntries: modelEntries, priority: 100, authType: model.AuthTypeCursorOAuth, oauthCredential: `{"api_key":"route-a","access_token":"test-session"}`},
 		{name: "route-b", models: "custom-model", modelEntries: modelEntries, priority: 100, authType: model.AuthTypeCursorOAuth, oauthCredential: `{"api_key":"route-b","access_token":"test-session"}`},
 	}, map[int]string{0: "https://unused.invalid", 1: "https://unused.invalid"})
-	env.server.cursorRunner = runner
-	return env, bridge
 }
 
 /**

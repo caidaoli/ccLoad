@@ -344,7 +344,11 @@ func validateCustomPricingFieldNames(data []byte) error {
 	return nil
 }
 
-// InstallCustomModelPricing atomically installs a complete replacement map.
+/**
+ * @brief 原子替换自定义模型价格，连续清空时沿用当前目录快照。
+ * @param pricing 自定义模型价格，空映射清除全部覆盖。
+ * @return 模型或价格无效时返回错误，原快照保持不变。
+ */
 func InstallCustomModelPricing(pricing map[string]ModelPricing) error {
 	normalized := make(map[string]ModelPricing, len(pricing))
 	if len(pricing) > MaxCustomModelPricingModels {
@@ -368,8 +372,10 @@ func InstallCustomModelPricing(pricing map[string]ModelPricing) error {
 	}
 
 	modelPricingStateMu.Lock()
-	activeCustomModelPricing = normalized
-	activeModelPricing.Store(buildModelPricingSnapshot(installedModelCatalog, activeCustomModelPricing))
+	if len(normalized) != 0 || len(activeCustomModelPricing) != 0 {
+		activeCustomModelPricing = normalized
+		activeModelPricing.Store(buildModelPricingSnapshot(installedModelCatalog, activeCustomModelPricing))
+	}
 	modelPricingStateMu.Unlock()
 	return nil
 }

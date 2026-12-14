@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +81,7 @@ func TestDefaultAndConfig(t *testing.T) {
 	for _, raw := range []string{
 		`null`, `[]`, `{"enabled":"yes"}`, `{"Enabled":true}`, `{"rules":[{"prefix":"abc","regex":null}]}`, `{"rules":[{"Prefix":"abc"}]}`, `{"words":["line1\nline2"]}`, `{"enabled":null}`, `{"wat":true}`,
 		`{"kinds":{"unknown":true}}`, `{"kinds":{"ip":null}}`,
+		`{"block_kinds":null}`, `{"block_kinds":["WORD","WORD"]}`, `{"block_kinds":["UNKNOWN"]}`, `{"block_kinds":[1]}`,
 		`{"rules":[{"regex":"["}]}`, `{"rules":[{"regex":"a*"}]}`,
 		`{"rules":[{"prefix":"a"}]}`, `{"rules":[{"prefix":"abc","regex":"a"}]}`,
 		`{"rules":[{"kind":"1A","regex":"abc"}]}`, `{"words":[null]}`,
@@ -112,6 +114,8 @@ func TestDefaultAndConfig(t *testing.T) {
 
 func TestBuiltinRules(t *testing.T) {
 	cases := []struct{ name, text, secret string }{
+		{"bank-grouped", "card 4111-1111-1111-1111", "4111"},
+		{"mac-hyphen", "device 02-AB-00-10-20-30", "02-AB"},
 		{"private", "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----", "-----BEGIN"},
 		{"openai", "sk-proj-ABcDef012345678901234567890123456", "sk-proj-"},
 		{"relay", "oc_sk_ABcDef012345678901234567890123456", "oc_sk_"},
@@ -184,6 +188,217 @@ func TestFalsePositives(t *testing.T) {
 		out, err := s.MaskText(text)
 		if err != nil || out != text {
 			t.Errorf("false positive %q -> %q (%v)", text, out, err)
+		}
+	}
+}
+
+/**
+ * @brief 在固定合成语料上统计规则命中、误报及漏报，并校验遮蔽的位置与可还原性。
+ * @param t 测试上下文。
+ */
+func TestMaskAccuracy(t *testing.T) {
+	const learned = "gK7rQ2mT9wZ4"
+	const uuidKey = "sk-6ce1a41b-67f9-4ff2-bac9-26d9b2fc3d60"
+	const fieldValue = "buildTier42Nightly"
+	const bearer = "opaque-token-value"
+	const cookie = "aX28yWHvV9gPk"
+	const masked = "<masked>"
+	placeholder := regexp.MustCompile(`\{\{CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}\}\}`)
+	cases := []struct{ name, text, want string }{
+		{"known-between-han", "请用" + learned + "登录", "请用" + masked + "登录"},
+		{"known-after-han", "请用" + learned, "请用" + masked},
+		{"known-before-han", learned + "是旧值", masked + "是旧值"},
+		{"identifier-prefix", "请用MY_" + learned + "登录", ""},
+		{"identifier-suffix", "请用" + learned + "9登录", ""},
+		{"han-word-boundary", "请用cobalt登录", ""},
+		{"known-username-boundary", "请用oriontester登录", ""},
+		{"bare-lowercase-uuid-key", "Keep " + uuidKey + " private.", "Keep " + masked + " private."},
+		{"slug", "sk-hynix-platinum-p41-review", ""},
+		{"password-starting-with-decimal", "password=3.14159rQ2mT9", "password=" + masked},
+		{"token-starting-with-decimal", "token=1.24abc823fde", "token=" + masked},
+		{"prerelease-version", `"jsonwebtoken": "9.2.0-beta1"`, ""},
+		{"build-version", `"tokenserver": "v2.10.3+build.5"`, ""},
+		{"postrelease-version", `"secretlibrary": "2.10.3.post2"`, ""},
+		{"authorization-prose", "Authorization: Required for authenticated requests", ""},
+		{"authorization-prose-short", "Authorization: Requires authentication.", ""},
+		{"bearer-prose", "Authorization: Bearer tokens are supported", ""},
+		{"cookie-prose", "Cookie: This header stores browser preferences", ""},
+		{"cookie-pair-prose", "Cookie: name=value pairs are separated by semicolons", ""},
+		{"bearer-variable", "Authorization: Bearer ${TOKEN}", ""},
+		{"bearer-placeholder", "Authorization: Bearer <token>", ""},
+		{"curl-bearer-variable", "curl -H \"Authorization: Bearer $" + "{ACCESS_TOKEN}\" https://example.com", ""},
+		{"bearer-lowercase", "Authorization: Bearer qwertyuiopasdfgh", "Authorization: Bearer " + masked},
+		{"curl-bearer", "curl -H 'Authorization: Bearer " + bearer + "' https://example.com", "curl -H 'Authorization: Bearer " + masked + "' https://example.com"},
+		{"curl-bearer-unspaced", "curl -H\"Authorization: Bearer " + bearer + "\" https://example.com", "curl -H\"Authorization: Bearer " + masked + "\" https://example.com"},
+		{"curl-bearer-doc-placeholder", "curl -H \"Authorization: Bearer YOUR_API_KEY\" https://api.example.com/v1/models", ""},
+		{"bearer-doc-placeholder", "Authorization: Bearer ACCESS_TOKEN", ""},
+		{"bearer-doc-placeholder-lower", "Authorization: Bearer your-api-key-here", ""},
+		{"basic-doc-placeholder", "Authorization: Basic base64(user:pass)", ""},
+		{"cookie-doc-placeholder", "Cookie: session=YOUR_SESSION_ID", ""},
+		{"curl-multiple-headers", "curl --header=\"Authorization: Bearer " + bearer + "\" -H 'Cookie: SID = " + cookie + "'", "curl --header=\"Authorization: Bearer " + masked + "\" -H 'Cookie: SID = " + masked + "'"},
+		{"verbose-bearer", "> authorization: Bearer " + bearer + "\r\n> User-Agent: curl", "> authorization: Bearer " + masked + "\r\n> User-Agent: curl"},
+		{"bearer-with-comment", "Authorization: Bearer " + bearer + " # Use only here", "Authorization: Bearer " + masked + " # Use only here"},
+		{"short-bearer", "Authorization: Bearer A9", "Authorization: " + masked},
+		{"authorization-opaque", "Authorization: bX9mQp4zT7", "Authorization: " + masked},
+		{"basic", "Authorization: Basic dGVzdDpzYW1wbGU=", "Authorization: Basic " + masked},
+		{"curl-digest", "curl -H \"Authorization: Digest username=\\\"dummy\\\", response=\\\"decaf0234abc\\\"\"", "curl -H \"Authorization: " + masked + "\""},
+		{"digest", `Authorization: Digest username="dummy", response="decaf0234abc"`, "Authorization: " + masked},
+		{"digest spaced", `Authorization: Digest username = "dummy", response = "decaf0234abc"`, "Authorization: " + masked},
+		{"cookie-pairs", "Cookie: SID = " + cookie + "; session=" + fieldValue, "Cookie: SID = " + masked + "; session=" + masked},
+		{"cookie-value-containing-equals", "Cookie: SID=Z2F0ZXdheQ==", "Cookie: SID=" + masked},
+		{"cookie-variable", "Cookie: SID = $" + "{SESSION}; xsrf = " + cookie, "Cookie: SID = $" + "{SESSION}; xsrf = " + masked},
+		{"set-cookie", "< Set-Cookie: SID = \"" + cookie + "\"; Path=/; Secure; HttpOnly; SameSite=Lax", "< Set-Cookie: SID = \"" + masked + "\"; Path=/; Secure; HttpOnly; SameSite=Lax"},
+		{"set-cookie-expires", "Set-Cookie: SID=; Expires=Wed, 09 Jun 2021 10:18:14 GMT; Path=/; Max-Age=0", ""},
+		{"short-cookie", "Cookie: SID=A9", "Cookie: " + masked},
+		{"prompt-cache-key", "PROMPT_CACHE_KEY=" + fieldValue, ""},
+		{"sort-key", "SORT_KEY=" + fieldValue, ""},
+		{"public-key", "PUBLIC_KEY=" + fieldValue, ""},
+		{"generic-key", "SIGNING_KEY=" + fieldValue, "SIGNING_KEY=" + masked},
+		{"known-ascii-boundary", "Value: " + learned, "Value: " + masked},
+	}
+	cfg := enabled()
+	cfg.Kinds["home"] = true
+	cfg.Words = []string{"cobalt"}
+	cfg.WordsWhole = true
+	var truePositives, trueNegatives, falsePositives, falseNegatives int
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := privacy.NewEngine()
+			seed := newSession(t, engine, "caller", cfg)
+			for _, line := range []string{"password=" + learned, "/home/oriontester/file"} {
+				if got, err := seed.MaskText(line); err != nil || got == line {
+					t.Fatalf("seed %q = %q, %v", line, got, err)
+				}
+			}
+			s := newSession(t, engine, "caller", cfg)
+			got, err := s.MaskText(tc.text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			switch {
+			case want != "" && got != tc.text:
+				truePositives++
+			case want != "":
+				falseNegatives++
+			case got != tc.text:
+				falsePositives++
+			default:
+				trueNegatives++
+			}
+			if want == "" {
+				want = tc.text
+			}
+			if shape := placeholder.ReplaceAllString(got, masked); shape != want {
+				t.Errorf("masked shape = %q, want %q", shape, want)
+			}
+			if restored := s.RestoreText(got); restored != tc.text {
+				t.Errorf("restored = %q, want %q", restored, tc.text)
+			}
+		})
+	}
+	t.Logf("synthetic samples: %d true positives, %d true negatives, %d false positives, %d false negatives", truePositives, trueNegatives, falsePositives, falseNegatives)
+}
+
+/**
+ * @brief 验证鉴权头示例中的凭据可跨轮遮蔽，且字典按 Token 隔离。
+ * @param t 测试上下文。
+ */
+func TestKnownHeaderCredentialsRemainCallerScoped(t *testing.T) {
+	const bearer = "aA79wqP29gH438tj"
+	const sessionCookie = "eFn83DDs5bR4ga"
+	const secondaryCookie = "wP8BzpVujwUP28"
+	const shortCookie = "A9"
+	const first = "Authorization: Bearer " + bearer + "\nCookie: SessionID=" + sessionCookie + "; Second=" + secondaryCookie + "; SID=" + shortCookie
+	const next = "值为" + bearer + "，" + sessionCookie + " 和 " + secondaryCookie + "，状态 " + shortCookie
+
+	engine := privacy.NewEngine()
+	initial := newSession(t, engine, "caller", enabled())
+	masked, err := initial.MaskText(first)
+	if err != nil || masked == first {
+		t.Fatalf("seed was not masked: %q (%v)", masked, err)
+	}
+	if restored := initial.RestoreText(masked); restored != first {
+		t.Fatalf("restored seed = %q, want %q", restored, first)
+	}
+
+	same := newSession(t, engine, "caller", enabled())
+	masked, err = same.MaskText(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{bearer, sessionCookie, secondaryCookie} {
+		if strings.Contains(masked, value) {
+			t.Errorf("same caller leaked %q: %q", value, masked)
+		}
+	}
+	if !strings.HasSuffix(masked, "状态 "+shortCookie) {
+		t.Errorf("same caller masked short value outside a header: %q", masked)
+	}
+	if restored := same.RestoreText(masked); restored != next {
+		t.Fatalf("same caller restored = %q, want %q", restored, next)
+	}
+
+	other := newSession(t, engine, "other", enabled())
+	if got, err := other.MaskText(next); err != nil || got != next {
+		t.Errorf("other caller = %q (%v)", got, err)
+	}
+	if got := other.RestoreText(masked); got != masked {
+		t.Errorf("other caller restored credentials: %q", got)
+	}
+}
+
+/**
+ * @brief 验证正文的历史凭据占位符按调用方复用，新的调用方不继承原值。
+ * @param t 测试上下文。
+ */
+func TestKnownASCIIValueRemainsCallerScoped(t *testing.T) {
+	const credential = "gK7rQ2mT9wZ4"
+	engine := privacy.NewEngine()
+	seed := newSession(t, engine, "caller", enabled())
+	first, err := seed.MaskText("password=" + credential)
+	if err != nil || first == "password="+credential {
+		t.Fatalf("seed = %q, %v", first, err)
+	}
+	const text = "请用" + credential + "登录"
+	same := newSession(t, engine, "caller", enabled())
+	if got, err := same.MaskText(text); err != nil || got != "请用"+strings.TrimPrefix(first, "password=")+"登录" {
+		t.Fatalf("same caller = %q, %v", got, err)
+	}
+	other := newSession(t, engine, "other", enabled())
+	if got, err := other.MaskText(text); err != nil || got != text {
+		t.Fatalf("other caller = %q, %v", got, err)
+	}
+}
+
+/**
+ * @brief 对结构化工具参数保留业务 Key 和依赖版本，并继续遮蔽凭据。
+ * @param t 测试上下文。
+ */
+func TestNamedSecretsPreservePlainKeysAndVersions(t *testing.T) {
+	const body = `{"arguments":{"PROMPT_CACHE_KEY":"buildTier42Nightly","SORT_KEY":"sortTier42Nightly","PUBLIC_KEY":"deviceTier42Nightly","jsonwebtoken":"9.2.0-beta1","SIGNING_KEY":"Qx9s7L3pDf8T","password":"3.14159rQ2mT9"}}`
+	s := newSession(t, privacy.NewEngine(), "named-secret", enabled())
+	masked, err := s.MaskJSON([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, original struct {
+		Arguments map[string]string
+	}
+	if err := json.Unmarshal(masked, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(body), &original); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range original.Arguments {
+		masked := got.Arguments[key]
+		if key == "SIGNING_KEY" || key == "password" {
+			if masked == value || s.RestoreText(masked) != value {
+				t.Errorf("%s = %q; want a restorable placeholder", key, masked)
+			}
+		} else if masked != value {
+			t.Errorf("%s = %q, want %q", key, masked, value)
 		}
 	}
 }
@@ -1017,6 +1232,47 @@ func TestToolResultJSONSyntaxOverlappingURLCredential(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 测量多轮对话中大量短消息的扫描开销，覆盖密钥与个人信息两种策略。
+ * @param b 基准测试上下文。
+ */
+func BenchmarkMaskShortMessages(b *testing.B) {
+	samples := []string{
+		"Inspect build %d for changes to token usage and cache keys in internal/app/proxy.go",
+		"Running go test ./internal/... (attempt %d)",
+		"步骤 %d 完成，继续检查请求参数和错误日志。",
+		"internal/app/proxy.go:%d: request finished in 27ms",
+	}
+	messages := make([]map[string]string, 256)
+	for i := range messages {
+		messages[i] = map[string]string{
+			"role": "user", "content": fmt.Sprintf(samples[i%len(samples)], i),
+		}
+	}
+	body, err := json.Marshal(map[string]any{"messages": messages})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, personal := range []bool{false, true} {
+		b.Run(fmt.Sprintf("personal=%t", personal), func(b *testing.B) {
+			cfg := enabled()
+			cfg.Personal = personal
+			policy, err := privacy.NewPolicy(cfg)
+			if err != nil {
+				b.Fatal(err)
+			}
+			session := privacy.NewEngine().Session("short-messages", policy)
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := session.MaskJSON(body); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkToolResultJSONMask(b *testing.B) {
 	var payload strings.Builder
 	payload.WriteByte('[')
@@ -1118,6 +1374,95 @@ func TestToolResultRawStringMatchesRespectEscapesAndAllowList(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+/**
+ * @brief 普通 data: 文本参与遮蔽和还原，完整的 Base64 数据保持原样。
+ * @param t 测试上下文。
+ */
+func TestDataPrefixInJSON(t *testing.T) {
+	const word = "U2VjcmV0"
+	cfg := enabled()
+	cfg.Words = []string{word}
+	s := newSession(t, privacy.NewEngine(), "data-prefix", cfg)
+	for _, tc := range []struct {
+		text string
+		mask bool
+	}{
+		{"data: " + word, true},
+		{"data:text/plain," + word, true},
+		{"data:image/png;base64," + word + "\nmore text", true},
+		{"data:text/plain;base64,code=" + word, true},
+		{"data:image/png;base64," + word, false},
+		{"data:;base64," + word + "-_==", false},
+	} {
+		body, err := json.Marshal(map[string]string{"content": tc.text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		masked, err := s.MaskJSON(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := gjson.GetBytes(masked, "content").String()
+		if tc.mask && strings.Contains(value, word) || !tc.mask && value != tc.text {
+			t.Errorf("unexpected masking for %q: %q", tc.text, value)
+		}
+		restored, err := s.RestoreJSON(masked)
+		if err != nil || gjson.GetBytes(restored, "content").String() != tc.text {
+			t.Errorf("round trip failed for %q: %s (%v)", tc.text, restored, err)
+		}
+	}
+	file := []byte(`{"input":[{"type":"input_file","file_data":"data:text/plain;BASE64,U2VjcmV0"}]}`)
+	if masked, err := s.MaskJSON(file); err != nil || gjson.GetBytes(masked, "input.0.file_data").Str != "data:text/plain;BASE64,"+word {
+		t.Errorf("encoded file changed: %s (%v)", masked, err)
+	}
+}
+
+/**
+ * @brief 同样的十一位数字在电话、日志、计量及路径语境中应分别判定，已知值也遵守该边界。
+ * @param t 测试上下文。
+ */
+func TestPhoneContext(t *testing.T) {
+	const number = "138" + "00138000"
+	s := newSession(t, privacy.NewEngine(), "phone-context", enabled())
+	for _, template := range []string{
+		"phone no. %s", "Mobile # %s", "phone: %s ms", "手机号是 %s 条", "trace +86 %s",
+		"/phone/%s", "/unknown/%s", "contact=%s", "avoid %s", "电话 %s/备用", "%s message", "%s 元旦前联系",
+		"请拨打 %s 秒接", "https://example.com/?q=%s%%2Cfoo", "%s Ms. Zhang", "%s US",
+	} {
+		text := fmt.Sprintf(template, number)
+		out, err := s.MaskText(text)
+		if err != nil || strings.Contains(out, number) || s.RestoreText(out) != text {
+			t.Errorf("phone was not masked reversibly: %q -> %q (%v)", text, out, err)
+		}
+	}
+	for _, template := range []string{
+		"size %s bytes", "%s ns/op", "took %s ms", "usage: %s tokens", "共 %s 条", "耗时 %s 毫秒", "done %s%%",
+		"cost USD %s", "合计 ￥%s", "trace %s failed", "[req %s]", "session-%s", "批次号 %s",
+		"/api/users/%s/profile", "orderId=%s", "order no. %s", "hotel no. %s", "id_%s",
+	} {
+		text := fmt.Sprintf(template, number)
+		if out, err := s.MaskText(text); err != nil || out != text {
+			t.Errorf("unexpected phone in %q: %q (%v)", text, out, err)
+		}
+	}
+}
+
+/**
+ * @brief 自定义规则的类别名与内置类别同名时，只按自定义表达式命中。
+ * @param t 测试上下文。
+ */
+func TestCustomPhoneRule(t *testing.T) {
+	cfg := privacy.DefaultConfig()
+	cfg.Enabled = true
+	cfg.Rules = []privacy.Rule{{Kind: "PHONE", Regex: `id=(\d{6})`}}
+	s := newSession(t, privacy.NewEngine(), "custom", cfg)
+	const text = "id=123456"
+	out, err := s.MaskText(text)
+	if err != nil || strings.Contains(out, "123456") || s.RestoreText(out) != text {
+		t.Fatalf("custom PHONE rule = %q, %v", out, err)
 	}
 }
 
@@ -1699,6 +2044,221 @@ func TestToolPayloadProtocolNamedFieldsAreUserData(t *testing.T) {
 	restored, err := s.RestoreJSON(masked)
 	if err != nil || string(restored) != string(encoded) {
 		t.Fatalf("tool payload did not restore: %s %v", restored, err)
+	}
+}
+
+/**
+ * @brief 重叠命中和工具字段中的敏感类型同样能阻止外发，预览仍展示脱敏效果。
+ * @param t 测试上下文。
+ */
+func TestBlockKinds(t *testing.T) {
+	t.Parallel()
+	key := "ghp_" + strings.Repeat("Ab14", 9)
+	cfg := enabled()
+	cfg.Words = []string{"project " + key}
+	cfg.Rules = []privacy.Rule{{Kind: "PROJECT", Prefix: "project_"}}
+	cfg.BlockKinds = []string{"API_KEY", "PROJECT"}
+	cfg.Allow = []string{"project_public123"}
+	session := newSession(t, privacy.NewEngine(), "client", cfg)
+	overlap, err := privacy.Preview(cfg, "project "+key+" project_private123 "+key+" project_public123")
+	if err != nil || !slices.Equal(overlap.BlockedKinds, []string{"API_KEY", "PROJECT"}) || len(overlap.Hits) == 0 || overlap.Hits[0].Kind != "WORD" {
+		t.Fatalf("blocking kinds must include hidden matches once in encounter order: %+v %v", overlap, err)
+	}
+	for _, text := range []string{"project " + key, "project_private123"} {
+		if masked, err := session.MaskText(text); !errors.Is(err, privacy.ErrBlocked) || masked != "" {
+			t.Fatalf("expected block, got %q %v", masked, err)
+		}
+		preview, err := privacy.Preview(cfg, text)
+		if err != nil || !preview.Blocked || len(preview.Hits) != 1 || preview.Masked != preview.Hits[0].Placeholder {
+			t.Fatalf("unexpected preview: %+v %v", preview, err)
+		}
+	}
+	for _, body := range []string{
+		fmt.Sprintf(`{"arguments":{"password":%q}}`, key),
+		fmt.Sprintf(`{"messages":[{"role":"tool","content":%q}]}`, fmt.Sprintf(`{"password":%q}`, key)),
+	} {
+		if masked, err := session.MaskJSON([]byte(body)); !errors.Is(err, privacy.ErrBlocked) || len(masked) != 0 {
+			t.Fatalf("expected tool field block, got %s %v", masked, err)
+		}
+	}
+	if masked, err := session.MaskText("project_public123"); err != nil || masked != "project_public123" {
+		t.Fatalf("allowed text changed: %q %v", masked, err)
+	}
+	cfg.Secrets = false
+	if _, err := privacy.NewPolicy(cfg); err == nil {
+		t.Fatal("blocking a kind whose detection is disabled must be rejected")
+	}
+	cfg.Secrets, cfg.Words = true, nil
+	cfg.BlockKinds = []string{"WORD"}
+	if _, err := privacy.NewPolicy(cfg); err == nil {
+		t.Fatal("blocking WORD without words must be rejected")
+	}
+}
+
+/**
+ * @brief 被拦截的请求不提交，前面字段的新映射不进入共享字典，原有映射继续有效。
+ * @param t 测试上下文。
+ */
+func TestBlockedDocumentPreservesOnlyPriorMappings(t *testing.T) {
+	t.Parallel()
+	e := privacy.NewEngine()
+	cfg := enabled()
+	cfg.Words = []string{"forbidden"}
+	cfg.BlockKinds = []string{"WORD"}
+	p, err := privacy.NewPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := e.RequestSession("client", p)
+	const old = "Authorization: Bearer OldCredential981"
+	first, err := seed.MaskText(old)
+	if err != nil || first == old {
+		t.Fatalf("seed = %q %v", first, err)
+	}
+	if err := seed.CommitMappings(nil); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"messages":[{"content":"Cookie: SID=NewCredential248"},{"content":"forbidden"}]}`)
+	if _, err = e.RequestSession("client", p).MaskJSON(body); !errors.Is(err, privacy.ErrBlocked) {
+		t.Fatalf("expected policy rejection, got %v", err)
+	}
+	current := e.RequestSession("client", p)
+	if got, err := current.MaskText("NewCredential248"); err != nil || got != "NewCredential248" || current.RestoreText(first) != old {
+		t.Fatalf("blocked document changed dictionary: %q %v", got, err)
+	}
+	if _, n, _ := e.Stats(); n != 1 {
+		t.Fatalf("retained %d mappings, want only the previous one", n)
+	}
+}
+
+/**
+ * @brief 同一值的并发提交保持一个稳定占位符，重用映射时刷新整个作用域的有效期。
+ * @param t 测试上下文。
+ */
+func TestRequestMappingCommitAndReuse(t *testing.T) {
+	e := privacy.NewEngine()
+	now := time.Now()
+	privacy.SetClock(e, func() time.Time { return now })
+	cfg := enabled()
+	cfg.Words = []string{"forbidden"}
+	cfg.BlockKinds = []string{"WORD"}
+	p, err := privacy.NewPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "Authorization: Bearer SharedValue345"
+	a, b := e.RequestSession("client", p), e.RequestSession("client", p)
+	masked, err := a.MaskText(original)
+	if err != nil || masked == original {
+		t.Fatalf("first scan = %q %v", masked, err)
+	}
+	if got, err := b.MaskText(original); err != nil || got != masked || e.HasMappings("client") {
+		t.Fatalf("uncommitted mappings visible or unstable: %q %v", got, err)
+	}
+	var wg sync.WaitGroup
+	for _, session := range []*privacy.Session{a, b} {
+		wg.Go(func() {
+			if err := session.CommitMappings(nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if _, n, _ := e.Stats(); n != 1 {
+		t.Fatalf("concurrent commits retained %d entries", n)
+	}
+	now = now.Add(23 * time.Hour)
+	next := e.RequestSession("client", p)
+	if got, err := next.MaskText(original); err != nil || got != masked {
+		t.Fatalf("reused mapping = %q %v", got, err)
+	}
+	if err := next.CommitMappings(nil); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if !e.HasMappings("client") || next.RestoreText(masked) != original {
+		t.Fatal("reused mapping expired too early")
+	}
+}
+
+/**
+ * @brief 并发请求按不同类型遮蔽同一新值时都能提交，各自外发的占位符都可还原，字典只保留一个原值。
+ * @param t 测试上下文。
+ */
+func TestConcurrentCommitsOfSameValueWithDifferentKinds(t *testing.T) {
+	t.Parallel()
+	e := privacy.NewEngine()
+	cfg := enabled()
+	cfg.Words = []string{"forbidden"}
+	cfg.BlockKinds = []string{"WORD"}
+	p, err := privacy.NewPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := []string{"密码=Zq81xk92LmNp", "api_key=Zq81xk92LmNp"}
+	sessions := []*privacy.Session{e.RequestSession("client", p), e.RequestSession("client", p)}
+	masked := make([]string, len(texts))
+	for i, text := range texts {
+		if masked[i], err = sessions[i].MaskText(text); err != nil || masked[i] == text {
+			t.Fatalf("mask %q = %q %v", text, masked[i], err)
+		}
+	}
+	if strings.TrimPrefix(masked[0], "密码=") == strings.TrimPrefix(masked[1], "api_key=") {
+		t.Fatalf("expected kind-specific placeholders: %q", masked)
+	}
+	for _, session := range sessions {
+		if err := session.CommitMappings(nil); err != nil {
+			t.Fatalf("concurrent commit rejected: %v", err)
+		}
+	}
+	reader := e.RequestSession("client", p)
+	for i, text := range texts {
+		if got := reader.RestoreText(masked[i]); got != text {
+			t.Fatalf("restore %q = %q", masked[i], got)
+		}
+	}
+	if _, n, _ := e.Stats(); n != 1 {
+		t.Fatalf("retained %d entries, want one value", n)
+	}
+}
+
+/**
+ * @brief 判档只发布实际发送的映射，业务随后被拒绝时不能留下其他入口原值。
+ * @param t 测试上下文。
+ */
+func TestDecisionCommitOnlyIncludesSentValues(t *testing.T) {
+	t.Parallel()
+	e := privacy.NewEngine()
+	cfg := enabled()
+	cfg.Words = []string{"forbidden"}
+	cfg.BlockKinds = []string{"WORD"}
+	p, err := privacy.NewPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := e.RequestSession("client", p)
+	visible, err := request.MaskText("Authorization: Bearer VisibleExample123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := request.MaskText("Cookie: SID=HiddenExample456")
+	if err != nil || hidden == "Cookie: SID=HiddenExample456" {
+		t.Fatalf("business-only credential was not masked: %q %v", hidden, err)
+	}
+	judge := request.DecisionSession()
+	body, err := judge.MaskJSON(fmt.Appendf(nil, `{"content":%q}`, visible))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := judge.CommitMappings(body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.MaskText("forbidden"); !errors.Is(err, privacy.ErrBlocked) {
+		t.Fatalf("business request not blocked: %v", err)
+	}
+	next := e.RequestSession("client", p)
+	if _, n, _ := e.Stats(); n != 1 || next.RestoreText(visible) != "Authorization: Bearer VisibleExample123" || next.RestoreText(hidden) != hidden {
+		t.Fatalf("expected only the decision mapping, found %d", n)
 	}
 }
 

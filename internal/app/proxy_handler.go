@@ -554,6 +554,15 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 	}
 	tokenID, _ := c.Get("token_id")
 	tokenIDInt64, _ := tokenID.(int64)
+	// Prefilled for logs written before the full context below (privacy rejection).
+	reqCtx := &proxyRequestContext{
+		clientModel:    clientModel,
+		clientProtocol: clientProtocol,
+		isStreaming:    isStreaming,
+		tokenID:        tokenIDInt64,
+		clientIP:       c.ClientIP(),
+		startTime:      startTime,
+	}
 	localCountTokensLog := func(reason string) *model.LogEntry {
 		return &model.LogEntry{
 			Time:           model.JSONTime{Time: startTime},
@@ -562,6 +571,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 			ClientProtocol: string(clientProtocol),
 			ClientIP:       c.ClientIP(),
 			Message:        "local: " + reason,
+			PrivacyMaskNS:  reqCtx.takePrivacyMaskNS(),
 		}
 	}
 
@@ -572,10 +582,10 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		if !s.tokenModelAllowed(tokenHashStr, incoming.authorizationModel()) {
 			// This exit precedes the shared masking below; mask here too so the local
 			// estimate and its debug record match the other count_tokens fallbacks.
-			masked, errMask := maskPrivacyBody(s.privacySession(c), all, c.Request.Header.Get("Content-Type"))
+			reqCtx.privacySession = s.privacySession(c)
+			masked, errMask := maskPrivacyBody(reqCtx.privacySession, all, c.Request.Header.Get("Content-Type"))
 			if errMask != nil {
-				s.privacyStats.blocked.Add(1)
-				writeLocalProxyError(c, http.StatusBadRequest, errPrivacyMasking.Error())
+				writeLocalProxyError(c, http.StatusBadRequest, s.rejectPrivacyRequest(reqCtx, errMask).Error())
 				return
 			}
 			s.handleLocalCountTokens(c, masked, localCountTokensLog("model restricted"))
@@ -662,10 +672,10 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		}
 	}
 
-	var reqCtx *proxyRequestContext
 	var replayWriter *cursorResponsesReplayWriter
 	var privacyOutput *privacyResponseWriter
 	privacySession := s.privacySession(c)
+	reqCtx.privacySession = privacySession
 	beforePrivacy := all
 	all, err = maskPrivacyBody(privacySession, beforePrivacy, c.Request.Header.Get("Content-Type"))
 	if err == nil && clientProtocol == protocol.Anthropic && !bytes.Equal(all, beforePrivacy) {
@@ -677,8 +687,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 	// originalReasoningBody only feeds local turn classification and never
 	// leaves the process, so it is not masked.
 	if err != nil {
-		s.privacyStats.blocked.Add(1)
-		writeLocalProxyError(c, http.StatusBadRequest, errPrivacyMasking.Error())
+		writeLocalProxyError(c, http.StatusBadRequest, s.rejectPrivacyRequest(reqCtx, err).Error())
 		return
 	}
 	if cursorToolReplayCandidate != nil {
@@ -692,11 +701,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 			if finishErr := privacyOutput.Finish(); finishErr != nil {
 				log.Print("[WARN] privacy response restoration failed")
 			}
-			var requestID int64
-			if reqCtx != nil {
-				requestID = reqCtx.activeReqID
-			}
-			s.privacyStats.finish(privacyOutput, requestID)
+			s.privacyStats.finish(privacyOutput, reqCtx.activeReqID)
 		}()
 	}
 
@@ -739,7 +744,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 			writeLocalProxyError(c, status, detail.Message)
 			return
 		}
-		s.AddLogAsync(&model.LogEntry{
+		s.addProxyLog(reqCtx, &model.LogEntry{
 			Time:           model.JSONTime{Time: time.Now()},
 			Model:          clientModel,
 			LogSource:      model.LogSourceProxy,
@@ -816,7 +821,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		}
 	}
 
-	reqCtx = &proxyRequestContext{
+	*reqCtx = proxyRequestContext{
 		clientModel:    clientModel,
 		originalModel:  originalModel,
 		requestedModel: incoming.requestedModel,
@@ -834,6 +839,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		clientIP:       c.ClientIP(),
 		startTime:      startTime,
 		thinkingEffort: thinkingEffort,
+		privacySession: privacySession,
 
 		sessionAffinityKey: sessionAffinityKey,
 		sessionAffinity:    sessionAffinity,
@@ -847,8 +853,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 	if len(reqCtx.responsesReplayBody) > 0 {
 		reqCtx.responsesReplayBody, err = privacySession.MaskJSON(reqCtx.responsesReplayBody)
 		if err != nil {
-			s.privacyStats.blocked.Add(1)
-			writeLocalProxyError(c, http.StatusBadRequest, errPrivacyMasking.Error())
+			writeLocalProxyError(c, http.StatusBadRequest, s.rejectPrivacyRequest(reqCtx, err).Error())
 			return
 		}
 	}
@@ -1340,7 +1345,7 @@ func (s *Server) writeFinalProxyResponse(
 	skipLog := lastResult != nil && (lastResult.isClientCanceled || finalStatus == http.StatusBadRequest)
 	skipLog = skipLog || (candidateCount <= 1 && (lastResult == nil || lastResult.zaiLocalPlanKind == ""))
 	if !skipLog {
-		s.AddLogAsync(&model.LogEntry{
+		s.addProxyLog(reqCtx, &model.LogEntry{
 			Time:           model.JSONTime{Time: reqCtx.startTime},
 			Model:          reqCtx.requestLogModel(),
 			LogSource:      model.LogSourceProxy,

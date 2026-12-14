@@ -11,6 +11,7 @@ import (
 )
 
 func TestGetChannelSuccessRates_IgnoresClientNoise(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 
@@ -72,6 +73,7 @@ func TestGetChannelSuccessRates_IgnoresClientNoise(t *testing.T) {
 }
 
 func TestGetChannelSuccessRates_NoEligibleResults(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 

@@ -460,13 +460,43 @@ func surrogateEscape(raw string) bool {
 	}
 }
 
+/**
+ * @brief 判断整个字段是否为应原样保留的 Base64 Data URL
+ * @param text 已解码的 JSON 字符串
+ * @return 使用 Base64 媒体标记及标准或 URL-safe 编码字符时为 true
+ * @details 参照 Magpie 5eba324；只验证字符边界，避免为媒体正文分配解码缓冲区
+ */
+func isBase64DataURL(text string) bool {
+	const prefix = "data:"
+	if len(text) < len(prefix) || !strings.EqualFold(text[:len(prefix)], prefix) {
+		return false
+	}
+	header, payload, hasComma := strings.Cut(text[len(prefix):], ",")
+	encoding := strings.LastIndexByte(header, ';')
+	if !hasComma || encoding < 0 || !strings.EqualFold(header[encoding:], ";base64") {
+		return false
+	}
+	unpadded := strings.TrimRight(payload, "=")
+	return len(payload)-len(unpadded) <= 2 &&
+		strings.Trim(header[:encoding], alnum+"!#$&^_.+-/;=") == "" &&
+		strings.Trim(unpadded, alnum+"+/_-") == ""
+}
+
+/**
+ * @brief 在协议结构内处理可遮蔽或还原的 JSON 字符串
+ * @param value 当前字符串值
+ * @param restore 是否还原占位符
+ * @param ctx 从外层协议和工具负载继承的语义
+ * @param p 当前文档的替换记录
+ * @return 匹配、遍历或替换失败时返回错误；成功返回 nil
+ */
 func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, p *jsonPatcher) error {
 	if s == nil {
 		return nil // Only signed reasoning needs processing during replay.
 	}
 	item := JSONString(value)
 	value.Str = item
-	if strings.HasPrefix(item, "data:") || ctx.definition && ctx.key != "description" {
+	if ctx.definition && ctx.key != "description" || isBase64DataURL(item) {
 		return nil
 	}
 	if restore && !responseMarker.MatchString(item) {
@@ -495,10 +525,8 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 		}
 	case restore:
 		out = s.restore(item, arguments)
-	case ctx.data && s.policy.namedSecret(ctx.key, item):
-		out, err = s.apply(item, []match{{0, len(item), "SECRET", "", false}})
 	default:
-		out, err = s.maskText(item)
+		out, err = s.maskText(item, ctx.data && s.policy.namedSecret(ctx.key, item))
 	}
 	if err != nil || out == value.Str {
 		return err
@@ -542,6 +570,11 @@ func (s *Session) maskToolResult(text string) (string, error) {
 			return "", err
 		}
 		candidates = append(candidates, known...)
+	}
+	for _, m := range candidates {
+		if slices.Contains(s.policy.config.BlockKinds, m.kind) {
+			return "", ErrBlocked
+		}
 	}
 	selected := s.selectJSONMatches(text, candidates)
 	if len(selected) > maxMatches {

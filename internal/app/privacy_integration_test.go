@@ -17,6 +17,7 @@ import (
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
+	"ccLoad/internal/protocol"
 
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
@@ -197,6 +198,80 @@ func TestPrivacyProxyMasksURLCredentials(t *testing.T) {
 				t.Errorf("upstream content shape = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+/**
+ * @brief 验证普通消息与非流式回复里的 data: 文本能完整遮蔽和还原。
+ * @param t 测试上下文。
+ */
+func TestPrivacyProxyDataPrefixInPlainText(t *testing.T) {
+	t.Parallel()
+	const message = "data: private-chat-note"
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		content := gjson.GetBytes(body, "messages.0.content")
+		if !strings.HasPrefix(content.Str, "data: {{CCLOAD_WORD_") || strings.Contains(content.Str, "private-chat-note") {
+			t.Errorf("upstream chat content = %q, want masked data: text", content.Str)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"id":"chat-data-prefix","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":%s},"finish_reason":"stop"}]}`, content.Raw)
+	}))
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-data-text", models: "gpt-test"}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["private-chat-note"]}`})
+	response := privacyRequest(t, env, "/v1/chat/completions", map[string]any{
+		"model": "gpt-test", "messages": []any{map[string]string{"role": "user", "content": message}},
+	})
+	if got := gjson.GetBytes(response.Body.Bytes(), "choices.0.message.content").Str; response.Code != http.StatusOK || got != message {
+		t.Fatalf("status=%d content=%q, want %q: %s", response.Code, got, message, response.Body.String())
+	}
+}
+
+/**
+ * @brief 验证工具回传的 SSE 文本仍遮蔽，且可在流式回复中还原。
+ * @param t 测试上下文。
+ */
+func TestPrivacyProxyDataPrefixInToolOutput(t *testing.T) {
+	t.Parallel()
+	const secret = "ghp_" + "DataPrefixTest1234567890ABCDEF01"
+	const output = `data: {"result":"` + secret + `"}` + "\n\n"
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		content := gjson.GetBytes(body, "messages.2.content")
+		payload, hasPrefix := strings.CutPrefix(content.Str, "data: ")
+		if !hasPrefix || !gjson.Valid(payload) || !strings.HasPrefix(gjson.Get(payload, "result").Str, "{{CCLOAD_API_KEY_") || strings.Contains(content.Str, secret) {
+			t.Errorf("upstream tool output = %q, want masked data: text", content.Str)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%s}}]}\n\n", content.Raw)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-data-tool", models: "gpt-test"}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true}`})
+	response := privacyRequest(t, env, "/v1/chat/completions", map[string]any{
+		"model": "gpt-test", "stream": true, "messages": []any{
+			map[string]string{"role": "user", "content": "Read the log"},
+			map[string]any{"role": "assistant", "tool_calls": []any{
+				map[string]any{"id": "call_read", "type": "function", "function": map[string]string{"name": "read", "arguments": "{}"}},
+			}},
+			map[string]string{"role": "tool", "tool_call_id": "call_read", "content": output},
+		},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var content strings.Builder
+	for _, event := range privacyOutputTestEvents(t, response.Body.String()) {
+		content.WriteString(event.Get("choices.0.delta.content").Str)
+	}
+	if got := content.String(); got != output {
+		t.Fatalf("stream content = %q, want %q", got, output)
 	}
 }
 
@@ -460,7 +535,7 @@ func TestPrivacyProxyResponsesWebsocket(t *testing.T) {
 			} else {
 				upstreamURL = newTestHTTPServer(t, handler).URL
 			}
-			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-ws", upstreamProtocol: "codex", websockets: native, models: "gpt-test", authType: model.AuthTypeCodexOAuth, oauthCredential: codexProxyTestCredential(t, "at-private", "rt-private", "account-private")}}, map[int]string{0: upstreamURL}, map[string]string{privacySettingKey: `{"enabled":true}`})
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-ws", upstreamProtocol: "codex", websockets: native, models: "gpt-test", authType: model.AuthTypeCodexOAuth, oauthCredential: codexProxyTestCredential(t, "at-private", "rt-private", "account-private")}}, map[int]string{0: upstreamURL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["unused-blocked-word"],"block_kinds":["WORD"]}`})
 			conn := dialResponsesWebsocket(t, env.engine)
 			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
@@ -540,13 +615,17 @@ func TestPrivacyProxyChannelRulesAndDisableRestore(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证判档与业务各自记录扫描时间，运行统计累计两次扫描并合并同一敏感值。
+ * @param t 测试上下文。
+ */
 func TestPrivacyAutomaticReasoningRequestIsMasked(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-proj-judge1234567890abcdefghijkl"
 	judge := newReasoningAutoJudge(t, "high")
 	business := newReasoningAutoBusiness(t)
 	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{name: "private-business", models: "gpt-5.6-sol"}}, []string{business.server.URL})
-	if w := batchUpdateSetting(t, env.server, privacySettingKey, `{"enabled":true}`); w.Code != 200 {
+	if w := batchUpdateSetting(t, env.server, privacySettingKey, `{"enabled":true,"words":["unused-blocked-word"],"block_kinds":["WORD"]}`); w.Code != http.StatusOK {
 		t.Fatal(w.Body.String())
 	}
 	response := privacyRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("Investigate the production incident using "+secret))
@@ -557,8 +636,75 @@ func TestPrivacyAutomaticReasoningRequestIsMasked(t *testing.T) {
 	if len(requests) != 1 || strings.Contains(requests[0].Conversation, secret) || !strings.Contains(requests[0].Conversation, "{{CCLOAD_") {
 		t.Fatalf("judge request was not masked: %+v", requests)
 	}
-	if decision := waitForDecisionLog(t, env); decision.PrivacyMasked == nil || decision.PrivacyMasked.Secret != 1 {
-		t.Fatalf("decision log privacy counts=%+v, want secret 1", decision.PrivacyMasked)
+	var scanNS int64
+	var hasDecisionLog bool
+	for _, entry := range waitForProxyLogs(t, env, 2) {
+		hasDecisionLog = hasDecisionLog || entry.ClientProtocol == string(protocol.SystemOne)
+		if entry.PrivacyMasked == nil || entry.PrivacyMasked.Secret != 1 {
+			t.Fatalf("%s log privacy counts=%+v, want secret 1", entry.ClientProtocol, entry.PrivacyMasked)
+		}
+		if entry.PrivacyMaskNS <= 0 {
+			t.Errorf("%s log missing scan duration", entry.ClientProtocol)
+		}
+		scanNS += entry.PrivacyMaskNS
+	}
+	if !hasDecisionLog {
+		t.Fatal("missing System One decision log")
+	}
+	metrics := readPrivacyRuntime(t, env.server)
+	if metrics.MaskAvgNs != uint64(scanNS) {
+		t.Fatalf("runtime scan duration=%d, want sum of decision and business logs %d", metrics.MaskAvgNs, scanNS)
+	}
+	if metrics.MaskedRequests != 1 || metrics.MaskedSecret != 1 {
+		t.Fatalf("runtime metrics=%+v, want one masked request with one distinct secret", metrics)
+	}
+}
+
+/**
+ * @brief 判定渠道规则命中隐私拦截时，直接沿用业务请求的默认思考等级。
+ * @param t 测试上下文。
+ */
+func TestPrivacyAutomaticReasoningBlockFallsBack(t *testing.T) {
+	t.Parallel()
+	const blockedWord = "blocked-decision-note"
+	first := newReasoningAutoJudge(t)
+	second := newReasoningAutoJudge(t, "high")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, first.server.URL, []testChannel{
+		{name: "private-business", models: "gpt-5.6-sol"},
+		{name: "second-judge", authType: model.AuthTypeSystemOne, models: "judge", apiKey: "sk-judge", priority: 10},
+	}, []string{business.server.URL, second.server.URL})
+	if w := batchUpdateSetting(t, env.server, privacySettingKey, `{"enabled":true,"words":["`+blockedWord+`"],"block_kinds":["WORD"]}`); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	ctx := context.Background()
+	cfg, err := env.store.GetConfig(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Priority = 20
+	cfg.CustomRequestRules = &model.CustomRequestRules{Body: []model.CustomBodyRule{{
+		Action: model.RuleActionOverride, Path: "diagnostic", Value: json.RawMessage(`"` + blockedWord + `"`),
+	}}}
+	if _, err = env.store.UpdateConfig(ctx, cfg.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	env.server.InvalidateChannelListCache()
+
+	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("Investigate the production incident."), nil)
+	if firstCalls, secondCalls := len(first.snapshot()), len(second.snapshot()); firstCalls != 0 || secondCalls != 0 {
+		t.Fatalf("decision requests: first=%d second=%d, want 0 each", firstCalls, secondCalls)
+	}
+	if requests := business.snapshot(); len(requests) != 1 || gjson.GetBytes(requests[0], "reasoning_effort").Exists() {
+		t.Fatalf("expected one business request using the default reasoning effort: %q", requests)
+	}
+	entry := waitForProxyLogs(t, env, 1)[0]
+	if decision := entry.ReasoningDecision; decision == nil || decision.Status != "fallback" || decision.Reason != "privacy_blocked" {
+		t.Fatalf("business log decision=%+v, want privacy_blocked fallback", decision)
+	}
+	// The business request was sent, so the decision's internal block is not a blocked request.
+	if metrics := readPrivacyRuntime(t, env.server); metrics.BlockedRequests != 0 {
+		t.Fatalf("runtime blocked requests=%d, want 0", metrics.BlockedRequests)
 	}
 }
 
@@ -919,6 +1065,9 @@ func TestPrivacyLogRecordsMaskedCounts(t *testing.T) {
 	}
 	var masked, plain int
 	for _, entry := range waitForProxyLogs(t, env, 2) {
+		if entry.PrivacyMaskNS <= 0 {
+			t.Fatal("missing scan duration for completed request")
+		}
 		switch {
 		case entry.PrivacyMasked == nil:
 			plain++
@@ -951,7 +1100,12 @@ func TestPrivacyLogCountsEachAttemptWithoutInflation(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	statuses := map[int]bool{}
+	var scanNS int64
 	for _, entry := range waitForProxyLogs(t, env, 2) {
+		if entry.PrivacyMaskNS <= 0 {
+			t.Fatalf("missing scan duration for attempt %d", entry.StatusCode)
+		}
+		scanNS += entry.PrivacyMaskNS
 		statuses[entry.StatusCode] = true
 		if entry.PrivacyMasked == nil || *entry.PrivacyMasked != (privacy.Counts{Secret: 1}) {
 			t.Fatalf("status %d privacy counts=%+v, want secret 1", entry.StatusCode, entry.PrivacyMasked)
@@ -961,7 +1115,7 @@ func TestPrivacyLogCountsEachAttemptWithoutInflation(t *testing.T) {
 		t.Fatalf("attempt statuses=%v, want 500 and 200", statuses)
 	}
 	metrics := readPrivacyRuntime(t, env.server)
-	if !metrics.Enabled || metrics.MaskedRequests != 1 || metrics.MaskedSecret != 1 || metrics.BlockedRequests != 0 || metrics.MaskAvgNs == 0 ||
+	if !metrics.Enabled || metrics.MaskedRequests != 1 || metrics.MaskedSecret != 1 || metrics.BlockedRequests != 0 || metrics.MaskAvgNs != uint64(scanNS) ||
 		metrics.DictionaryScopes != 1 || metrics.DictionaryEntries != 1 || metrics.DictionaryBytes <= 0 {
 		t.Fatalf("privacy runtime metrics=%+v, want one masked request with one secret", metrics)
 	}
@@ -1041,6 +1195,78 @@ func readPrivacyRuntime(t *testing.T, srv *Server) privacyRuntimeMetrics {
 	return metrics
 }
 
+/**
+ * @brief 全局开关热更新时验证不同令牌的有效策略，拦截不能发往上游或泄露原文。
+ * @param t 测试上下文。
+ */
+func TestPrivacyTokenPolicyAndBlocking(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	upstream := privacyCompletionServer(t, func() int {
+		calls.Add(1)
+		return http.StatusOK
+	})
+	env := setupProxyTestEnv(t, []testChannel{{name: "token-policy", upstreamProtocol: "openai", models: "gpt-privacy"}}, map[int]string{0: upstream.URL})
+	modes := []string{model.TokenPrivacyModeInherit, model.TokenPrivacyModeOn, model.TokenPrivacyModeOff}
+	for _, mode := range modes {
+		token := &model.AuthToken{Token: model.HashToken("privacy-client-" + mode), Description: "client-" + mode, IsActive: true, PrivacyMode: mode}
+		if err := env.store.CreateAuthToken(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := env.server.authService.ReloadAuthTokens(); err != nil {
+		t.Fatal(err)
+	}
+	body := json.RawMessage(`{"model":"gpt-privacy","messages":[{"role":"user","content":"private-project"}]}`)
+	for _, enabled := range []bool{false, true} {
+		config := fmt.Sprintf(`{"enabled":%t,"words":["private-project"],"block_kinds":["WORD"]}`, enabled)
+		if w := batchUpdateSetting(t, env.server, privacySettingKey, config); w.Code != http.StatusOK {
+			t.Fatal(w.Body.String())
+		}
+		for _, mode := range modes {
+			before := calls.Load()
+			w := doProxyRequest(t, env.engine, "/v1/chat/completions", body, map[string]string{"Authorization": "Bearer privacy-client-" + mode})
+			if mode == model.TokenPrivacyModeOn || mode == model.TokenPrivacyModeInherit && enabled {
+				message := gjson.GetBytes(w.Body.Bytes(), "error").Str
+				if w.Code != http.StatusBadRequest || message != privacy.ErrBlocked.Error() || calls.Load() != before {
+					t.Fatalf("enabled=%t mode=%q, expected local block, got %d %s", enabled, mode, w.Code, w.Body)
+				}
+			} else if w.Code != http.StatusOK || calls.Load() != before+1 {
+				t.Fatalf("enabled=%t mode=%q, expected forwarding, got %d %s", enabled, mode, w.Code, w.Body)
+			}
+		}
+	}
+	if metrics := readPrivacyRuntime(t, env.server); metrics.BlockedRequests != 3 || metrics.MaskedRequests != 0 {
+		t.Fatalf("unexpected privacy metrics: %+v", metrics)
+	}
+}
+
+/**
+ * @brief 渠道规则注入敏感值而导致拦截时，入口遮蔽的值不留在字典。
+ * @param t 测试上下文。
+ */
+func TestPrivacyBlocksInjectedBody(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	upstream := privacyCompletionServer(t, func() int {
+		calls.Add(1)
+		return http.StatusOK
+	})
+	rules := &model.CustomRequestRules{Body: []model.CustomBodyRule{{Action: model.RuleActionOverride, Path: "messages.0.content", Value: json.RawMessage(`"private-project"`)}}}
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "injected", models: "gpt-privacy", customRequestRules: rules}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["private-project"],"block_kinds":["WORD"]}`})
+	const secret = "sk-proj-" + "testFixture0123456789ABCDEFG"
+	w := privacyRequest(t, env, "/v1/chat/completions", json.RawMessage(`{"model":"gpt-privacy","messages":[{"role":"user","content":"use `+secret+`"}]}`))
+	if w.Code != http.StatusBadRequest || gjson.GetBytes(w.Body.Bytes(), "error").Str != privacy.ErrBlocked.Error() || calls.Load() != 0 {
+		t.Fatalf("status=%d upstream calls=%d body=%s", w.Code, calls.Load(), w.Body)
+	}
+	if metrics := readPrivacyRuntime(t, env.server); metrics.BlockedRequests != 1 || metrics.DictionaryEntries != 0 {
+		t.Fatalf("expected one block and an empty dictionary, got %+v", metrics)
+	}
+	if entry := waitForProxyLogs(t, env, 1)[0]; entry.StatusCode != http.StatusBadRequest || entry.ChannelID != 0 || entry.PrivacyMaskNS <= 0 || entry.Model != "gpt-privacy" {
+		t.Fatalf("blocked request log=%+v, want channel-free 400 with scan time", entry)
+	}
+}
+
 func TestPrivacyRuntimeCountsBlockedRequests(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -1059,5 +1285,8 @@ func TestPrivacyRuntimeCountsBlockedRequests(t *testing.T) {
 	}
 	if metrics := readPrivacyRuntime(t, env.server); metrics.BlockedRequests != 1 || metrics.MaskedRequests != 0 || metrics.MaskAvgNs != 0 {
 		t.Fatalf("privacy runtime metrics=%+v, want one blocked and no masked or timed request", metrics)
+	}
+	if entry := waitForProxyLogs(t, env, 1)[0]; entry.StatusCode != http.StatusBadRequest || entry.ChannelID != 0 || entry.Model != "gpt-test" {
+		t.Fatalf("blocked request log=%+v, want channel-free 400", entry)
 	}
 }

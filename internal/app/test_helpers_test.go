@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -28,8 +29,6 @@ import (
 	"ccLoad/internal/loomyauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
-	"ccLoad/internal/protocol"
-	protocolbuiltin "ccLoad/internal/protocol/builtin"
 	"ccLoad/internal/qoderauth"
 	"ccLoad/internal/storage"
 	"ccLoad/internal/testutil"
@@ -39,7 +38,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // 固定第一方与第三方 target，覆盖 API Key 认证边界和 Haiku helper 的窄 CCH 策略。
@@ -163,7 +161,6 @@ var (
 )
 
 func init() {
-	authPasswordHashCost = bcrypt.MinCost
 	util.SetModelsFetcherHTTPClientForTesting(sharedTestHTTPClient)
 }
 
@@ -214,12 +211,12 @@ func dispatchTestHTTPRequest(req *http.Request) (*http.Response, error) {
 	// 与真实 net/http 一致：请求 context 被 WithCancelCause 取消时，传输层向调用方
 	// 暴露的是 cause 本身而不是 context.Canceled。管理端手动中断依赖这条语义走网络故障
 	// 分类，harness 若在这里退化成 ctx.Err() 就会把中断测成客户端取消。
-	go func() {
-		<-req.Context().Done()
+	stopAbort := context.AfterFunc(req.Context(), func() {
 		rw.abort(context.Cause(req.Context()))
-	}()
+	})
 
 	go func() {
+		defer stopAbort()
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				rw.finish(fmt.Errorf("test upstream panic: %v", recovered))
@@ -476,13 +473,86 @@ func newInMemoryServerWithCustomStore(t testing.TB, wrap func(storage.Store) sto
 	return newInMemoryServerCore(t, nil, wrap)
 }
 
+/**
+ * @brief 建服务前写入数据库的调试日志开关
+ * @details 启动时的调试日志清理按数据库开关异步清空 debug_logs；只改内存缓存时，
+ * 高负载下清理可能晚于测试写入而删掉调试日志，读取落库调试日志的测试须用此设置建服务。
+ */
+var debugLogEnabledSettings = map[string]string{"debug_log_enabled": "true"}
+
 func newInMemoryServerWithSettings(t testing.TB, settings map[string]string) *Server {
 	return newInMemoryServerCore(t, settings, nil)
 }
 
+/**
+ * @brief 缓存进程内 SQLite 空库快照的默认设置，供各服务复制。
+ */
+var initialTestSettings = sync.OnceValues(func() ([]*model.SystemSetting, error) {
+	store, err := storage.CreateSQLiteStore(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = store.Close() }()
+	return store.ListAllSettings(context.Background())
+})
+
+/**
+ * @brief 各测试只读共享内置协议转换器，覆盖转换器的测试单独建立注册表。
+ */
+var testProtocolRegistry = newProtocolRegistry()
+
+/**
+ * @brief 创建独立测试服务，配置覆写和自定义存储仍走完整启动查询。
+ * @param t 测试上下文。
+ * @param settings 启动前写入的配置。
+ * @param wrapStore 启动前安装的存储包装。
+ * @return 由测试清理函数关闭的服务。
+ */
 func newInMemoryServerCore(t testing.TB, settings map[string]string, wrapStore func(storage.Store) storage.Store) *Server {
 	t.Helper()
+	cs := newInMemoryTestConfig(t, settings, wrapStore)
+	srv := newServer(cs, testLogBatchTimeout)
+	closeUpstreamHTTPClient(srv.client)
+	closeUpstreamHTTPClient(srv.antigravityClient)
+	srv.client = newTestHTTPClient()
+	srv.antigravityClient = newTestHTTPClient()
+	cleanupTestServer(t, srv)
+	return srv
+}
 
+/**
+ * @brief 测试保留异步日志落库，缩短批量写入的等待时间。
+ */
+const testLogBatchTimeout = 20 * time.Millisecond
+
+/**
+ * @brief 在独立空库上运行代理请求，省去管理端登录、历史恢复与定时维护。
+ * @param t 负责服务清理的测试。
+ * @param settings 构造代理前写入的配置。
+ * @return 启用真实认证、日志、计费及额度更新的代理实例。
+ */
+func newProxyTestServer(t testing.TB, settings map[string]string) *Server {
+	t.Helper()
+	cs := newInMemoryTestConfig(t, settings, nil)
+	loadStartupSettings(cs)
+	client := newTestHTTPClient()
+	srv := newProxyServer(cs, loadServerRuntimeConfig(cs), client, client, testLogBatchTimeout)
+	srv.protocolRegistry = testProtocolRegistry
+	srv.authService = NewAuthService(os.Getenv("CCLOAD_PASS"), nil, cs.store, cs)
+	srv.startProxyWorkers()
+	cleanupTestServer(t, srv)
+	return srv
+}
+
+/**
+ * @brief 创建独立测试库并按启动条件准备设置。
+ * @param t 测试上下文。
+ * @param settings 建服务之前持久化的配置。
+ * @param wrapStore 可选的存储包装器，先于所有后台任务安装。
+ * @return 绑定内存库的配置服务，存储随服务关闭。
+ */
+func newInMemoryTestConfig(t testing.TB, settings map[string]string, wrapStore func(storage.Store) storage.Store) *ConfigService {
+	t.Helper()
 	store, err := storage.CreateSQLiteStore(":memory:")
 	if err != nil {
 		t.Fatalf("CreateSQLiteStore failed: %v", err)
@@ -494,29 +564,39 @@ func newInMemoryServerCore(t testing.TB, settings map[string]string, wrapStore f
 		}
 	}
 
-	var serverStore storage.Store
 	if wrapStore != nil {
-		serverStore = wrapStore(store)
-	} else {
-		serverStore = store
+		store = wrapStore(store)
 	}
-	// Keep asynchronous persistence while avoiding the production batching wait.
-	srv := newServer(serverStore, 20*time.Millisecond)
-	closeUpstreamHTTPClient(srv.client)
-	closeUpstreamHTTPClient(srv.antigravityClient)
-	testClient := newTestHTTPClient()
-	srv.client = testClient
-	srv.antigravityClient = testClient
+	cs := NewConfigService(store)
+	if len(settings) == 0 && wrapStore == nil {
+		defaults, err := initialTestSettings()
+		if err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		for _, setting := range defaults {
+			value := *setting
+			cs.cache[setting.Key] = &value
+		}
+		cs.loaded = true
+	}
+	return cs
+}
+
+/**
+ * @brief 注册服务关闭流程，等待异步写入完成后关闭测试库。
+ * @param t 拥有服务的测试。
+ * @param srv 由测试独占的服务。
+ */
+func cleanupTestServer(t testing.TB, srv *Server) {
+	t.Helper()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(ctx); err != nil {
 			t.Errorf("Server.Shutdown failed: %v", err)
 		}
-		// store.Close() 已在 srv.Shutdown 内部调用，无需重复关闭
 	})
-
-	return srv
 }
 
 func newRequest(method, target string, body io.Reader) *http.Request {
@@ -696,9 +776,7 @@ func newTestServer(s *Server) *Server {
 		s.privacyPolicy.Store(policy)
 	}
 	if s.protocolRegistry == nil {
-		reg := protocol.NewRegistry()
-		protocolbuiltin.Register(reg)
-		s.protocolRegistry = reg
+		s.protocolRegistry = testProtocolRegistry
 	}
 	if s.sessionAffinity == nil {
 		s.sessionAffinity = newSessionAffinityStore()

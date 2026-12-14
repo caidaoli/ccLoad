@@ -38,6 +38,7 @@ func openTestDB(t *testing.T) *sql.DB {
 
 // TestMigrate_SQLite_BackfillsOAuthQuotaLedgerWithLegacyBaseline 走真实的重开库迁移路径。
 func TestMigrate_SQLite_BackfillsOAuthQuotaLedgerWithLegacyBaseline(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ledger.db")
 	store, err := createSQLiteStore(path)
@@ -198,6 +199,7 @@ func TestMigrate_SQLite_BackfillsOAuthQuotaLedgerWithLegacyBaseline(t *testing.T
 }
 
 func TestMigrateDailyChannelChecks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		hours            string
 		minutes, enabled int
@@ -206,6 +208,7 @@ func TestMigrateDailyChannelChecks(t *testing.T) {
 		{"0.51", 31, 1}, {"48", 1440, 1}, {"0", 300, 0},
 	} {
 		t.Run(tc.hours, func(t *testing.T) {
+			t.Parallel()
 			db, ctx := openTestDB(t), context.Background()
 			// Start with an actual legacy table, before the new columns exist.
 			_, err := db.ExecContext(ctx, `CREATE TABLE channels (
@@ -306,6 +309,7 @@ func TestMigrateSQLiteReachabilityAndModelRestrictionDefaults(t *testing.T) {
 }
 
 func TestMigrate_SQLite_AddsProtocolTransformModeWithAutoDefault(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `
@@ -386,6 +390,7 @@ https://example.com/v1/messages#', 'codex', 1, 1)
 }
 
 func TestMigrate_SQLite_RenamesLegacyCodexCredentialToOAuthCredential(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `
@@ -435,6 +440,7 @@ func TestMigrate_SQLite_RenamesLegacyCodexCredentialToOAuthCredential(t *testing
 }
 
 func TestMigrate_SQLite_FullFlow(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -490,6 +496,7 @@ func TestMigrate_SQLite_FullFlow(t *testing.T) {
 }
 
 func TestMigrate_SQLite_AntigravitySensitiveWordsDefault(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	const wantDefault = `["API","proxy","Claude","Anthropic"]`
@@ -555,6 +562,7 @@ func TestMigrate_SQLite_AntigravitySensitiveWordsDefault(t *testing.T) {
 }
 
 func TestMigrate_SQLite_RaisedDefaultsMigrateUntouchedValues(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -592,6 +600,7 @@ func TestMigrate_SQLite_RaisedDefaultsMigrateUntouchedValues(t *testing.T) {
 }
 
 func TestMigrateSQLite_BackfillsClientProtocolFromHistoricalModels(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -603,6 +612,7 @@ func TestMigrateSQLite_BackfillsClientProtocolFromHistoricalModels(t *testing.T)
 }
 
 func TestBackfillLogsClientProtocolBatches_ProcessesAllRowsAcrossBatches(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -704,6 +714,7 @@ func verifyClientProtocolBackfill(
 }
 
 func TestMigrate_SQLite_AddsModelCooldownDuration(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -764,6 +775,7 @@ func TestMigrate_SQLite_AddsModelCooldownDuration(t *testing.T) {
 }
 
 func TestMigrate_SQLite_RebuildsOnlyDebugLogsForProtocolPayloads(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -839,6 +851,7 @@ func TestMigrate_SQLite_RebuildsOnlyDebugLogsForProtocolPayloads(t *testing.T) {
 }
 
 func TestMigrate_SQLite_AddsDebugProtocolMetadataWithoutDroppingRows(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -897,6 +910,7 @@ func TestMigrate_SQLite_AddsDebugProtocolMetadataWithoutDroppingRows(t *testing.
 }
 
 func TestMigrateSQLite_SeedsModelCatalogSyncIntervalSetting(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -918,6 +932,7 @@ func TestMigrateSQLite_SeedsModelCatalogSyncIntervalSetting(t *testing.T) {
 }
 
 func TestMigrateSQLiteLeavesRemovedFingerprintTablesAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("fresh database", func(t *testing.T) {
 		db := openTestDB(t)
 		ctx := context.Background()
@@ -993,6 +1008,7 @@ func TestMigrateSQLiteLeavesRemovedFingerprintTablesAlone(t *testing.T) {
 }
 
 func TestMigrate_SQLite_FailsOnInvalidAllowedModelsJSON(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1016,6 +1032,7 @@ func TestMigrate_SQLite_FailsOnInvalidAllowedModelsJSON(t *testing.T) {
 }
 
 func TestMigrateSQLite_LegacyCostLimitedAuthTokenGetsDefaultMaxConcurrency(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1100,6 +1117,7 @@ func TestMigrateSQLite_LegacyCostLimitedAuthTokenGetsDefaultMaxConcurrency(t *te
 }
 
 func TestMigrateSQLite_BackfillsAuthTokenEffectiveCostFromLegacyLogs(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1228,6 +1246,7 @@ func TestMigrateSQLite_BackfillsAuthTokenEffectiveCostFromLegacyLogs(t *testing.
 }
 
 func TestMigrateSQLite_BackfillsAPIKeyCostMultiplierFromChannels(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1374,6 +1393,7 @@ func TestMigrateSQLite_BackfillsAPIKeyCostMultiplierFromChannels(t *testing.T) {
 }
 
 func TestEnsureAPIKeysAllowedModels_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1415,6 +1435,7 @@ func TestEnsureAPIKeysAllowedModels_SQLite(t *testing.T) {
 }
 
 func TestMigrateSQLite_AddsChannelModelsDisabled(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1458,6 +1479,7 @@ func TestMigrateSQLite_AddsChannelModelsDisabled(t *testing.T) {
 }
 
 func TestMigrateSQLite_AddsChannelModelsPricing(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `
@@ -1480,6 +1502,7 @@ func TestMigrateSQLite_AddsChannelModelsPricing(t *testing.T) {
 }
 
 func TestNeedChannelModelsMigration_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1508,6 +1531,7 @@ func TestNeedChannelModelsMigration_SQLite(t *testing.T) {
 }
 
 func TestMigrateModelRedirectsData_WithLegacyData(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1611,6 +1635,7 @@ func TestMigrateModelRedirectsData_WithLegacyData(t *testing.T) {
 }
 
 func TestRepairLegacyChannelModelOrder_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1690,6 +1715,7 @@ func TestRepairLegacyChannelModelOrder_SQLite(t *testing.T) {
 }
 
 func TestMigrateChannelModelsSchema_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1713,6 +1739,7 @@ func TestMigrateChannelModelsSchema_SQLite(t *testing.T) {
  * @param t 测试上下文
  */
 func TestInitDefaultSettings_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -1836,6 +1863,7 @@ func TestInitDefaultSettings_SQLite(t *testing.T) {
 }
 
 func TestInitDefaultSettings_PreservesExistingResponsesSessionTTLValue(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -1891,6 +1919,7 @@ func TestInitDefaultSettings_PreservesExistingResponsesSessionTTLValue(t *testin
 }
 
 func TestInitDefaultSettings_PreservesExistingResponsesWebsocketValues(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -1935,6 +1964,7 @@ func TestInitDefaultSettings_PreservesExistingResponsesWebsocketValues(t *testin
 }
 
 func TestInitDefaultSettings_MigratesOldCooldownThreshold(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2001,6 +2031,7 @@ func TestInitDefaultSettings_MigratesOldCooldownThreshold(t *testing.T) {
 }
 
 func TestInitDefaultSettings_MigratesOldCooldownThreshold_RenameCase(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2059,6 +2090,7 @@ func TestInitDefaultSettings_MigratesOldCooldownThreshold_RenameCase(t *testing.
 }
 
 func TestSqliteExistingColumns_InvalidTable(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2069,6 +2101,7 @@ func TestSqliteExistingColumns_InvalidTable(t *testing.T) {
 }
 
 func TestCreateIndex_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2089,6 +2122,7 @@ func TestCreateIndex_SQLite(t *testing.T) {
 }
 
 func TestCleanupRemovedSettings_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2137,6 +2171,7 @@ func TestCleanupRemovedSettings_SQLite(t *testing.T) {
 // 若返回为空或漏掉索引，会退化为重复执行 CREATE INDEX —— 此时旧的容错路径仍兜底，
 // 但远程数据库的网络往返成本会重新出现，违背优化初衷。
 func TestLoadAllExistingIndexes_SQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2199,6 +2234,7 @@ func TestLoadAllExistingIndexes_SQLite(t *testing.T) {
 // 重建缺失项，那被 DROP 的索引会被重建，其它索引集合保持不变。
 // 这是性能优化的功能等价性证明。
 func TestMigrate_SQLite_IdempotentSkipsCreateIndex(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2232,6 +2268,7 @@ func TestMigrate_SQLite_IdempotentSkipsCreateIndex(t *testing.T) {
 }
 
 func TestDeleteSystemSetting_NotExists(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2246,6 +2283,7 @@ func TestDeleteSystemSetting_NotExists(t *testing.T) {
 }
 
 func TestHasSystemSetting(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2267,6 +2305,7 @@ func TestHasSystemSetting(t *testing.T) {
 }
 
 func TestRecordMigration_Idempotent(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2289,6 +2328,7 @@ func TestRecordMigration_Idempotent(t *testing.T) {
 }
 
 func TestHasMigration_NotApplied(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 
@@ -2302,6 +2342,7 @@ func TestHasMigration_NotApplied(t *testing.T) {
 }
 
 func TestMigrateSQLite_SequentialKeyPriorities(t *testing.T) {
+	t.Parallel()
 	testSequentialKeyPrioritiesMigration(t, openTestDB(t), DialectSQLite)
 }
 
@@ -2373,6 +2414,7 @@ func testSequentialKeyPrioritiesMigration(t *testing.T, db *sql.DB, dialect Dial
 }
 
 func TestInitDefaultSettings_RefreshesTokenVisibilityDescription(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	ctx := context.Background()
 	if err := migrate(ctx, db, DialectSQLite); err != nil {
@@ -2402,6 +2444,7 @@ func TestInitDefaultSettings_RefreshesTokenVisibilityDescription(t *testing.T) {
 }
 
 func TestMigrateSQLiteOAuthQuotaPassthroughDefault(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "quota.db")
 	store, err := createSQLiteStore(path)
@@ -2433,6 +2476,7 @@ func TestMigrateSQLiteOAuthQuotaPassthroughDefault(t *testing.T) {
 }
 
 func TestReasoningDecisionMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
 		t.Fatal(err)
@@ -2441,6 +2485,7 @@ func TestReasoningDecisionMigrationAndRoundTripSQLite(t *testing.T) {
 }
 
 func TestPrivacyMaskedMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
 		t.Fatal(err)
@@ -2449,10 +2494,70 @@ func TestPrivacyMaskedMigrationAndRoundTripSQLite(t *testing.T) {
 }
 
 /**
+ * @brief 验证 SQLite 的令牌隐私模式迁移及写入。
+ * @param t 测试上下文。
+ */
+func TestAuthTokenPrivacyModeMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
+		t.Fatal(err)
+	}
+	verifyAuthTokenPrivacyModeMigrationAndRoundTrip(t, db, sqlstore.NewSQLStore(db, "sqlite"), DialectSQLite)
+}
+
+/**
+ * @brief 验证旧令牌跟随全局且正常编辑、混合存储写入可覆盖模式。
+ * @param t 测试上下文。
+ * @param db 测试数据库。
+ * @param store 测试存储。
+ * @param dialect 数据库方言。
+ */
+func verifyAuthTokenPrivacyModeMigrationAndRoundTrip(t *testing.T, db *sql.DB, store *sqlstore.SQLStore, dialect Dialect) {
+	t.Helper()
+	ctx := context.Background()
+	token := &model.AuthToken{Token: model.HashToken("legacy-privacy-mode"), IsActive: true}
+	if err := store.CreateAuthToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "ALTER TABLE auth_tokens DROP COLUMN privacy_mode"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := migrate(ctx, db, dialect); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(want string) {
+		t.Helper()
+		got, err := store.GetAuthToken(ctx, token.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PrivacyMode != want {
+			t.Fatalf("privacy_mode = %q, want %q", got.PrivacyMode, want)
+		}
+	}
+	check(model.TokenPrivacyModeInherit)
+	token.PrivacyMode = model.TokenPrivacyModeOn
+	if err := store.UpdateAuthToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	check(model.TokenPrivacyModeOn)
+	token.PrivacyMode = model.TokenPrivacyModeOff
+	if err := store.UpsertAuthTokenAllFields(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	check(model.TokenPrivacyModeOff)
+}
+
+/**
  * @brief 验证 SQLite 旧日志迁移及估算用量独立存储
  * @param t 测试上下文
  */
 func TestUsageEstimateMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
 		t.Fatal(err)
@@ -2465,6 +2570,7 @@ func TestUsageEstimateMigrationAndRoundTripSQLite(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestCostBreakdownMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
 		t.Fatal(err)
@@ -2637,6 +2743,13 @@ func verifyUsageEstimateMigrationAndRoundTrip(t *testing.T, db *sql.DB, store St
 	}
 }
 
+/**
+ * @brief 验证旧库迁移及单条和批量写入保留脱敏计数和扫描耗时。
+ * @param t 测试上下文。
+ * @param db 测试数据库。
+ * @param store 测试存储。
+ * @param dialect 数据库方言。
+ */
 func verifyPrivacyMaskedMigrationAndRoundTrip(t *testing.T, db *sql.DB, store Store, dialect Dialect) {
 	t.Helper()
 	ctx := context.Background()
@@ -2644,8 +2757,10 @@ func verifyPrivacyMaskedMigrationAndRoundTrip(t *testing.T, db *sql.DB, store St
 	if err := store.AddLog(ctx, &model.LogEntry{Time: model.JSONTime{Time: now}, Model: "legacy", StatusCode: 200, Message: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "ALTER TABLE logs DROP COLUMN privacy_masked"); err != nil {
-		t.Fatal(err)
+	for _, column := range []string{"privacy_masked", "privacy_mask_ns"} {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE logs DROP COLUMN "+column); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for range 2 {
 		if err := migrate(ctx, db, dialect); err != nil {
@@ -2653,19 +2768,30 @@ func verifyPrivacyMaskedMigrationAndRoundTrip(t *testing.T, db *sql.DB, store St
 		}
 	}
 	counts := &privacy.Counts{Secret: 2, Personal: 1}
+	if err := store.AddLog(ctx, &model.LogEntry{
+		Time: model.JSONTime{Time: now}, Model: "scanned", StatusCode: 200, Message: "scanned", PrivacyMaskNS: 789,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.BatchAddLogs(ctx, []*model.LogEntry{
-		{Time: model.JSONTime{Time: now}, Model: "masked", StatusCode: 200, Message: "masked", PrivacyMasked: counts},
+		{Time: model.JSONTime{Time: now}, Model: "masked", StatusCode: 200, Message: "masked", PrivacyMasked: counts, PrivacyMaskNS: 12345},
 		{Time: model.JSONTime{Time: now}, Model: "plain", StatusCode: 200, Message: "plain"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]*privacy.Counts{"legacy": nil, "masked": counts, "plain": nil} {
+	for name, want := range map[string]struct {
+		counts *privacy.Counts
+		ns     int64
+	}{"legacy": {}, "masked": {counts: counts, ns: 12345}, "scanned": {ns: 789}, "plain": {}} {
 		logs, err := store.ListLogs(ctx, now.Add(-time.Minute), 10, 0, &model.LogFilter{Model: name})
 		if err != nil || len(logs) != 1 {
 			t.Fatalf("%s logs: %+v, error = %v", name, logs, err)
 		}
-		if got := logs[0].PrivacyMasked; (got == nil) != (want == nil) || got != nil && *got != *want {
-			t.Fatalf("%s privacy_masked = %+v, want %+v", name, got, want)
+		if got := logs[0].PrivacyMasked; (got == nil) != (want.counts == nil) || got != nil && *got != *want.counts {
+			t.Fatalf("%s privacy_masked = %+v, want %+v", name, got, want.counts)
+		}
+		if got := logs[0].PrivacyMaskNS; got != want.ns {
+			t.Fatalf("%s privacy_mask_ns = %d, want %d", name, got, want.ns)
 		}
 	}
 	var raw sql.NullString
@@ -2715,6 +2841,7 @@ func verifyReasoningDecisionMigrationAndRoundTrip(t *testing.T, db *sql.DB, stor
  * @param t 测试上下文。
  */
 func TestOpenAICacheWriteTTLMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t)
 	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
 		t.Fatal(err)
@@ -2784,6 +2911,7 @@ func verifyOpenAICacheWriteTTLMigrationAndRoundTrip(t *testing.T, db *sql.DB, st
  * @param t 测试上下文
  */
 func TestMigrate_SQLite_RefreshJournalOwnerPreservesLegacyRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
 	if _, err := db.ExecContext(ctx, `CREATE TABLE codex_refresh_journal (grant_key VARCHAR(64) PRIMARY KEY, receipt TEXT NULL)`); err != nil {

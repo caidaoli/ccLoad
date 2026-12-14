@@ -48,6 +48,7 @@ type AuthService struct {
 	authTokenCostLimits map[string]tokenCostLimit           // Token哈希 → 费用限额状态（仅限额>0的令牌）
 	authTokenMaxConns   map[string]int                      // Token哈希 → 最大并发请求数（0=无限制）
 	authTokenRPMLimits  map[int64]int                       // Token ID → RPM上限
+	authTokenPrivacy    map[string]string                   ///< 按认证令牌哈希保存显式隐私模式。
 	tokenRPMLimiter     *rpmLimiter                         // HTTP、WS和网页代理共享
 	authTokenActiveReqs map[string]int                      // Token哈希 → 当前进行中请求数
 	authTokensMux       sync.RWMutex                        // 并发保护（支持热更新）
@@ -143,7 +144,12 @@ func (v tokenCostLimit) exceededWindow() (usedMicroUSD, limitMicroUSD int64, win
 	return first.used, first.limit, first.name, false
 }
 
-var authPasswordHashCost = bcrypt.DefaultCost
+/**
+ * @brief 生成管理员密码哈希。测试进程可在启动前替换生成器。
+ */
+var hashAdminPassword = func(password string) ([]byte, error) {
+	return bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+}
 
 const authTokenReloadInterval = 30 * time.Second
 
@@ -162,8 +168,7 @@ func NewAuthService(
 	store storage.Store,
 	webConfig ...*ConfigService,
 ) *AuthService {
-	// 密码bcrypt哈希（安全存储）
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(password), authPasswordHashCost)
+	passwordHash, err := hashAdminPassword(password)
 	if err != nil {
 		log.Fatalf("[FATAL] 密码哈希失败: %v", err)
 	}
@@ -499,6 +504,7 @@ func (s *AuthService) RequireWebAPITokenProxyAuth() gin.HandlerFunc {
 		s.authTokensMux.RLock()
 		tokenHash, exists := s.authTokenHashes[identity.AuthTokenID]
 		expiresAt := s.authTokens[tokenHash]
+		privacyMode := s.authTokenPrivacy[tokenHash]
 		s.authTokensMux.RUnlock()
 		if !exists || (expiresAt > 0 && time.Now().UnixMilli() > expiresAt) {
 			RespondErrorMsg(c, http.StatusUnauthorized, "API Token 已失效")
@@ -506,7 +512,7 @@ func (s *AuthService) RequireWebAPITokenProxyAuth() gin.HandlerFunc {
 			return
 		}
 
-		releaseTokenSlot, activeConns, maxConns, acquired := s.prepareAPIIdentity(c, tokenHash, identity.AuthTokenID)
+		releaseTokenSlot, activeConns, maxConns, acquired := s.prepareAPIIdentity(c, tokenHash, identity.AuthTokenID, privacyMode)
 		if !acquired {
 			RespondErrorWithData(c, http.StatusTooManyRequests, "Token concurrency limit exceeded", gin.H{
 				"message": fmt.Sprintf("Token concurrency limit exceeded: %d active of %d limit", activeConns, maxConns),
@@ -522,17 +528,37 @@ func (s *AuthService) RequireWebAPITokenProxyAuth() gin.HandlerFunc {
 	}
 }
 
-func (s *AuthService) prepareAPIIdentity(c *gin.Context, tokenHash string, tokenID int64) (func(), int, int, bool) {
+/**
+ * @brief 取得令牌并发槽并绑定本次 HTTP 请求的认证身份。
+ * @param c 请求上下文。
+ * @param tokenHash 已验证的令牌哈希。
+ * @param tokenID 已验证的令牌 ID。
+ * @param privacyMode 同次验证读出的令牌隐私模式。
+ * @return 释放并发槽的函数，获取失败时为 nil。
+ * @return 当前请求数。
+ * @return 配置的并发上限，零表示不限。
+ * @return 取得并发槽时为 true。
+ */
+func (s *AuthService) prepareAPIIdentity(c *gin.Context, tokenHash string, tokenID int64, privacyMode string) (func(), int, int, bool) {
 	release, activeConns, maxConns, ok := s.acquireTokenConcurrencySlot(tokenHash)
 	if !ok {
 		return nil, activeConns, maxConns, false
 	}
-	s.attachAPIIdentity(c, tokenHash, tokenID)
+	s.attachAPIIdentity(c, tokenHash, tokenID, privacyMode)
 	return release, activeConns, maxConns, true
 }
 
-func (s *AuthService) attachAPIIdentity(c *gin.Context, tokenHash string, tokenID int64) {
+/**
+ * @brief 将已通过认证的身份和隐私策略固定到本次请求。
+ * @param c 请求上下文。
+ * @param tokenHash 已验证的令牌哈希。
+ * @param tokenID 已验证的令牌 ID。
+ * @param privacyMode 同次验证读出的令牌隐私模式。
+ * @note 异步登记最近使用时间。
+ */
+func (s *AuthService) attachAPIIdentity(c *gin.Context, tokenHash string, tokenID int64, privacyMode string) {
 	c.Set("token_hash", tokenHash)
+	c.Set(tokenPrivacyModeContextKey, privacyMode)
 	if tokenID > 0 {
 		c.Set("token_id", tokenID)
 	}
@@ -542,7 +568,30 @@ func (s *AuthService) attachAPIIdentity(c *gin.Context, tokenHash string, tokenI
 	}
 }
 
-func (s *AuthService) resolveAuthToken(token string) (tokenHash string, expiresAt, tokenID int64, exists bool) {
+/**
+ * @brief 认证身份绑定的令牌隐私模式快照。
+ */
+const tokenPrivacyModeContextKey = "token_privacy_mode"
+
+/**
+ * @brief 获取请求通过认证时固定的令牌隐私模式。
+ * @param c 请求上下文。
+ * @return 认证时的覆盖值，未绑定覆盖时为空。
+ */
+func (*AuthService) tokenPrivacyModeFromGin(c *gin.Context) string {
+	return c.GetString(tokenPrivacyModeContextKey)
+}
+
+/**
+ * @brief 在同一缓存快照中解析令牌身份、过期时间和隐私策略。
+ * @param token 客户端提交的令牌明文或哈希。
+ * @return 令牌哈希。
+ * @return 过期 Unix 毫秒，零表示不过期。
+ * @return 令牌 ID，查无令牌时为零。
+ * @return 令牌隐私模式，空值遵循全局设置。
+ * @return 找到令牌时为 true，调用方仍需验证过期时间。
+ */
+func (s *AuthService) resolveAuthToken(token string) (tokenHash string, expiresAt, tokenID int64, privacyMode string, exists bool) {
 	s.authTokensMux.RLock()
 	defer s.authTokensMux.RUnlock()
 
@@ -554,24 +603,42 @@ func (s *AuthService) resolveAuthToken(token string) (tokenHash string, expiresA
 	}
 	if exists {
 		tokenID = s.authTokenIDs[tokenHash]
+		privacyMode = s.authTokenPrivacy[tokenHash]
 	}
-	return tokenHash, expiresAt, tokenID, exists
+	return tokenHash, expiresAt, tokenID, privacyMode, exists
 }
 
-// IsTokenActive revalidates the identity attached to a long-lived connection.
-// Missing tokens fail closed: the absence of restriction maps must never turn a
-// revoked token into an unrestricted token.
+/**
+ * @brief 复核长连接绑定的令牌是否仍可用。
+ * @param tokenHash 连接持有的令牌哈希。
+ * @return 令牌存在且未过期时为 true，查不到或刷新失败时返回 false。
+ */
 func (s *AuthService) IsTokenActive(tokenHash string) bool {
+	_, active := s.activeTokenPrivacyMode(tokenHash)
+	return active
+}
+
+/**
+ * @brief 复核长连接绑定的令牌并读取同一认证快照中的隐私模式。
+ * @param tokenHash 连接持有的令牌哈希。
+ * @return 有效令牌的隐私模式，查不到或无覆盖时为空。
+ * @return 令牌存在且未过期时为 true，查不到或刷新失败时返回 false。
+ */
+func (s *AuthService) activeTokenPrivacyMode(tokenHash string) (string, bool) {
 	if strings.TrimSpace(tokenHash) == "" {
-		return false
+		return "", false
 	}
 	if err := s.refreshAuthTokensIfStale(); err != nil {
-		return false
+		return "", false
 	}
 	s.authTokensMux.RLock()
 	expiresAt, exists := s.authTokens[tokenHash]
+	mode := s.authTokenPrivacy[tokenHash]
 	s.authTokensMux.RUnlock()
-	return exists && (expiresAt <= 0 || time.Now().UnixMilli() <= expiresAt)
+	if !exists || (expiresAt > 0 && time.Now().UnixMilli() > expiresAt) {
+		return "", false
+	}
+	return mode, true
 }
 
 // RequireAPIAuth API 认证中间件（代理 API 使用）
@@ -641,7 +708,7 @@ func (s *AuthService) RequireAPIAuth() gin.HandlerFunc {
 		}
 
 		// 双路径验证：先尝试直接匹配（客户端发送的是hash值），再尝试SHA256匹配（客户端发送的是明文）
-		tokenHash, expiresAt, tokenID, exists := s.resolveAuthToken(token)
+		tokenHash, expiresAt, tokenID, privacyMode, exists := s.resolveAuthToken(token)
 
 		if !exists {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or missing authorization"})
@@ -661,6 +728,7 @@ func (s *AuthService) RequireAPIAuth() gin.HandlerFunc {
 			delete(s.authTokenCostLimits, tokenHash)
 			delete(s.authTokenMaxConns, tokenHash)
 			delete(s.authTokenRPMLimits, tokenID)
+			delete(s.authTokenPrivacy, tokenHash)
 			s.authTokensMux.Unlock()
 			if tokenID > 0 {
 				if err := s.revokeWebSessions([]int64{tokenID}); err != nil {
@@ -674,12 +742,12 @@ func (s *AuthService) RequireAPIAuth() gin.HandlerFunc {
 		}
 
 		if isResponsesWebsocketUpgradeRequest(c.Request) {
-			s.attachAPIIdentity(c, tokenHash, tokenID)
+			s.attachAPIIdentity(c, tokenHash, tokenID, privacyMode)
 			c.Next()
 			return
 		}
 
-		releaseTokenSlot, activeConns, maxConns, acquired := s.prepareAPIIdentity(c, tokenHash, tokenID)
+		releaseTokenSlot, activeConns, maxConns, acquired := s.prepareAPIIdentity(c, tokenHash, tokenID, privacyMode)
 		if !acquired {
 			c.JSON(http.StatusTooManyRequests, gin.H{
 				"error": gin.H{
@@ -760,7 +828,7 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 			RespondErrorMsg(c, http.StatusServiceUnavailable, "authorization backend unavailable")
 			return
 		}
-		_, expiresAt, tokenID, exists := s.resolveAuthToken(strings.TrimSpace(req.Token))
+		_, expiresAt, tokenID, _, exists := s.resolveAuthToken(strings.TrimSpace(req.Token))
 		if !exists || tokenID <= 0 || (expiresAt > 0 && time.Now().UnixMilli() > expiresAt) {
 			RespondErrorMsg(c, http.StatusUnauthorized, "Invalid credentials")
 			return
@@ -901,6 +969,7 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 	newTokenCostLimits := make(map[string]tokenCostLimit, len(tokens))
 	newTokenMaxConns := make(map[string]int, len(tokens))
 	newTokenRPMLimits := make(map[int64]int, len(tokens))
+	newTokenPrivacy := make(map[string]string)
 	for _, t := range tokens {
 		if err := t.ValidateUsageLimits(); err != nil {
 			return fmt.Errorf("invalid auth token %d: %w", t.ID, err)
@@ -913,6 +982,9 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 		newTokens[t.Token] = expiresAt
 		newTokenIDs[t.Token] = t.ID
 		newTokenHashes[t.ID] = t.Token
+		if t.PrivacyMode != model.TokenPrivacyModeInherit {
+			newTokenPrivacy[t.Token] = t.PrivacyMode
+		}
 		modelRestriction, err := model.NewModelRestriction(t.ModelRestrictionMode, t.AllowedModels)
 		if err != nil {
 			return fmt.Errorf("invalid auth token %d: %w", t.ID, err)
@@ -989,6 +1061,7 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 	s.authTokenCostLimits = newTokenCostLimits
 	s.authTokenMaxConns = newTokenMaxConns
 	s.authTokenRPMLimits = newTokenRPMLimits
+	s.authTokenPrivacy = newTokenPrivacy
 	s.authTokensMux.Unlock()
 	s.authTokensReloadAt.Store(time.Now().UnixMilli())
 	if err := s.revokeWebSessions(revokedTokenIDs); err != nil {

@@ -28,6 +28,11 @@ const (
 var errTooManyMatches = errors.New("privacy text has too many sensitive spans")
 
 /**
+ * @brief 命中拦截策略，禁止发送本次请求。错误不携带敏感内容。
+ */
+var ErrBlocked = errors.New("request blocked by privacy policy")
+
+/**
  * @brief 为已编译策略分配进程内版本，字典无需持有旧策略及其缓存。
  */
 var policyVersion atomic.Uint64
@@ -40,7 +45,7 @@ type Policy struct {
 	config  Config
 	rules   []detector
 	words   []wordMatcher
-	cache   matchCache
+	cache   *matchCache ///< 同一策略版本的各令牌共用检测结果，不含调用方字典。
 }
 
 /**
@@ -54,18 +59,15 @@ func NewPolicy(config Config) (*Policy, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	p := &Policy{version: policyVersion.Add(1), config: c}
+	p := &Policy{version: policyVersion.Add(1), config: c, cache: &matchCache{}}
 	for _, r := range builtinRules {
-		if p.covers(r.category) {
+		if c.covers(r.category) {
 			p.rules = append(p.rules, r)
 		}
 	}
 	for _, r := range c.Rules {
 		re, _ := compileRule(r) // validate compiled it already
-		p.rules = append(p.rules, detector{kind: r.Kind, category: "custom", re: re})
-	}
-	for i := range p.rules {
-		p.rules[i].gate = newGate(p.rules[i].re)
+		p.rules = append(p.rules, detector{kind: r.Kind, category: "custom", re: re, gate: newGate(re)})
 	}
 	for _, word := range c.Words {
 		p.words = append(p.words, newWordMatcher(word, c.WordsAnyCase))
@@ -77,19 +79,14 @@ func NewPolicy(config Config) (*Policy, error) {
 // of a scope's existing placeholders works either way.
 func (p *Policy) Enabled() bool { return p != nil && p.config.Enabled }
 
-func (p *Policy) covers(category string) bool {
-	switch category {
-	case "":
-		return p.config.Secrets
-	case "personal":
-		return p.config.Personal
-	case "word":
-		return len(p.config.Words) != 0
-	case "custom":
-		return len(p.config.Rules) != 0
-	default:
-		return p.config.Personal && p.config.Kinds[category]
-	}
+/**
+ * @brief 覆盖当前令牌的脱敏开关，复用全局快照的规则和检测缓存。
+ * @param enabled 令牌指定的开关。
+ * @return 仅开关不同的策略，不修改全局配置。
+ */
+func (p Policy) WithEnabled(enabled bool) *Policy {
+	p.config.Enabled = enabled
+	return &p
 }
 
 func (p *Policy) allowed(value string) bool {

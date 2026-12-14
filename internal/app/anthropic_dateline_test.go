@@ -66,7 +66,7 @@ func TestNormalizeAnthropicDatelineScope(t *testing.T) {
 }
 
 func TestAnthropicBuildProxyRequestNormalizesDatelineForOAuthOnly(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{store: newCodexAuthTestStore(t)})
 	credentialJSON, err := (&anthropicauth.Credential{
 		Type: anthropicauth.ChannelType, AccessToken: "access", RefreshToken: "refresh",
 		Expired: "2030-01-01T00:00:00Z", AccountUUID: "3f2b7c18-9d4e-4a6b-8c51-7e0a2d9b4f36",

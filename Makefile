@@ -11,9 +11,10 @@ LOG_DIR = logs
 PROJECT_DIR = $(shell pwd)
 GOTAGS ?= sonic
 RACE_PACKAGES ?= ./internal/...
-RACE_FAST_PACKAGES ?= ./internal/protocol/... ./internal/app ./internal/storage/sql
 RACE_P ?= $(shell sysctl -n hw.physicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4)
-RACE_PARALLEL ?= $(RACE_P)
+RACE_PARALLEL ?= $(shell p=$(RACE_P); echo $$((p < 4 ? p : 4)))
+RACE_SHARD_PACKAGE ?= ./internal/app
+RACE_SHARDS ?= $(shell cores=$$(sysctl -n hw.logicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4); echo $$((cores < 12 ? cores : 12)))
 
 # 版本信息
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo "dev")
@@ -27,7 +28,7 @@ LDFLAGS = -s -w \
 	-X '$(VERSION_PKG).BuildTime=$(BUILD_TIME)' \
 	-X $(VERSION_PKG).BuiltBy=$(BUILT_BY)
 
-.PHONY: help build docker-build web-test verify-web race-fast race www-setup www-build www-run www-release generate-plist inject-env-vars install-service uninstall-service start stop restart status logs clean
+.PHONY: help build docker-build web-test verify-web race www-setup www-build www-run www-release generate-plist inject-env-vars install-service uninstall-service start stop restart status logs clean
 
 # 默认目标
 help:
@@ -38,8 +39,7 @@ help:
 	@echo "  docker-build      - 构建 Docker 镜像（自动注入版本信息）"
 	@echo "  web-test          - 运行 web 前端 node:test 测试"
 	@echo "  verify-web        - 执行 web 前端验证"
-	@echo "  race-fast         - 运行高价值 race 测试子集"
-	@echo "  race              - 运行全量 race 测试（显式并行度）"
+	@echo "  race              - 运行全量 race 测试（按进程分片并行）"
 	@echo "  www-setup         - 设置 www 介绍网站（复制共享资源）"
 	@echo "  www-build         - 预渲染 www 中英文静态页到 www/dist"
 	@echo "  www-run           - 本地预览 www/dist（使用 Python 简易服务器）"
@@ -78,13 +78,9 @@ web-test: www-setup
 
 verify-web: web-test
 
-race-fast:
-	@echo "运行 race-fast: -p $(RACE_P) -parallel $(RACE_PARALLEL) $(RACE_FAST_PACKAGES)"
-	@go test -tags "$(GOTAGS)" -race -p "$(RACE_P)" -parallel "$(RACE_PARALLEL)" $(RACE_FAST_PACKAGES)
-
 race:
-	@echo "运行全量 race: -p $(RACE_P) -parallel $(RACE_PARALLEL) $(RACE_PACKAGES)"
-	@go test -tags "$(GOTAGS)" -race -p "$(RACE_P)" -parallel "$(RACE_PARALLEL)" $(RACE_PACKAGES)
+	@echo "运行全量 race: -p $(RACE_P) -parallel $(RACE_PARALLEL) shards=$(RACE_SHARDS) $(RACE_PACKAGES)"
+	@GOTAGS="$(GOTAGS)" RACE_P="$(RACE_P)" RACE_PARALLEL="$(RACE_PARALLEL)" scripts/race-shard.sh "$(RACE_SHARD_PACKAGE)" "$(RACE_SHARDS)" $(RACE_PACKAGES)
 
 # 设置 www 介绍网站（复制共享资源，使其完全独立）
 www-setup:

@@ -5,12 +5,15 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/storage"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestAdminAPI_CreateAuthToken_Basic(t *testing.T) {
@@ -92,6 +95,107 @@ func TestAdminAPI_CreateAuthToken_InvalidChannelRestrictionMode(t *testing.T) {
 	server.HandleCreateAuthToken(c)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
+	}
+}
+
+/**
+ * @brief 验证管理 API 对隐私模式的读写及已认证连接上的热更新。
+ * @param t Go 测试上下文。
+ */
+func TestAdminAPI_AuthTokenPrivacyMode(t *testing.T) {
+	server := newInMemoryServer(t)
+	path := "/admin/auth-tokens"
+	for _, invalid := range []any{"inherit", "ON", true, nil} {
+		c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, path,
+			map[string]any{"description": "invalid mode", "privacy_mode": invalid}))
+		server.HandleCreateAuthToken(c)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("create with mode %v returned %d, want 400", invalid, w.Code)
+		}
+	}
+
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, path, map[string]any{
+		"description": "mode override", "privacy_mode": "on",
+	}))
+	server.HandleCreateAuthToken(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create status=%d: %s", w.Code, w.Body.String())
+	}
+	var created struct {
+		Data model.AuthToken `json:"data"`
+	}
+	mustUnmarshalJSON(t, w.Body.Bytes(), &created)
+	if created.Data.PrivacyMode != "on" {
+		t.Fatalf("created privacy mode=%q, want on", created.Data.PrivacyMode)
+	}
+
+	router := gin.New()
+	var wsContext *gin.Context
+	router.GET("/v1/responses", server.authService.RequireAPIAuth(), func(c *gin.Context) {
+		wsContext = c.Copy()
+		c.Status(http.StatusNoContent)
+	})
+	handshake := newJSONRequest(t, http.MethodGet, "/v1/responses", nil)
+	handshake.Header.Set("Authorization", "Bearer "+created.Data.Token)
+	handshake.Header.Set("Connection", "Upgrade")
+	handshake.Header.Set("Upgrade", "websocket")
+	handshakeResponse := httptest.NewRecorder()
+	router.ServeHTTP(handshakeResponse, handshake)
+	if handshakeResponse.Code != http.StatusNoContent || wsContext == nil {
+		t.Fatalf("handshake status=%d: %s", handshakeResponse.Code, handshakeResponse.Body.String())
+	}
+	if got := server.authService.tokenPrivacyModeFromGin(wsContext); got != "on" {
+		t.Fatalf("initial authenticated mode=%q, want on", got)
+	}
+
+	id := strconv.FormatInt(created.Data.ID, 10)
+	for _, update := range []struct {
+		body map[string]any
+		code int
+		mode string
+	}{
+		{body: map[string]any{"description": "retain override"}, code: http.StatusOK, mode: "on"},
+		{body: map[string]any{"privacy_mode": nil}, code: http.StatusBadRequest, mode: "on"},
+		{body: map[string]any{"privacy_mode": "off"}, code: http.StatusOK, mode: "off"},
+		{body: map[string]any{"privacy_mode": ""}, code: http.StatusOK, mode: ""},
+	} {
+		c, w := newTestContext(t, newJSONRequest(t, http.MethodPut, path+"/"+id, update.body))
+		c.AddParam("id", id)
+		server.HandleUpdateAuthToken(c)
+		if w.Code != update.code {
+			t.Fatalf("update %v status=%d, want %d: %s", update.body, w.Code, update.code, w.Body.String())
+		}
+		if w.Code == http.StatusOK {
+			var updated struct {
+				Data struct {
+					PrivacyMode *string `json:"privacy_mode"`
+				} `json:"data"`
+			}
+			mustUnmarshalJSON(t, w.Body.Bytes(), &updated)
+			if updated.Data.PrivacyMode == nil || *updated.Data.PrivacyMode != update.mode {
+				t.Fatalf("update %v returned unexpected mode: %s", update.body, w.Body.String())
+			}
+		}
+		if got, active := server.authService.activeTokenPrivacyMode(wsContext.GetString("token_hash")); !active || got != update.mode {
+			t.Fatalf("next turn mode after update %v = %q, active=%t, want %q", update.body, got, active, update.mode)
+		}
+	}
+
+	c, w = newTestContext(t, newJSONRequest(t, http.MethodGet, path, nil))
+	server.HandleListAuthTokens(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list status=%d: %s", w.Code, w.Body.String())
+	}
+	var listed struct {
+		Data struct {
+			Tokens []struct {
+				PrivacyMode *string `json:"privacy_mode"`
+			} `json:"tokens"`
+		} `json:"data"`
+	}
+	mustUnmarshalJSON(t, w.Body.Bytes(), &listed)
+	if tokens := listed.Data.Tokens; len(tokens) != 1 || tokens[0].PrivacyMode == nil || *tokens[0].PrivacyMode != "" {
+		t.Fatalf("list should include the default privacy mode: %s", w.Body.String())
 	}
 }
 

@@ -114,9 +114,15 @@
       });
     }
 
-    const CREATE_FORM_FIELDS = ['tokenDescription', 'tokenExpiry', 'customExpiry', 'tokenDailyCostLimitUSD',
+    /**
+     * @brief 创建表单中应纳入未保存更改提示的字段
+     */
+    const CREATE_FORM_FIELDS = ['tokenDescription', 'tokenExpiry', 'customExpiry', 'tokenPrivacyMode', 'tokenDailyCostLimitUSD',
       'tokenMonthlyCostLimitUSD', 'tokenCostLimitUSD', 'tokenMaxConcurrency', 'tokenRPMLimit', 'tokenActive'];
-    const EDIT_FORM_FIELDS = ['editTokenDescription', 'editTokenExpiry', 'editCustomExpiry', 'editDailyCostLimitUSD',
+    /**
+     * @brief 编辑表单中应纳入未保存更改提示的基础字段
+     */
+    const EDIT_FORM_FIELDS = ['editTokenDescription', 'editTokenExpiry', 'editCustomExpiry', 'editTokenPrivacyMode', 'editDailyCostLimitUSD',
       'editMonthlyCostLimitUSD', 'editCostLimitUSD', 'editMaxConcurrency', 'editRPMLimit', 'editTokenActive'];
 
     function snapshotCreateForm() {
@@ -476,6 +482,11 @@
       return token.length > 8 ? token.substring(0, 4) + '****' + token.slice(-4) : token;
     }
 
+    /**
+     * @brief 将令牌的状态、设置和统计渲染到列表中
+     * @param token 管理 API 返回的令牌记录，未提供隐私模式时跟随全局
+     * @return 令牌列表行
+     */
     function createTokenRow(token) {
       const locale = window.i18n?.getLocale?.() || 'en';
       const status = getTokenStatus(token);
@@ -487,6 +498,7 @@
       const failureCount = token.failure_count || 0;
       const hasLatency = Boolean(token.stream_count || token.duration_count);
       const speedHtml = buildSpeedHtml(token);
+      const privacyModeKey = PRIVACY_MODE_LABELS.get(token.privacy_mode) ?? 'tokens.privacyModeInherit';
 
       return TemplateEngine.render('tpl-token-row', {
         id: token.id,
@@ -497,6 +509,8 @@
         statusClass: status.class,
         statusText: status.text,
         expiryText,
+        privacyModeLabel: t('tokens.privacyModeLabel'),
+        privacyModeText: t(privacyModeKey),
         createdTitle: t('tokens.createdAt', { time: createdAt }),
         callsHtml: buildCallsHtml(successCount, failureCount),
         rpmHtml: buildRpmHtml(token),
@@ -520,6 +534,14 @@
         mobileLabelLastUsed: t('tokens.table.lastUsed')
       });
     }
+
+    /**
+     * @brief 每个令牌可独立设置的隐私脱敏覆盖值对应的翻译键
+     */
+    const PRIVACY_MODE_LABELS = new Map([
+      ['on', 'tokens.privacyModeOn'],
+      ['off', 'tokens.privacyModeOff']
+    ]);
 
     const MUTED_DASH_HTML = '<span class="token-value-muted">-</span>';
 
@@ -803,9 +825,13 @@
       return { class: 'active', text: t('tokens.status.active') };
     }
 
+    /**
+     * @brief 以默认值打开创建表单，包括跟随全局隐私设置
+     */
     function showCreateModal() {
       document.getElementById('tokenDescription').value = '';
       document.getElementById('tokenExpiry').value = 'never';
+      document.getElementById('tokenPrivacyMode').value = '';
       ['tokenDailyCostLimitUSD', 'tokenMonthlyCostLimitUSD', 'tokenCostLimitUSD', 'tokenMaxConcurrency', 'tokenRPMLimit'].forEach((id) => {
         document.getElementById(id).value = '';
       });
@@ -851,6 +877,9 @@
       return { daily, monthly, total, maxConcurrency, rpmPayload };
     }
 
+    /**
+     * @brief 提交令牌设置并在创建成功后显示新令牌
+     */
     async function createToken() {
       clearInvalidFields('createModal');
       const description = document.getElementById('tokenDescription').value.trim();
@@ -895,6 +924,7 @@
             description,
             expires_at: expiresAt,
             is_active: isActive,
+            privacy_mode: document.getElementById('tokenPrivacyMode').value,
             cost_daily_limit_usd: limits.daily,
             cost_monthly_limit_usd: limits.monthly,
             cost_limit_usd: limits.total,
@@ -972,6 +1002,10 @@
       document.getElementById('newTokenValue').value = '';
     }
 
+    /**
+     * @brief 以已保存的设置打开令牌编辑表单
+     * @param id 列表中令牌的 ID
+     */
     function editToken(id) {
       const token = allTokens.find(t => t.id === id);
       if (!token) return;
@@ -980,6 +1014,7 @@
       document.getElementById('editTokenValue').value = token.token || '';
       document.getElementById('editTokenDescription').value = token.description;
       document.getElementById('editTokenActive').checked = token.is_active;
+      document.getElementById('editTokenPrivacyMode').value = token.privacy_mode ?? '';
       renderEditStatusPill();
       const expiryTypeInput = document.getElementById('editTokenExpiry');
       const customExpiryInput = document.getElementById('editCustomExpiry');
@@ -1059,6 +1094,9 @@
     }
 
 
+    /**
+     * @brief 保存令牌设置，空隐私模式清除对全局设置的覆盖
+     */
     async function updateToken() {
       clearInvalidFields('editModal');
       const id = document.getElementById('editTokenId').value;
@@ -1105,6 +1143,7 @@
           body: JSON.stringify({
             description,
             is_active: isActive,
+            privacy_mode: document.getElementById('editTokenPrivacyMode').value,
             ...expiryUpdate,
             allowed_channel_ids: editAllowedChannelIDs,
             channel_restriction_mode: editChannelRestrictionMode,

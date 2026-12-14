@@ -21,13 +21,14 @@ const (
 
 /**
  * @brief 在服务生命周期内定期调度管理账户及 CodeBuddy 签到。
+ * @param initial 启动补偿用的只读渠道快照，后续扫描重新读取存储。
  * @note 启动时补偿扫描，此后每分钟扫描，服务取消时退出并释放等待组；CodeBuddy 仅在固定时段切换时触发。
  */
-func (s *Server) managementCheckinLoop() {
+func (s *Server) managementCheckinLoop(initial []*model.Config) {
 	defer s.wg.Done()
 
 	ctx := s.baseCtx
-	if err := s.runDueManagementCheckins(ctx, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
+	if err := s.runManagementCheckins(ctx, initial, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("[WARN] 管理账户每日签到补偿扫描失败: %v", err)
 	}
 	// Domestic CodeBuddy OAuth accounts use the provider's fixed 09:00/21:00
@@ -247,14 +248,23 @@ func codeBuddyCheckinSlot(now time.Time) string {
  * @param ctx 本次操作的取消与截止时间上下文。
  * @param now 用于判断业务日期与调度时点的绝对时间。
  * @return 扫描、领取执行权等失败返回错误；无到期任务或执行调度完成返回 nil。
- * @note 使用业务日领取机制抑制重复调度；取消后等待 worker 结束，再用独立的五秒上下文释放本轮未完成 claim。渠道启用状态不阻止管理账户签到。
  */
 func (s *Server) runDueManagementCheckins(ctx context.Context, now time.Time) error {
 	configs, err := s.store.ListConfigs(ctx)
 	if err != nil {
 		return err
 	}
+	return s.runManagementCheckins(ctx, configs, now)
+}
 
+/**
+ * @brief 从渠道快照中领取当天到期的管理账户签到任务。
+ * @param ctx 取消后停止派发并释放本轮未完成的领取记录。
+ * @param configs 只读渠道快照，渠道启用状态不阻止管理账户签到。
+ * @param now 调度时间，按服务器本地日期判定。
+ * @return 领取失败或上下文取消时返回错误，否则返回 nil。
+ */
+func (s *Server) runManagementCheckins(ctx context.Context, configs []*model.Config, now time.Time) error {
 	// 和 isManagementCheckinDue 用同一个日历：day 是 CAS claim 的幂等键，
 	// 两处若按不同时区取日期，claim 的日子和判定的日子会错位。
 	day := now.Format("2006-01-02")

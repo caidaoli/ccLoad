@@ -1869,60 +1869,96 @@ func waitXAICredentialImportTestJob(
 	}
 }
 
+/**
+ * @brief 为大批量导入保留已落库的渠道，避免每次判重都从 SQLite 重读整批凭证。
+ * @note 仅用于空库开始、单个导入任务按顺序创建渠道的测试。
+ */
+type xaiImportTestStore struct {
+	storage.Store
+	created []*model.Config ///< 按创建顺序记录成功写入的渠道。
+}
+
+/**
+ * @brief 提供此批次已创建的渠道供导入去重。
+ * @param ctx 导入上下文。
+ * @return 当前导入已写入的渠道。
+ * @return 上下文取消或超时错误。
+ */
+func (s *xaiImportTestStore) ListConfigs(ctx context.Context) ([]*model.Config, error) {
+	return s.created, ctx.Err()
+}
+
+/**
+ * @brief 将新渠道写入 SQLite，成功后纳入后续去重。
+ * @param ctx 导入上下文。
+ * @param cfg 新渠道。
+ * @return 持久化后的渠道。
+ * @return 创建失败时返回存储错误。
+ */
+func (s *xaiImportTestStore) CreateConfig(ctx context.Context, cfg *model.Config) (*model.Config, error) {
+	created, err := s.Store.CreateConfig(ctx, cfg)
+	if err == nil {
+		s.created = append(s.created, created)
+	}
+	return created, err
+}
+
 func TestXAIRefreshTokenImportAcceptsMoreThanHundredWithBoundedConcurrencyAndRedactsSecrets(t *testing.T) {
 	t.Parallel()
-	store := newCodexAuthTestStore(t)
-	var active atomic.Int32
-	var maximum atomic.Int32
-	client := &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
-		switch request.Method {
-		case http.MethodPost:
-			current := active.Add(1)
-			defer active.Add(-1)
-			for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
+	synctest.Test(t, func(t *testing.T) {
+		store := newCodexAuthTestStore(t)
+		var active atomic.Int32
+		var maximum atomic.Int32
+		client := &http.Client{Transport: oauthUsageRoundTripper(func(request *http.Request) (*http.Response, error) {
+			switch request.Method {
+			case http.MethodPost:
+				current := active.Add(1)
+				defer active.Add(-1)
+				for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
+				}
+				if err := request.ParseForm(); err != nil {
+					return nil, err
+				}
+				refreshToken := request.Form.Get("refresh_token")
+				time.Sleep(25 * time.Millisecond)
+				index := strings.TrimPrefix(refreshToken, "refresh-secret-")
+				body := fmt.Sprintf(`{"access_token":"access-%s","refresh_token":"rotated-%s","id_token":%q,"expires_in":3600}`, index, index, xaiTestJWT("user-"+index+"@example.com", "subject-"+index))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			case http.MethodGet:
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"entitlement_status":"active"}`)), Request: request}, nil
+			default:
+				return nil, fmt.Errorf("unexpected method: %s", request.Method)
 			}
-			if err := request.ParseForm(); err != nil {
-				return nil, err
+		})}
+		server := newTestServer(&Server{store: &xaiImportTestStore{Store: store}, client: client})
+		values := make([]string, 101)
+		for i := range values {
+			values[i] = fmt.Sprintf("refresh-secret-%d", i+1)
+		}
+		started, startBody := startXAICredentialImportTestJob(t, server, "refresh_token", values, 10)
+		view, statusBody := waitXAICredentialImportTestJob(t, server, started.JobID)
+		if view.Created != len(values) || view.Processed != len(values) || view.Failed != 0 {
+			t.Fatalf("completed refresh import=%#v", view)
+		}
+		if maximum.Load() < 2 || maximum.Load() > 5 {
+			t.Fatalf("maximum refresh concurrency = %d, want 2..5", maximum.Load())
+		}
+		for _, secret := range values {
+			if strings.Contains(startBody, secret) || strings.Contains(statusBody, secret) {
+				t.Fatalf("job response leaked refresh token %q", secret)
 			}
-			refreshToken := request.Form.Get("refresh_token")
-			time.Sleep(25 * time.Millisecond)
-			index := strings.TrimPrefix(refreshToken, "refresh-secret-")
-			body := fmt.Sprintf(`{"access_token":"access-%s","refresh_token":"rotated-%s","id_token":%q,"expires_in":3600}`, index, index, xaiTestJWT("user-"+index+"@example.com", "subject-"+index))
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
-		case http.MethodGet:
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"entitlement_status":"active"}`)), Request: request}, nil
-		default:
-			return nil, fmt.Errorf("unexpected method: %s", request.Method)
 		}
-	})}
-	server := newTestServer(&Server{store: store, client: client})
-	values := make([]string, 101)
-	for i := range values {
-		values[i] = fmt.Sprintf("refresh-secret-%d", i+1)
-	}
-	started, startBody := startXAICredentialImportTestJob(t, server, "refresh_token", values, 10)
-	view, statusBody := waitXAICredentialImportTestJob(t, server, started.JobID)
-	if view.Created != len(values) || view.Processed != len(values) || view.Failed != 0 {
-		t.Fatalf("completed refresh import=%#v", view)
-	}
-	if maximum.Load() < 2 || maximum.Load() > 5 {
-		t.Fatalf("maximum refresh concurrency = %d, want 2..5", maximum.Load())
-	}
-	for _, secret := range values {
-		if strings.Contains(startBody, secret) || strings.Contains(statusBody, secret) {
-			t.Fatalf("job response leaked refresh token %q", secret)
+		channels, err := store.ListConfigs(context.Background())
+		if err != nil || len(channels) != len(values) {
+			t.Fatalf("created channels=%d error=%v", len(channels), err)
 		}
-	}
-	channels, err := store.ListConfigs(context.Background())
-	if err != nil || len(channels) != len(values) {
-		t.Fatalf("created channels=%d error=%v", len(channels), err)
-	}
-	for _, channel := range channels {
-		var index int
-		if _, err := fmt.Sscanf(channel.Name, "xAI-user-%d@example.com", &index); err != nil || channel.Priority != index*10 {
-			t.Fatalf("channel %q priority=%d", channel.Name, channel.Priority)
+		for _, channel := range channels {
+			var index int
+			if _, err := fmt.Sscanf(channel.Name, "xAI-user-%d@example.com", &index); err != nil || channel.Priority != index*10 {
+				t.Fatalf("channel %q priority=%d", channel.Name, channel.Priority)
+			}
 		}
-	}
+	})
 }
 
 func TestXAIOAuthInteractivePersistenceUpdatesStableIdentity(t *testing.T) {
@@ -3525,6 +3561,7 @@ func TestHandleImportOAuthCredentialsImportsTextAndAggregateFormats(t *testing.T
 }
 
 func TestHandleImportOAuthCredentialsRejectsAggregateExpansionOverEntryLimit(t *testing.T) {
+	t.Parallel()
 	gin.SetMode(gin.TestMode)
 	store := newCodexAuthTestStore(t)
 	server := newTestServer(&Server{store: store, client: newAcceptedCodexImportClient()})
@@ -4069,6 +4106,7 @@ func TestHandleImportOAuthCredentialsAcceptsMoreThanDefaultMultipartLimit(t *tes
 }
 
 func TestHandleImportOAuthCredentialsRejectsUnsafeOrOversizedArchives(t *testing.T) {
+	t.Parallel()
 	gin.SetMode(gin.TestMode)
 	tests := []struct {
 		name      string
@@ -4101,6 +4139,7 @@ func TestHandleImportOAuthCredentialsRejectsUnsafeOrOversizedArchives(t *testing
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			store := newCodexAuthTestStore(t)
 			server := newTestServer(&Server{store: store, client: newAcceptedCodexImportClient()})
 			archive := tt.archive(t)

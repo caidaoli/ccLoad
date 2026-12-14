@@ -645,7 +645,7 @@ func headerValueFold(headers http.Header, name string) string {
  * @param t 当前测试上下文。
  */
 func TestCodexOAuthRequestUsesRuntimeCredentialAndCodexWireContract(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	cfg := &model.Config{
 		ID: 1, Name: "codex", AuthType: model.AuthTypeCodexOAuth,
 		URLs:             model.ChannelURLs{{URL: "https://chatgpt.example.test/backend-api/codex/responses", Exact: true, Protocols: []string{"codex"}}},
@@ -796,7 +796,7 @@ func TestCodexOAuthRequestUsesRuntimeCredentialAndCodexWireContract(t *testing.T
  * @param t 当前测试上下文。
  */
 func TestCodexOAuthRequestNormalizesReasoningEffort(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	nativeModels := []string{"gpt-6-sol", "gpt-6.1-sol", "gpt-6.3-astra"}
 	tests := []struct {
 		name   string   ///< 请求场景。
@@ -961,7 +961,7 @@ func TestCodexOAuthReasoningEffortRespectsSuffixAndBodyRules(t *testing.T) {
 }
 
 func TestCodexOAuthRequestScopesClientIdentityPerAccount(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	const (
 		rawSession      = "019a3c5e-7f21-7c3a-9b4d-2f6e8a1c0d11" // UUIDv7，同官方 session/thread ID
 		rawInstallation = "4f1c2b7a-3d5e-4a6b-8c9d-0e1f2a3b4c5d" // UUIDv4
@@ -3218,7 +3218,7 @@ func TestPrepareCodexResponsesBodyForUpstream_NormalizesToolSchemas(t *testing.T
  * @param t 当前测试上下文。
  */
 func TestCodexOAuthOutboundStripsUniqueItemsFromToolSchemas(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	body := []byte(`{"model":"gpt-test","input":[],"tools":[
 		{"type":"function","name":"pick","strict":true,"parameters":{"type":"object","properties":{
 			"options":{"type":"array","items":{"type":"string"},"uniqueItems":true},
@@ -4353,7 +4353,7 @@ func TestAnthropicOAuthDecodesAdvertisedClaudeCodeResponseEncodings(t *testing.T
 
 func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{store: newCodexAuthTestStore(t)})
 	const billingID = "d13474bd-45f5-4506-8f19-075c819d3caf"
 	const nativeBetas = "claude-code-20250219,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24," +
 		"thinking-display-updates-2026-08-18,message-threads-2026-08-12,caller-feature"
@@ -4444,7 +4444,7 @@ func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 
 // 指纹路径重建请求头后，渠道规则仍可设置其他头；OAuth 账号身份头最终由指纹决定。
 func TestAnthropicOAuthBuildProxyRequestKeepsCustomHeaderRules(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{store: newCodexAuthTestStore(t)})
 	credentialJSON, err := (&anthropicauth.Credential{
 		Type: anthropicauth.ChannelType, AccessToken: "access", RefreshToken: "refresh",
 		Expired: "2030-01-01T00:00:00Z", AccountUUID: "account-uuid",

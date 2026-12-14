@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ccLoad/internal/antigravityauth"
@@ -123,6 +124,7 @@ func TestChannelProxyDiagnosticsRedactCredentials(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestAntigravityMetadataTimeoutClosesSOCKS5Handshake(t *testing.T) {
+	t.Parallel()
 	proxy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -157,11 +159,28 @@ func TestAntigravityMetadataTimeoutClosesSOCKS5Handshake(t *testing.T) {
 		}
 	})
 	server.antigravityService.DailyAPIBaseURL = upstream
+	// 用虚拟时钟验证订阅本身的超时预算，真实 TCP 握手只需验证任务到期后的连接隔离。
+	synctest.Test(t, func(t *testing.T) {
+		client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}
+		manager := newAntigravityCredentialManager(antigravityauth.NewService(client), store, nil, nil)
+		start := time.Now()
+		_, err := manager.credentialWithMetadata(t.Context(), cfg)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 5*time.Second {
+			t.Fatalf("subscription timeout after %v: %v", time.Since(start), err)
+		}
+	})
+	taskCtx, cancelTask := context.WithTimeout(ctx, time.Second)
+	defer cancelTask()
+	manager := newAntigravityCredentialManager(server.antigravityService, store, server.getClientForChannel, nil)
+	manager.refreshTracker = &oauthCredentialRefreshTracker{ctx: taskCtx, cancel: cancelTask}
 	waiterCtx, cancelWaiter := context.WithCancel(ctx)
 	defer cancelWaiter()
 	waiterDone := make(chan error, 1)
 	go func() {
-		_, err := server.antigravityCredentials.credentialWithMetadata(waiterCtx, cfg)
+		_, err := manager.credentialWithMetadata(waiterCtx, cfg)
 		waiterDone <- err
 	}()
 	taskConn, err := proxy.Accept()
@@ -179,7 +198,7 @@ func TestAntigravityMetadataTimeoutClosesSOCKS5Handshake(t *testing.T) {
 
 	taskDone := make(chan error, 1)
 	go func() {
-		_, err := server.antigravityCredentials.credentialWithMetadata(ctx, cfg)
+		_, err := manager.credentialWithMetadata(ctx, cfg)
 		taskDone <- err
 	}()
 	cancelWaiter()
@@ -283,6 +302,7 @@ func (t *closeIdleTrackingRoundTripper) closeCount() int {
 }
 
 func TestServerUsesStandardHTTP11OnlyForAntigravity(t *testing.T) {
+	t.Parallel()
 	type observedRequest struct {
 		path     string
 		protocol int
@@ -306,7 +326,8 @@ func TestServerUsesStandardHTTP11OnlyForAntigravity(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	base := buildHTTPTransport(true, 1)
-	maxAge := 100 * time.Millisecond
+	// Long enough for the first TLS handshake and the reuse request under a loaded race run.
+	maxAge := time.Second
 	server := newTestServer(&Server{
 		client:                   newUpstreamHTTPClient(base, maxAge),
 		skipTLSVerify:            true,

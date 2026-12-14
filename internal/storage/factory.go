@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ccLoad/internal/config"
@@ -323,15 +324,64 @@ func CreatePostgresStoreForTest(dsn string) (Store, error) {
 	return s, nil
 }
 
-// CreateSQLiteStore 直接创建 SQLite 存储实例（测试辅助函数）
-// 生产代码应使用 NewStore() 工厂函数
-// 测试代码可用此函数创建独立的测试数据库
+/**
+ * @brief 创建独立的 SQLite 测试库，内存库复用池中已恢复成迁移后模板状态的连接。
+ * @param path 数据库路径，仅 :memory: 使用连接池。
+ * @return 调用方负责关闭的测试存储；内存库关闭时连接复位后回池。
+ * @return 打开、迁移或恢复数据库失败时返回错误。
+ */
 func CreateSQLiteStore(path string) (Store, error) {
+	if path == ":memory:" {
+		base, err := sqliteMemoryBaseConnector()
+		if err != nil {
+			return nil, err
+		}
+		db := sql.OpenDB(sqliteMemoryConnector{base: base})
+		configureSQLitePool(db)
+		if err := db.Ping(); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return sqlstore.NewSQLStore(db, "sqlite"), nil
+	}
 	s, err := createSQLiteStore(path)
 	if err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+/**
+ * @brief 仅缓存空库的序列化内容，驱动在 Deserialize 时为每个连接分配独立副本。
+ */
+var sqliteTestTemplate = sync.OnceValues(func() ([]byte, error) {
+	db, err := migratedSQLiteDB(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	var data []byte
+	err = withSQLiteConn(db, func(raw any) error {
+		var err error
+		data, err = raw.(interface{ Serialize() ([]byte, error) }).Serialize()
+		return err
+	})
+	return data, err
+})
+
+/**
+ * @brief 在独占的 SQLite 连接上导出或恢复测试库。
+ * @param db 单连接数据库。
+ * @param fn 仅在回调期间使用驱动连接的操作。
+ * @return 获取连接或执行操作失败时返回错误。
+ */
+func withSQLiteConn(db *sql.DB, fn func(any) error) error {
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	return conn.Raw(fn)
 }
 
 // CreateMySQLStoreForTest 直接创建 MySQL 存储实例（测试/Benchmark 辅助函数）
@@ -347,6 +397,20 @@ func CreateMySQLStoreForTest(dsn string) (Store, error) {
 
 // createSQLiteStore 内部函数，返回具体类型以支持生命周期方法调用
 func createSQLiteStore(path string) (*sqlstore.SQLStore, error) {
+	db, err := migratedSQLiteDB(path)
+	if err != nil {
+		return nil, err
+	}
+	return sqlstore.NewSQLStore(db, "sqlite"), nil
+}
+
+/**
+ * @brief 按统一的 SQLite 连接参数打开数据库。
+ * @param path 数据库文件路径或 :memory:。
+ * @return 调用方负责关闭的单连接数据库。
+ * @return 创建目录或打开数据库失败时返回错误。
+ */
+func openSQLiteDB(path string) (*sql.DB, error) {
 	// 创建数据目录
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil { //nolint:gosec // G301: 数据目录需要服务进程可写
 		return nil, err
@@ -358,18 +422,33 @@ func createSQLiteStore(path string) (*sqlstore.SQLStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开SQLite失败: %w", err)
 	}
+	configureSQLitePool(db)
+	return db, nil
+}
 
-	// 连接池配置
-	// SQLite 单进程多连接高并发写会触发 BUSY/DEADLOCK，导致冷却等事务更新不可靠。
-	// 强制单连接，由 database/sql 串行化所有事务（单写者模式）。
-	// 读性能：热读已被缓存层吸收（Channel/APIKey/Cooldown），影响有限。
-	// 扩展路径：真有性能问题应切换 MySQL，而非在 SQLite 上堆锁。
+/**
+ * @brief 把 SQLite 连接池限制为单连接单写者。
+ * @param db 待配置的 SQLite 数据库句柄。
+ * @details SQLite 单进程多连接高并发写会触发 BUSY/DEADLOCK，导致冷却等事务更新不可靠；
+ *          由 database/sql 串行化所有事务。热读已被缓存层吸收，真有性能问题应切换 MySQL。
+ */
+func configureSQLitePool(db *sql.DB) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(config.SQLiteConnMaxLifetime)
+}
 
-	// 创建统一的 SQLStore
-	store := sqlstore.NewSQLStore(db, "sqlite")
+/**
+ * @brief 打开 SQLite 数据库并执行完整迁移。
+ * @param path 数据库文件路径或 :memory:。
+ * @return 已迁移的数据库，调用方负责关闭。
+ * @return 打开或迁移失败时返回错误。
+ */
+func migratedSQLiteDB(path string) (*sql.DB, error) {
+	db, err := openSQLiteDB(path)
+	if err != nil {
+		return nil, err
+	}
 
 	// 执行SQLite迁移（带超时）
 	migrateCtx, migrateCancel := context.WithTimeout(context.Background(), config.StartupMigrationTimeout)
@@ -383,7 +462,7 @@ func createSQLiteStore(path string) (*sqlstore.SQLStore, error) {
 		log.Printf("[WARN] SQLite PRAGMA optimize 失败: %v", err)
 	}
 
-	return store, nil
+	return db, nil
 }
 
 // resolveSQLitePath 解析SQLite数据库路径（未设置SQLITE_PATH时调用）

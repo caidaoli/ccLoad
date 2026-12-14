@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ccLoad/internal/model"
@@ -238,7 +239,7 @@ func TestProxyOpenCodeResponsesCompatibilityScope(t *testing.T) {
 func TestOpenCodeResponsesReplayAndIncrementalUseSameWireNames(t *testing.T) {
 	const endpoint = "https://opencode.ai/zen/go"
 	const modelName = "muse-spark-1.3-contributor"
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	cfg := &model.Config{ID: 4, URLs: model.ChannelURLs{{URL: endpoint}}}
 	incremental := []byte(`{"model":"muse-spark-1.3-contributor","tools":[{"type":"namespace","name":"papers","tools":[{"type":"function","name":"search","parameters":{"type":"object"}}]}],"input":[{"role":"user","content":"continue"}]}`)
 	replay := setJSONRaw(incremental, "input", `[{"type":"function_call","name":"papers__search","call_id":"old","arguments":"{}"},{"type":"function_call_output","call_id":"old","output":"done"},{"role":"user","content":"continue"}]`)
@@ -473,7 +474,7 @@ func TestOpenCodeSessionHeaderIsUsedByProxyAndAdminBuilders(t *testing.T) {
 		URLs: model.ChannelURLs{{URL: endpoint}},
 	}
 
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	body := []byte(`{"model":"gpt-5.4","input":[]}`)
 	proxyCtx := &requestContext{
 		ctx:              context.Background(),
@@ -816,7 +817,7 @@ func TestOpenCodeRequestBodyAnthropicThinking(t *testing.T) {
 func TestOpenCodeRequestBodyAndHeadersEndpointScope(t *testing.T) {
 	for _, target := range []string{"https://opencode.ai/zen", "https://opencode.ai/zen/go", "https://example.test/v1", "https://opencode.ai/zen"} {
 		t.Run(target, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := newTestServer(&Server{})
 			cfg := &model.Config{ID: 4, URLs: model.ChannelURLs{{URL: "https://opencode.ai/zen/go"}, {URL: "https://example.test/v1"}}}
 			body := []byte(`{"model":"gpt-test","input":"hi","max_output_tokens":1}`)
 			reqCtx := &requestContext{ctx: context.Background(), startTime: time.Now(), clientProtocol: protocol.Codex, upstreamProtocol: protocol.Codex,
@@ -876,7 +877,7 @@ func TestOpenCodeRequestBodyInferenceFamilyScope(t *testing.T) {
 		{"/v1/systemone", protocol.SystemOne},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := newTestServer(&Server{})
 			cfg := &model.Config{ID: 4, URLs: model.ChannelURLs{{URL: "https://opencode.ai/zen/go"}}}
 			body := []byte(`{"model":"deepseek-test","input":"hi","max_output_tokens":1,"messages":[{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"custom","arguments":"{}"}}]}]}`)
 			reqCtx := &requestContext{ctx: context.Background(), startTime: time.Now(), clientProtocol: tc.upstream, upstreamProtocol: tc.upstream,
@@ -1068,7 +1069,7 @@ func TestOpenCodeRequestBodyFreeWithoutTools(t *testing.T) {
 	} {
 		upstream := tc.upstream
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := newTestServer(&Server{})
 			cfg := &model.Config{ID: 4, URLs: model.ChannelURLs{{URL: "https://opencode.ai/zen/go"}}}
 			path := "/v1/chat/completions"
 			switch upstream {
@@ -1377,42 +1378,44 @@ func TestProxyOpenCodeFreeUsageLimitCoolsOnlyAffectedModel(t *testing.T) {
 func TestOpenCodeFreeNonStreamStopsFirstByteDeadlineAfterEvent(t *testing.T) {
 	for _, upstream := range []protocol.Protocol{protocol.OpenAI, protocol.Codex, protocol.Anthropic, protocol.Gemini} {
 		t.Run(string(upstream), func(t *testing.T) {
-			env := setupProxyTestEnv(t, []testChannel{{name: "OpenCode", upstreamProtocol: string(upstream), protocolTransformMode: model.ProtocolTransformModeLocal, models: "model-free", apiKey: "test-key"}}, map[int]string{0: "https://opencode.ai/zen"})
-			const firstByteTimeout = 100 * time.Millisecond
-			const completionDelay = 3 * firstByteTimeout
-			env.server.firstByteTimeout = firstByteTimeout
-			prefix, suffix := openCodeFreeToolStreamFixture(upstream)
-			if upstream == protocol.OpenAI {
-				suffix = prefix + suffix
-				prefix = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n"
-			}
-			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-				reader, writer := io.Pipe()
-				go func() {
-					defer func() { _ = writer.Close() }()
-					if _, err := io.WriteString(writer, prefix); err != nil {
-						return
-					}
-					timer := time.NewTimer(completionDelay)
-					defer timer.Stop()
-					select {
-					case <-r.Context().Done():
-						return
-					case <-timer.C:
-						_, _ = io.WriteString(writer, suffix)
-					}
-				}()
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
-			})}
-			started := time.Now()
-			response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "model-free", "stream": false, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
-			if response.Code != 200 || time.Since(started) < completionDelay || gjson.GetBytes(response.Body.Bytes(), "choices.0.message.tool_calls.0.function.name").String() != "lookup" {
-				t.Fatalf("first-byte deadline canceled a progressing completion: elapsed=%v status=%d body=%s", time.Since(started), response.Code, response.Body.String())
-			}
-			entry := waitForProxyLog(t, env, "model-free")
-			if entry.StatusCode != 200 || entry.Duration < completionDelay.Seconds() {
-				t.Fatalf("successful long generation not preserved: %+v", entry)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				env := setupProxyTestEnv(t, []testChannel{{name: "OpenCode", upstreamProtocol: string(upstream), protocolTransformMode: model.ProtocolTransformModeLocal, models: "model-free", apiKey: "test-key"}}, map[int]string{0: "https://opencode.ai/zen"})
+				const firstByteTimeout = 100 * time.Millisecond
+				const completionDelay = 3 * firstByteTimeout
+				env.server.firstByteTimeout = firstByteTimeout
+				prefix, suffix := openCodeFreeToolStreamFixture(upstream)
+				if upstream == protocol.OpenAI {
+					suffix = prefix + suffix
+					prefix = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+				}
+				env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					reader, writer := io.Pipe()
+					go func() {
+						defer func() { _ = writer.Close() }()
+						if _, err := io.WriteString(writer, prefix); err != nil {
+							return
+						}
+						timer := time.NewTimer(completionDelay)
+						defer timer.Stop()
+						select {
+						case <-r.Context().Done():
+							return
+						case <-timer.C:
+							_, _ = io.WriteString(writer, suffix)
+						}
+					}()
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+				})}
+				started := time.Now()
+				response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{"model": "model-free", "stream": false, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}, nil)
+				if response.Code != 200 || time.Since(started) < completionDelay || gjson.GetBytes(response.Body.Bytes(), "choices.0.message.tool_calls.0.function.name").String() != "lookup" {
+					t.Fatalf("first-byte deadline canceled a progressing completion: elapsed=%v status=%d body=%s", time.Since(started), response.Code, response.Body.String())
+				}
+				entry := waitForProxyLog(t, env, "model-free")
+				if entry.StatusCode != 200 || entry.Duration < completionDelay.Seconds() {
+					t.Fatalf("successful long generation not preserved: %+v", entry)
+				}
+			})
 		})
 	}
 }

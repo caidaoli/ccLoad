@@ -1322,6 +1322,8 @@ func TestProxy_StreamingGeminiResponseToCodexTransform_MultipleToolCallsAcrossCh
  * @param t 测试上下文。
  */
 func TestProxy_GeminiZeroOutputFailover(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnv(t, nil, nil)
 	for _, provider := range []string{"gemini", "antigravity"} {
 		for _, client := range []string{"gemini", "openai", "anthropic", "codex"} {
 			for _, reason := range []string{"signature_eof", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"} {
@@ -1359,7 +1361,7 @@ func TestProxy_GeminiZeroOutputFailover(t *testing.T) {
 							channels[i].oauthCredential = antigravityProxyTestCredential(t, "zero-output-at")
 						}
 					}
-					env := setupProxyTestEnv(t, channels, map[int]string{0: primary.URL, 1: fallback.URL})
+					ids := env.scenarioChannels(t, channels, map[int]string{0: primary.URL, 1: fallback.URL})
 					path, request := geminiOutputTestRequest(client, true)
 					response := doProxyRequest(t, env.engine, path, request, nil)
 					if response.Code != http.StatusOK || primaryCalls.Load() != 1 || fallbackCalls.Load() != 1 {
@@ -1391,7 +1393,9 @@ func TestProxy_GeminiZeroOutputFailover(t *testing.T) {
 					if text != "recovered" {
 						t.Fatalf("text=%q body=%s", text, response.Body.String())
 					}
-					entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool { return entry.StatusCode == http.StatusBadGateway })
+					entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+						return entry.ChannelID == ids[0] && entry.StatusCode == http.StatusBadGateway
+					})
 					if entry == nil {
 						t.Fatal("missing failed attempt log")
 					}
@@ -1439,6 +1443,8 @@ func geminiOutputTestRequest(client string, stream bool) (string, map[string]any
  * @param t 测试上下文。
  */
 func TestProxy_GeminiZeroOutputBoundaries(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnv(t, nil, nil)
 	for _, provider := range []string{"gemini", "antigravity"} {
 		for _, client := range []string{"gemini", "openai", "anthropic", "codex"} {
 			for _, tc := range []struct {
@@ -1474,7 +1480,7 @@ func TestProxy_GeminiZeroOutputBoundaries(t *testing.T) {
 					if provider == "antigravity" {
 						ch.authType, ch.oauthCredential = model.AuthTypeAntigravityOAuth, antigravityProxyTestCredential(t, "boundary-at")
 					}
-					env := setupProxyTestEnv(t, []testChannel{ch}, map[int]string{0: upstream.URL})
+					ids := env.scenarioChannels(t, []testChannel{ch}, map[int]string{0: upstream.URL})
 					path, request := geminiOutputTestRequest(client, true)
 					response := doProxyRequest(t, env.engine, path, request, nil)
 					if response.Code != http.StatusOK || calls.Load() != 1 {
@@ -1499,7 +1505,9 @@ func TestProxy_GeminiZeroOutputBoundaries(t *testing.T) {
 						t.Fatalf("errors=%d want=%d body=%s", errorsSeen, wantErrors, response.Body.String())
 					}
 					if tc.failed {
-						entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool { return entry.StatusCode == http.StatusBadGateway })
+						entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+							return entry.ChannelID == ids[0] && entry.StatusCode == http.StatusBadGateway
+						})
 						if entry == nil || entry.InputTokens != 13 || entry.OutputTokens != 2 {
 							t.Fatalf("missing partial-stream error usage: %+v", entry)
 						}
@@ -1765,6 +1773,8 @@ func requireGeminiStreamError(t *testing.T, frame string, code int64, status, me
  * @param t 测试上下文。
  */
 func TestProxy_GeminiNonStreamZeroOutput(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnv(t, nil, nil)
 	for _, provider := range []string{"gemini", "antigravity"} {
 		for _, client := range []string{"gemini", "openai", "anthropic", "codex"} {
 			for _, reason := range []string{"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"} {
@@ -1782,7 +1792,7 @@ func TestProxy_GeminiNonStreamZeroOutput(t *testing.T) {
 						if provider == "antigravity" {
 							ch.authType, ch.oauthCredential = model.AuthTypeAntigravityOAuth, antigravityProxyTestCredential(t, "nonstream-at")
 						}
-						env := setupProxyTestEnv(t, []testChannel{ch}, map[int]string{0: upstream.URL})
+						env.scenarioChannels(t, []testChannel{ch}, map[int]string{0: upstream.URL})
 						path, request := geminiOutputTestRequest(client, false)
 						response := doProxyRequest(t, env.engine, path, request, nil)
 						wantStatus := http.StatusOK

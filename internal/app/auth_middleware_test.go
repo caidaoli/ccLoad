@@ -127,6 +127,62 @@ func TestRequireAPIAuth_RefreshesStaleTokenCache(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证已通过认证的代理请求在令牌停用后仍使用准入时的隐私模式。
+ * @param t Go 测试上下文。
+ */
+func TestAuthenticatedRequestRetainsPrivacyModeAfterRevocation(t *testing.T) {
+	for _, web := range []bool{false, true} {
+		name := "API"
+		if web {
+			name = "Web"
+		}
+		t.Run(name, func(t *testing.T) {
+			server := newInMemoryServer(t)
+			svc := server.authService
+			ctx := context.Background()
+			plain := "privacy-mode-override"
+			token := &model.AuthToken{Token: model.HashToken(plain), IsActive: true, PrivacyMode: model.TokenPrivacyModeOn}
+			if err := server.store.CreateAuthToken(ctx, token); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.ReloadAuthTokens(); err != nil {
+				t.Fatal(err)
+			}
+
+			router := gin.New()
+			if web {
+				router.Use(func(c *gin.Context) {
+					c.Set(webIdentityContextKey, WebIdentity{Role: model.WebRoleAPIToken, AuthTokenID: token.ID})
+				}, svc.RequireWebAPITokenProxyAuth())
+			} else {
+				router.Use(svc.RequireAPIAuth())
+			}
+			router.POST("/proxy", func(c *gin.Context) {
+				token.IsActive = false
+				if err := server.store.UpdateAuthToken(ctx, token); err != nil {
+					t.Fatal(err)
+				}
+				if err := svc.ReloadAuthTokens(); err != nil {
+					t.Fatal(err)
+				}
+				if got := svc.tokenPrivacyModeFromGin(c); got != model.TokenPrivacyModeOn {
+					t.Fatalf("admitted request privacy mode after revocation = %q, want on", got)
+				}
+				c.Status(http.StatusNoContent)
+			})
+
+			req := httptest.NewRequest(http.MethodPost, "/proxy", nil)
+			req.Header.Set("Authorization", "Bearer "+plain)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("request status=%d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestRequireWebAuth_RefreshFailureDoesNotRevokeSession(t *testing.T) {
 	svc := newTestAuthService(t)
 	svc.apiTokenLoginEnabled = true

@@ -13,6 +13,7 @@ import (
 // TestCacheIsolation_GetEnabledChannelsByModel 验证 GetEnabledChannelsByModel 返回深拷贝
 // [FIX] P0-2: 防止调用方修改污染缓存
 func TestCacheIsolation_GetEnabledChannelsByModel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "isolation.db")
@@ -141,6 +142,7 @@ func TestCacheIsolation_GetEnabledChannelsByModel(t *testing.T) {
 
 // TestCacheIsolation_WildcardQuery 验证通配符查询的深拷贝
 func TestCacheIsolation_WildcardQuery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "isolation_wildcard.db")

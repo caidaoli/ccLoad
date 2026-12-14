@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"ccLoad/internal/config"
 	"ccLoad/internal/protocol"
 
 	"github.com/tidwall/gjson"
@@ -176,11 +175,23 @@ func TestResponsesCompactionRemovesTopLevelOutputText(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证回放字节数上限同时计入 base64 与响应封装，并允许刚好达到上限。
+ * @param t 测试上下文。
+ */
 func TestResponsesCompactionRejectsEncodedResponseTooLargeForReplay(t *testing.T) {
-	// The summary itself fits, but base64 and the response envelope exceed
-	// the request limit and would make the capsule impossible to replay.
-	body := []byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + strings.Repeat("x", config.DefaultMaxBodyBytes*3/4) + `"}]}]}`)
-	if _, err := buildResponsesCompactionResponse(body, false); err == nil {
-		t.Fatal("accepted a capsule larger than the request body limit")
+	body := []byte(`{"id":"resp_summary","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"previous work"}]}]}`)
+	response, err := buildResponsesCompactionResponse(body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseSize := len(response)
+	if got, err := buildResponsesCompactionResponseWithLimit(body, false, responseSize); err != nil || len(got) != responseSize {
+		t.Fatalf("response at %d-byte limit: got %d bytes, err=%v", responseSize, len(got), err)
+	}
+
+	// The summary still fits one byte below the encoded response size.
+	if got, err := buildResponsesCompactionResponseWithLimit(body, false, responseSize-1); got != nil || err == nil || err.Error() != "compaction response exceeds maximum reusable body size" {
+		t.Fatalf("response above %d-byte limit: got %d bytes, err=%v", responseSize-1, len(got), err)
 	}
 }

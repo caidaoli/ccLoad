@@ -233,7 +233,7 @@ func TestExtractAnthropicUserID(t *testing.T) {
 
 func TestBuildProxyRequest_CodexSessionInjection_Anthropic(t *testing.T) {
 	resetCodexSessionCache()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -287,7 +287,7 @@ func TestBuildProxyRequest_CodexSessionInjection_Anthropic(t *testing.T) {
 
 func TestBuildProxyRequest_CodexSessionInjection_NonCodexUpstreamSkipped(t *testing.T) {
 	resetCodexSessionCache()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -326,7 +326,7 @@ func TestBuildProxyRequest_CodexSessionInjection_NonCodexUpstreamSkipped(t *test
 
 func TestBuildProxyRequest_CodexSessionInjection_ClientHeaderNotOverwritten(t *testing.T) {
 	resetCodexSessionCache()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -437,7 +437,7 @@ func TestBuildProxyRequest_CodexIdentityHeadersAndTurnState(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			resetCodexSessionCache()
-			srv := newInMemoryServer(t)
+			srv := newTestServer(&Server{})
 
 			cfg := &model.Config{
 				ID:   1,

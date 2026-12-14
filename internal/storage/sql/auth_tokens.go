@@ -27,7 +27,7 @@ const authTokenSelectColumns = `
 	cost_used_microusd, cost_limit_microusd,
 	cost_daily_used_microusd, cost_daily_limit_microusd, cost_daily_period_start,
 	cost_monthly_used_microusd, cost_monthly_limit_microusd, cost_monthly_period_start,
-	allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
+	allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit, privacy_mode
 `
 
 func marshalJSONList[T any](field string, values []T) (string, error) {
@@ -184,6 +184,7 @@ func scanAuthToken(scanner interface {
 		&channelRestrictionMode,
 		&token.MaxConcurrency,
 		&token.RPMLimit,
+		&token.PrivacyMode,
 	); err != nil {
 		return nil, err
 	}
@@ -225,6 +226,9 @@ func scanAuthToken(scanner interface {
 	if _, err := normalizeAuthTokenChannelRestrictionMode(token); err != nil {
 		return nil, err
 	}
+	if err := model.ValidateTokenPrivacyMode(token.PrivacyMode); err != nil {
+		return nil, err
+	}
 	if err := token.ValidateUsageLimits(); err != nil {
 		return nil, err
 	}
@@ -246,6 +250,9 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 		return errors.New("token id cannot be 0")
 	}
 	if err := token.ValidateUsageLimits(); err != nil {
+		return err
+	}
+	if err := model.ValidateTokenPrivacyMode(token.PrivacyMode); err != nil {
 		return err
 	}
 	if token.CreatedAt.IsZero() {
@@ -286,9 +293,9 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 				cost_used_microusd, cost_limit_microusd,
 				cost_daily_used_microusd, cost_daily_limit_microusd, cost_daily_period_start,
 				cost_monthly_used_microusd, cost_monthly_limit_microusd, cost_monthly_period_start,
-				allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
+				allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit, privacy_mode
 			)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				token = excluded.token,
 				description = excluded.description,
@@ -323,7 +330,8 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 				allowed_channel_ids = excluded.allowed_channel_ids,
 				channel_restriction_mode = excluded.channel_restriction_mode,
 				max_concurrency = excluded.max_concurrency,
-				rpm_limit = excluded.rpm_limit`
+				rpm_limit = excluded.rpm_limit,
+				privacy_mode = excluded.privacy_mode`
 		args := []any{
 			token.ID,
 			token.Token,
@@ -360,6 +368,7 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			channelRestrictionMode,
 			token.MaxConcurrency,
 			token.RPMLimit,
+			token.PrivacyMode,
 		}
 		if s.IsPostgres() {
 			err = s.withPostgresExplicitIDTx(ctx, "auth_tokens", func(tx *sql.Tx) error {
@@ -396,9 +405,9 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			cost_used_microusd, cost_limit_microusd,
 			cost_daily_used_microusd, cost_daily_limit_microusd, cost_daily_period_start,
 			cost_monthly_used_microusd, cost_monthly_limit_microusd, cost_monthly_period_start,
-			allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit
+			allowed_models, model_restriction_mode, allowed_channel_ids, channel_restriction_mode, max_concurrency, rpm_limit, privacy_mode
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			token = VALUES(token),
 			description = VALUES(description),
@@ -433,7 +442,8 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			allowed_channel_ids = VALUES(allowed_channel_ids),
 			channel_restriction_mode = VALUES(channel_restriction_mode),
 			max_concurrency = VALUES(max_concurrency),
-			rpm_limit = VALUES(rpm_limit)
+			rpm_limit = VALUES(rpm_limit),
+			privacy_mode = VALUES(privacy_mode)
 	`,
 			token.ID,
 			token.Token,
@@ -470,6 +480,7 @@ func (s *SQLStore) UpsertAuthTokenAllFields(ctx context.Context, token *model.Au
 			channelRestrictionMode,
 			token.MaxConcurrency,
 			token.RPMLimit,
+			token.PrivacyMode,
 		)
 		return execErr
 	})
@@ -491,9 +502,9 @@ const (
 		success_count, failure_count, stream_avg_ttfb, avg_duration, stream_count, duration_count,
 		prompt_tokens_total, completion_tokens_total, total_cost_usd, effective_cost_usd, allowed_models, model_restriction_mode, allowed_channel_ids,
 		channel_restriction_mode, cost_used_microusd, cost_limit_microusd,
-		cost_daily_limit_microusd, cost_monthly_limit_microusd, max_concurrency, rpm_limit` ///< 除自增主键外的列。
+		cost_daily_limit_microusd, cost_monthly_limit_microusd, max_concurrency, rpm_limit, privacy_mode` ///< 除自增主键外的列。
 
-	authTokenInsertCommonValues = `?, ?, ?, ?, ?, ?, 0, 0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?` ///< 与列顺序对应的表达式。
+	authTokenInsertCommonValues = `?, ?, ?, ?, ?, ?, 0, 0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?` ///< 与列顺序对应的表达式。
 )
 
 /**
@@ -510,6 +521,9 @@ func authTokenInsertCommonArgs(token *model.AuthToken) ([]any, error) {
 		return nil, errors.New("token hash cannot be empty")
 	}
 	if err := token.ValidateUsageLimits(); err != nil {
+		return nil, err
+	}
+	if err := model.ValidateTokenPrivacyMode(token.PrivacyMode); err != nil {
 		return nil, err
 	}
 	if token.CreatedAt.IsZero() {
@@ -550,6 +564,7 @@ func authTokenInsertCommonArgs(token *model.AuthToken) ([]any, error) {
 		allowedModelsJSON, modelRestrictionMode, allowedChannelIDsJSON,
 		channelRestrictionMode,
 		token.CostLimitMicroUSD, token.CostDailyLimitMicroUSD, token.CostMonthlyLimitMicroUSD, token.MaxConcurrency, token.RPMLimit,
+		token.PrivacyMode,
 	}, nil
 }
 
@@ -814,6 +829,9 @@ func (s *SQLStore) UpdateAuthToken(ctx context.Context, token *model.AuthToken) 
 	if err := token.ValidateUsageLimits(); err != nil {
 		return err
 	}
+	if err := model.ValidateTokenPrivacyMode(token.PrivacyMode); err != nil {
+		return err
+	}
 
 	var expiresAt any = int64(0)
 	if token.ExpiresAt != nil {
@@ -856,9 +874,10 @@ func (s *SQLStore) UpdateAuthToken(ctx context.Context, token *model.AuthToken) 
 		    allowed_channel_ids = ?,
 		    channel_restriction_mode = ?,
 		    max_concurrency = ?,
-		    rpm_limit = ?
+		    rpm_limit = ?,
+		    privacy_mode = ?
 		WHERE id = ?
-	`, token.Description, expiresAt, lastUsedAt, token.IsActive, token.CostLimitMicroUSD, token.CostDailyLimitMicroUSD, token.CostMonthlyLimitMicroUSD, allowedModelsJSON, modelRestrictionMode, allowedChannelIDsJSON, channelRestrictionMode, token.MaxConcurrency, token.RPMLimit, token.ID)
+	`, token.Description, expiresAt, lastUsedAt, token.IsActive, token.CostLimitMicroUSD, token.CostDailyLimitMicroUSD, token.CostMonthlyLimitMicroUSD, allowedModelsJSON, modelRestrictionMode, allowedChannelIDsJSON, channelRestrictionMode, token.MaxConcurrency, token.RPMLimit, token.PrivacyMode, token.ID)
 
 	if err != nil {
 		return fmt.Errorf("update auth token: %w", err)

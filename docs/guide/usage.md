@@ -200,6 +200,12 @@ System setting `model_multimodal_fallback` maps non-vision models to fallback mo
 
 ## Privacy Redaction
 
+Each **API Token** follows the global switch by default. Force masking on to use the configured rules even when global masking is off. **Forcing it off skips both masking and blocking for new content.** Existing mappings can still restore replies. Changes apply to subsequent requests and WebSocket turns.
+
+By default, matches are replaced. Select types to block outbound requests when an enabled rule matches. HTTP requests then return 400, and the admin log records the rejection without a channel. Only types produced by enabled detection can be selected; for example, `WORD` requires a non-empty word list. Exact values on the allow list are exempt. The sample dialog shows both the blocking decision and a masked preview. Password fields in English use `SECRET`. Connection string passwords and Chinese, Japanese, and Korean password labels use `PASSWORD`.
+
+To import custom rules, paste a JSON array, one prefix per line, or tab-separated rows with the type, `prefix` or `regex`, and the pattern. Validate and preview the additions and skipped duplicates, append them to the draft, then apply and save. Copy the rules as JSON to export them.
+
 Open **Settings → Privacy redaction**, next to **Dynamic reasoning effort**. Masking is off by default. Enable it, apply the dialog (the server validates the rules on apply and the dialog shows any error), then save all changes; the setting takes effect immediately without restarting.
 
 Click **Test** next to **Reset to default** at the bottom of the dialog to open a test dialog, paste sample text, and see what the upstream would receive under the dialog's current settings (including unapplied changes, treated as enabled), plus each replaced value. The sample is not saved or sent upstream, and closing the test dialog clears the input and results.
@@ -215,6 +221,12 @@ ccLoad restores visible reasoning text for display. On subsequent requests, retu
 With debug logging enabled, logs contain only placeholders, never the replaced values. The debug log dialog highlights placeholders and summarizes, at the top, how many values were masked in the upstream request, how often they occur, and their types.
 
 To check that masking is working, open the **Privacy redaction** group in **Settings → View Runtime Status**. It shows whether masking is enabled, how many requests were masked, the average masking time, replacements per category (secrets, personal info, custom words, custom rules), restored and unrestored placeholders, requests blocked by masking failures, and the mapping dictionary's tokens, entries, and size. In the log table, a purple 🛡 badge at the top right of the **Message** column means that attempt actually sent placeholders upstream; the number is the total of replaced values, and hovering shows the categories. Counts cover distinct values actually sent upstream and never include original values; runtime status counts accumulate for this process and reset on restart.
+
+In message text, ccLoad masks credentials in authorization headers, quoted curl `-H` and `--header` arguments, Cookie and Set-Cookie. Recognized long credentials stay masked when the same caller repeats them alone. Short values and Digest signatures require context to avoid matching ordinary words. Actual HTTP authentication headers remain unchanged.
+
+When rules overlap, the preview lists the types that triggered blocking separately from the replacements. Requests blocked before sending add no new mappings to the shared dictionary. An automatic reasoning decision has its own outbound check. Blocking it stops further attempts to select a reasoning level. The main request follows the usual fallback and still goes through its own check.
+
+Admin logs show gray timing for scans with no replacements and a purple shield when placeholders were sent. Reasoning decisions have their own scan times. The first business attempt includes the initial scan. Retries count only additional scanning. Runtime status averages the total per scanned request or WebSocket turn and counts both policy blocks and masking failures, excluding requests where only the reasoning decision was blocked. Documentation placeholders such as `YOUR_API_KEY` in request text are not masked.
 
 Masking covers recognized text, not image/audio/file content, authentication headers, protocol identifiers, or encrypted reasoning. Rules can miss values or produce false positives; custom rules and allowed values can refine them. Existing logs are not scrubbed. Capacity or processing failures reject the request rather than sending it unmasked.
 

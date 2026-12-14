@@ -305,6 +305,8 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
   const privacyClasses = new Set();
   let privacyFields = [];
   let privacyRuleFields = [];
+  let privacyBlockFields = [];
+  const copiedPrivacyRules = [];
   const privacyButton = {
     dataset: {}, isConnected: true,
     addEventListener(type, listener) { if (type === 'click') this.listener = listener; },
@@ -383,11 +385,17 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
     set innerHTML(html) {
       privacyFields = privacyControls(html);
       for (const field of privacyFields) if (field.id) elements.set(field.id, field);
-      elements.set('privacyRedactionEditor', { querySelectorAll: () => [...privacyFields, ...privacyRuleFields] });
+      elements.set('privacyRedactionEditor', { querySelectorAll: () => [...privacyFields, ...privacyRuleFields, ...privacyBlockFields] });
       elements.set('privacyRuleRows', {
         set innerHTML(rows) { privacyRuleFields = privacyControls(rows); },
         querySelector: () => privacyRuleFields.find(field => field.dataset.privacyRule)
       });
+      elements.set('privacyBlockKinds', {
+        set innerHTML(choices) { privacyBlockFields = privacyControls(choices); }
+      });
+      for (const id of ['privacyBlockKindsEmpty', 'privacyImportStatus', 'privacyImportPreview']) {
+        elements.set(id, privacyTestStub({ hidden: id !== 'privacyImportStatus' }));
+      }
     }
   });
   const privacyError = { textContent: '', hidden: true };
@@ -471,8 +479,11 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
       if (key === 'settings.msg.detailSeparator') return '；';
       if (key === 'settings.validation.oauthURLDuplicatedScheme') return `协议头重复，请改为 ${params.url}。`;
       if (key === 'settings.privacyRedaction.hitBuiltin') return `内置规则 · ${params.kind}`;
+      if (key === 'settings.privacyRedaction.importReady') return `可追加 ${params.count} 条，已跳过 ${params.duplicates} 条重复规则。`;
       if (key === 'settings.privacyRedaction.hitWord') return `词表第 ${params.index} 项`;
       if (key === 'settings.privacyRedaction.hitCustom') return `自定义规则第 ${params.index} 条 · ${params.kind}`;
+      if (key === 'settings.privacyRedaction.blockKind.API_KEY') return 'API 密钥';
+      if (key === 'settings.privacyRedaction.testBlockedKinds') return `命中 ${params.kinds}，请求将被拦截。下方显示 ${params.count} 项替换和脱敏预览。`;
       if (key === 'settings.privacyRedaction.warningTitle') return '隐私脱敏规则提示（仍可应用和保存）：';
       if (key === 'settings.privacyRedaction.broadPattern') return `自定义规则第 ${params.index} 条匹配范围过宽，可能遮蔽普通文本，请检查。`;
       return key;
@@ -491,7 +502,8 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
     initPageBootstrap(config) {
       bootstrap = config;
     },
-    highlightPrivacyPlaceholders() {}
+    highlightPrivacyPlaceholders() {},
+    async copyToClipboard(text) { copiedPrivacyRules.push(text); }
   };
   const documentListeners = new Map();
   global.document = {
@@ -609,7 +621,7 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
     privacyModal,
     privacyError,
     privacyButton,
-    privacyField: field => privacyFields.find(input => input.dataset.privacyField === field),
+    privacyField: field => [...privacyFields, ...privacyBlockFields].find(input => input.dataset.privacyField === field),
     openPrivacy() { privacyButton.click(); },
     privacyApplyButton,
     // 应用需服务端校验：点击后若发出了校验请求，按服务端接受处理。
@@ -624,13 +636,19 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
       privacyListeners.get('click')?.({ target: button });
     },
     editPrivacyField(field, value) {
-      const target = privacyFields.find(input => input.dataset.privacyField === field);
+      const target = this.privacyField(field);
       assert.ok(target, field);
       if (target.disabled) return;
       if (target.type === 'checkbox') target.checked = value;
       else target.value = value;
       privacyListeners.get(target.type === 'checkbox' ? 'change' : 'input')?.({ target });
     },
+    editPrivacyInput(id, value) {
+      const target = elements.get(id);
+      target.value = value;
+      privacyListeners.get('input')?.({ target });
+    },
+    copiedPrivacyRules,
     privacyPreviews,
     privacyTestModal,
     privacyTest: id => elements.get(id),
@@ -1368,7 +1386,7 @@ const reasoningDefaults = { enabled: false, decision_model: '', business_models:
 const privacyDefaults = {
   enabled: false, secrets: true, personal: false,
   kinds: { ssn: true, passport: true, iban: true, birthday: true, mac: true, serial: true, home: false, userhost: false, ip: false, bucket: false },
-  words: [], words_any_case: false, words_whole: false, rules: [], allow: []
+  words: [], words_any_case: false, words_whole: false, rules: [], allow: [], block_kinds: []
 };
 
 function loadPrivacyPage(t, config = {}) {
@@ -1399,6 +1417,138 @@ test('privacy rules with an omitted kind retain the server default without creat
   await page.applyPrivacy();
   assert.equal(page.hasUnsavedChanges(), false);
   assert.deepEqual(JSON.parse(page.inputs.privacy_redaction.value).rules, [{ prefix: 'internal-', kind: 'CUSTOM' }]);
+});
+
+test('privacy bulk import previews only new rules and appends them to the draft for JSON export', async (t) => {
+  const existing = { kind: 'CUSTOM', prefix: 'legacy_' };
+  const account = { kind: 'ACCOUNT', regex: '(?P<id>acct-[0-9]+)' };
+  const page = await loadPrivacyPage(t, { rules: [existing] });
+  page.openPrivacy();
+  page.editPrivacyInput('privacyImportInput', JSON.stringify([{ prefix: 'legacy_' }, { ...account, kind: ' ACCOUNT ' }, account]));
+  page.privacyAction('preview-privacy-import');
+  assert.deepEqual(JSON.parse(page.privacyPreviews[0].body.config), { rules: [account] });
+  assert.equal(page.privacyPreviews[0].body.text, '');
+  assert.equal(page.privacyTest('privacyAppendImport').disabled, true);
+  page.privacyPreviews[0].resolve({ masked: '', hits: [] });
+  await flushAsyncWork();
+  assert.equal(page.privacyTest('privacyImportStatus').textContent, '可追加 1 条，已跳过 2 条重复规则。');
+  assert.deepEqual(JSON.parse(page.privacyTest('privacyImportPreview').textContent), [account]);
+  assert.equal(page.privacyField('block_kinds.ACCOUNT'), undefined);
+
+  page.privacyAction('append-privacy-import');
+  assert.equal(page.privacyTest('privacyImportPreview').hidden, true);
+  assert.ok(page.privacyField('block_kinds.ACCOUNT'));
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.privacyAction('copy-privacy-rules');
+  assert.deepEqual(JSON.parse(page.copiedPrivacyRules[0]), [existing, account]);
+  await page.applyPrivacy();
+  assert.deepEqual(JSON.parse(page.inputs.privacy_redaction.value).rules, [existing, account]);
+});
+
+test('privacy import handles line rules and rejects local, server and stale validation results', async (t) => {
+  const page = await loadPrivacyPage(t);
+  page.openPrivacy();
+  page.editPrivacyInput('privacyImportInput', '[{"prefix": "xx"}]');
+  page.privacyAction('preview-privacy-import');
+  assert.equal(page.privacyPreviews.length, 0);
+  assert.equal(page.privacyTest('privacyAppendImport').disabled, true);
+  page.editPrivacyInput('privacyImportInput', 'ACCOUNT\tregex\t(');
+  page.privacyAction('preview-privacy-import');
+  page.privacyPreviews[0].reject(new Error('invalid RE2 expression'));
+  await flushAsyncWork();
+  assert.equal(page.privacyTest('privacyImportStatus').textContent, 'invalid RE2 expression');
+  assert.equal(page.privacyTest('privacyAppendImport').disabled, true);
+
+  page.editPrivacyInput('privacyImportInput', 'discard_');
+  page.privacyAction('preview-privacy-import');
+  page.editPrivacyInput('privacyImportInput', 'batch_\r\n\r\nACCOUNT\tregex\tacct-[0-9]+ ');
+  page.privacyAction('preview-privacy-import');
+  page.privacyPreviews[1].resolve({ masked: '', hits: [] });
+  await flushAsyncWork();
+  assert.equal(page.privacyTest('privacyPreviewImport').disabled, true);
+  assert.equal(page.privacyTest('privacyAppendImport').disabled, true);
+  const rules = [{ kind: 'CUSTOM', prefix: 'batch_' }, { kind: 'ACCOUNT', regex: 'acct-[0-9]+ ' }];
+  assert.deepEqual(JSON.parse(page.privacyPreviews[2].body.config), { rules });
+  page.privacyPreviews[2].resolve({ masked: '', hits: [] });
+  await flushAsyncWork();
+  page.privacyAction('append-privacy-import');
+  await page.applyPrivacy();
+  assert.deepEqual(JSON.parse(page.inputs.privacy_redaction.value).rules, rules);
+});
+
+test('privacy block types survive search and intermediate custom type edits and are sent in the preview and save', async (t) => {
+  const page = await loadPrivacyPage(t, { rules: [{ kind: 'RELAY', prefix: 'relay_' }], block_kinds: ['RELAY'] });
+  page.openPrivacy();
+  page.editPrivacyField('personal', true);
+  page.editPrivacyField('kinds.userhost', true);
+  page.editPrivacyInput('privacyBlockKindsSearch', 'host');
+  assert.equal(page.privacyField('block_kinds.RELAY'), undefined);
+  page.editPrivacyField('block_kinds.HOSTNAME', true);
+  page.editPrivacyInput('privacyBlockKindsSearch', '');
+  assert.equal(page.privacyField('block_kinds.RELAY').checked, true);
+  page.editPrivacyRule(0, 'kind', 'RELAY_');
+  assert.equal(page.privacyField('block_kinds.RELAY').checked, true);
+  page.privacyAction('apply-privacy-redaction');
+  assert.equal(page.privacyError.textContent, 'settings.privacyRedaction.invalidBlockKinds');
+  assert.equal(page.privacyPreviews.length, 0);
+  page.editPrivacyRule(0, 'kind', 'RELAY');
+  await page.applyPrivacy();
+  assert.deepEqual(JSON.parse(page.privacyPreviews[0].body.config).block_kinds, ['HOSTNAME', 'RELAY']);
+  page.setAllowSave(true);
+  page.saveButton.click();
+  await flushAsyncWork();
+  assert.deepEqual(JSON.parse(JSON.parse(saveRequests(page)[0].options.body).privacy_redaction).block_kinds, ['HOSTNAME', 'RELAY']);
+});
+
+test('privacy block types require their detection to be enabled', async (t) => {
+  const cases = [
+    ['secrets on accepts SECRET', { block_kinds: ['SECRET'] }, () => {}, true],
+    ['secrets off rejects SECRET', { block_kinds: ['SECRET'] }, page => page.editPrivacyField('secrets', false), false],
+    ['personal with ip on accepts IP', { personal: true, kinds: { ip: true }, block_kinds: ['IP'] }, () => {}, true],
+    ['turning personal off rejects a selected IP', { personal: true, kinds: { ip: true }, block_kinds: ['IP'] }, page => page.editPrivacyField('personal', false), false],
+    ['turning ip off rejects a selected IP', { personal: true, kinds: { ip: true }, block_kinds: ['IP'] }, page => page.editPrivacyField('kinds.ip', false), false],
+    ['words accept WORD', { words: ['internal'], block_kinds: ['WORD'] }, () => {}, true],
+    ['clearing words rejects a selected WORD', { words: ['internal'], block_kinds: ['WORD'] }, page => page.editPrivacyField('words', ''), false],
+    ['custom type is available even if it shares a built-in name', { secrets: false, rules: [{ kind: 'SECRET', prefix: 'proj-' }], block_kinds: ['SECRET'] }, () => {}, true],
+  ];
+  for (const [name, config, configure, accepted] of cases) {
+    await t.test(name, async (subtest) => {
+      const page = await loadPrivacyPage(subtest, config);
+      page.openPrivacy();
+      configure(page);
+      page.privacyAction('apply-privacy-redaction');
+      assert.equal(page.privacyError.textContent, accepted ? '' : 'settings.privacyRedaction.invalidBlockKinds');
+      assert.equal(page.privacyPreviews.length, accepted ? 1 : 0);
+    });
+  }
+});
+
+test('privacy block type choices appear only when the matching detection is enabled', async (t) => {
+  const page = await loadPrivacyPage(t);
+  page.openPrivacy();
+  assert.ok(page.privacyField('block_kinds.SECRET'));
+  for (const kind of ['IP', 'EMAIL', 'WORD']) assert.equal(page.privacyField('block_kinds.' + kind), undefined, kind);
+  page.editPrivacyField('personal', true);
+  assert.ok(page.privacyField('block_kinds.EMAIL'));
+  assert.equal(page.privacyField('block_kinds.IP'), undefined);
+  page.editPrivacyField('kinds.ip', true);
+  assert.ok(page.privacyField('block_kinds.IP'));
+  page.editPrivacyField('words', 'internal');
+  assert.ok(page.privacyField('block_kinds.WORD'));
+  page.editPrivacyField('secrets', false);
+  assert.equal(page.privacyField('block_kinds.SECRET'), undefined);
+});
+
+test('privacy import falls back to line prefixes for bracketed text but rejects non-array JSON', async (t) => {
+  const page = await loadPrivacyPage(t);
+  page.openPrivacy();
+  page.editPrivacyInput('privacyImportInput', '[ACME]_\n{tenant}_');
+  page.privacyAction('preview-privacy-import');
+  assert.deepEqual(JSON.parse(page.privacyPreviews[0].body.config), { rules: [{ kind: 'CUSTOM', prefix: '[ACME]_' }, { kind: 'CUSTOM', prefix: '{tenant}_' }] });
+  page.editPrivacyInput('privacyImportInput', '{"prefix": "abc_"}');
+  page.privacyAction('preview-privacy-import');
+  assert.equal(page.privacyPreviews.length, 1);
+  assert.equal(page.privacyTest('privacyImportStatus').textContent, 'settings.privacyRedaction.importInvalidFormat');
 });
 
 test('privacy modal applies word lists and rules to the batch save payload with hot reload', async (t) => {
@@ -1636,7 +1786,7 @@ test('privacy test dialog previews the unapplied draft and reruns it on reopen',
   assert.equal(page.privacyPreviews[0].body.text, 'key relay_ABCDEF123456');
   assert.deepEqual(JSON.parse(page.privacyPreviews[0].body.config), { ...privacyDefaults, rules: [{ kind: 'RELAY', prefix: 'relay_' }] });
   const placeholder = '{{CCLOAD_RELAY_0123456789abcdef}}';
-  page.privacyPreviews[0].resolve({ masked: 'key ' + placeholder, hits: [{ kind: 'RELAY', source: 'custom', rule_index: 0, value: 'relay_ABCDEF123456', placeholder }] });
+  page.privacyPreviews[0].resolve({ blocked: true, masked: 'key ' + placeholder, hits: [{ kind: 'RELAY', source: 'custom', rule_index: 0, value: 'relay_ABCDEF123456', placeholder }] });
   await flushAsyncWork();
   const result = page.privacyTest('privacyTestResult');
   const resultText = () => result.querySelectorAll('pre').map(output => output.textContent);
@@ -1644,7 +1794,7 @@ test('privacy test dialog previews the unapplied draft and reruns it on reopen',
   assert.equal(result.hidden, false);
   assert.deepEqual(resultText(), ['key ' + placeholder]);
   assert.deepEqual(resultHits(), [['自定义规则第 1 条 · RELAY', 'relay_ABCDEF123456']]);
-  assert.equal(page.privacyTest('privacyTestStatus').textContent, 'settings.privacyRedaction.testHits');
+  assert.equal(page.privacyTest('privacyTestStatus').textContent, 'settings.privacyRedaction.testBlocked');
 
   // 改样例让旧结果失效；改之前发出的请求晚到也不显示。
   page.privacyTestAction('test-privacy-redaction');
@@ -1709,7 +1859,7 @@ test('privacy test reports invalid drafts and server errors without sending or s
   assert.equal(saveRequests(page).length, 0);
 });
 
-test('privacy test identifies builtin, word list and custom rule sources', async (t) => {
+test('privacy test distinguishes blocking types from built-in, word list and custom redactions', async (t) => {
   const page = await loadPrivacyPage(t);
   page.openPrivacy();
   page.privacyAction('open-privacy-test');
@@ -1717,9 +1867,11 @@ test('privacy test identifies builtin, word list and custom rule sources', async
   page.privacyTestAction('test-privacy-redaction');
   page.privacyPreviews[0].resolve({
     masked: 'masked',
+    blocked: true,
+    blocked_kinds: ['API_KEY', 'RELAY'],
     hits: [
-      { kind: 'API_KEY', source: 'builtin', value: 'key', placeholder: 'key-placeholder' },
-      { kind: 'WORD', source: 'word', rule_index: 1, value: 'first', placeholder: 'word-placeholder' },
+      { kind: 'EMAIL', source: 'builtin', value: 'mail@example.org', placeholder: 'email-placeholder' },
+      { kind: 'WORD', source: 'word', rule_index: 1, value: 'key', placeholder: 'word-placeholder' },
       { kind: 'TOKEN', source: 'custom', rule_index: 2, value: 'second', placeholder: 'custom-placeholder' }
     ],
     warnings: []
@@ -1727,8 +1879,10 @@ test('privacy test identifies builtin, word list and custom rule sources', async
   await flushAsyncWork();
   const hits = page.privacyTest('privacyTestResult').querySelectorAll('li');
   assert.deepEqual(hits.map(item => item.children.map(cell => cell.textContent)), [
-    ['内置规则 · API_KEY', 'key'], ['词表第 2 项', 'first'], ['自定义规则第 3 条 · TOKEN', 'second']
+    ['内置规则 · EMAIL', 'mail@example.org'], ['词表第 2 项', 'key'], ['自定义规则第 3 条 · TOKEN', 'second']
   ]);
+  assert.equal(page.privacyTest('privacyTestStatus').textContent,
+    '命中 API 密钥 (API_KEY)、RELAY，请求将被拦截。下方显示 3 项替换和脱敏预览。');
   assert.equal(page.privacyTest('privacyTestWarnings').hidden, true);
 });
 

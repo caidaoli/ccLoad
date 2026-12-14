@@ -344,6 +344,10 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			if err := ensureAuthTokensRPMLimit(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate auth_tokens rpm_limit: %w", err)
 			}
+			if err := ensureColumn(ctx, db, dialect, "auth_tokens", "privacy_mode",
+				"VARCHAR(3) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"); err != nil {
+				return fmt.Errorf("migrate auth_tokens privacy_mode: %w", err)
+			}
 			if err := ensureAuthTokensPerformanceStats(ctx, db, dialect); err != nil {
 				return fmt.Errorf("migrate auth_tokens performance stats: %w", err)
 			}

@@ -23,8 +23,9 @@ type Rule struct {
 	Regex  string `json:"regex,omitempty"`
 }
 
-// Config is the user-editable masking configuration; NewPolicy compiles it. Personal must be enabled for
-// any of Kinds to take effect. Words and Rules are independent of Secrets and Personal.
+/**
+ * @brief 脱敏配置。个人信息子类依赖 Personal，词表和自定义规则独立生效。
+ */
 type Config struct {
 	Enabled      bool            `json:"enabled"`
 	Secrets      bool            `json:"secrets"`
@@ -35,6 +36,7 @@ type Config struct {
 	WordsWhole   bool            `json:"words_whole"`
 	Rules        []Rule          `json:"rules"`
 	Allow        []string        `json:"allow"`
+	BlockKinds   []string        `json:"block_kinds,omitempty"` ///< 已启用且允许名单未豁免的命中类型，命中即阻止外发。
 }
 
 // DefaultConfig leaves masking disabled until the user opts in.
@@ -64,7 +66,7 @@ func ParseConfig(raw string) (Config, error) {
 	}
 	for k, value := range fields {
 		switch k {
-		case "enabled", "secrets", "personal", "kinds", "words", "words_any_case", "words_whole", "rules", "allow":
+		case "enabled", "secrets", "personal", "kinds", "words", "words_any_case", "words_whole", "rules", "allow", "block_kinds":
 		default:
 			return Config{}, errors.New("unknown privacy configuration field")
 		}
@@ -146,7 +148,51 @@ func (c *Config) validate() error {
 			return fmt.Errorf("privacy rule %d has an invalid or empty-matching regular expression", i+1)
 		}
 	}
+	if len(c.BlockKinds) != 0 {
+		// 只能拦截已启用检测会产生的类型，否则配置看似生效却从不拦截。
+		kinds := map[string]bool{"WORD": c.covers("word")}
+		for _, r := range builtinRules {
+			if !c.covers(r.category) {
+				continue
+			}
+			if r.kind != "" {
+				kinds[r.kind] = true
+			}
+			for _, kind := range r.groups {
+				kinds[kind] = true
+			}
+		}
+		for _, r := range c.Rules {
+			kinds[r.Kind] = true
+		}
+		for _, kind := range c.BlockKinds {
+			if !kinds[kind] {
+				return errors.New("privacy block_kinds contains an unknown, disabled, or duplicate kind")
+			}
+			delete(kinds, kind)
+		}
+	}
 	return nil
+}
+
+/**
+ * @brief 判断检测类别在本配置下是否启用。
+ * @param category 内置规则类别；空串为凭据，其余为 personal、word、custom 或个人信息子类。
+ * @return 类别启用时为 true；个人信息子类同时依赖 Personal。
+ */
+func (c *Config) covers(category string) bool {
+	switch category {
+	case "":
+		return c.Secrets
+	case "personal":
+		return c.Personal
+	case "word":
+		return len(c.Words) != 0
+	case "custom":
+		return len(c.Rules) != 0
+	default:
+		return c.Personal && c.Kinds[category]
+	}
 }
 
 func (c Config) clone() Config {
@@ -154,6 +200,7 @@ func (c Config) clone() Config {
 	c.Words = slices.Clone(c.Words)
 	c.Rules = slices.Clone(c.Rules)
 	c.Allow = slices.Clone(c.Allow)
+	c.BlockKinds = slices.Clone(c.BlockKinds)
 	return c
 }
 

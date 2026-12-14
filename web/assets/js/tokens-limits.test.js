@@ -20,7 +20,7 @@ test('RPM payload rejects negative, fractional and non-finite limits', () => {
 /**
  * @brief 在假 DOM 中加载令牌页并执行页面交互
  * @param respond 按请求 URL 返回模拟响应
- * @param run 接收 { actions, changes, inputs, document, requests, notifications } 的交互脚本；
+ * @param run 接收页面动作、DOM、请求和未保存状态的交互脚本；
  *            元素的 listeners 记录 addEventListener 注册的处理器
  */
 async function withTokensPage(respond, run) {
@@ -46,6 +46,7 @@ async function withTokensPage(respond, run) {
   let actions;
   let changes;
   let inputs;
+  let checkFormChanges;
   const window = {
     t: key => key,
     i18n: { onLocaleChange() {} },
@@ -54,7 +55,10 @@ async function withTokensPage(respond, run) {
     initDelegatedActions(config) {
       ({ click: actions, change: changes, input: inputs } = config);
     },
-    guardUnsavedChanges() { return () => {}; },
+    guardUnsavedChanges(check) {
+      checkFormChanges = check;
+      return () => { checkFormChanges = null; };
+    },
     showNotification(message) { notifications.push(message); },
     formatCost: String
   };
@@ -75,7 +79,8 @@ async function withTokensPage(respond, run) {
     require(modulePath);
     bootstrap();
     await new Promise(resolve => setImmediate(resolve));
-    await run({ actions, changes, inputs, document, requests, notifications });
+    await run({ actions, changes, inputs, document, requests, notifications,
+      hasUnsavedChanges: () => checkFormChanges?.() ?? false });
     await new Promise(resolve => setImmediate(resolve));
   } finally {
     delete require.cache[modulePath];
@@ -122,6 +127,55 @@ test('create and edit forms submit RPM limits and reject invalid limits before a
     await actions['update-token']();
     assert.equal(requests.filter(request => ['POST', 'PUT'].includes(request.options.method)).length, submitted);
     assert.ok(notifications.includes('tokens.msg.rpmLimitInteger'));
+  });
+});
+
+test('token forms save privacy overrides and can restore the global setting', async () => {
+  const tokens = [
+    { id: 7, description: 'override', privacy_mode: 'off' },
+    { id: 8, description: 'legacy' }
+  ];
+  await withTokensPage(() => ({ token: 'new-token', tokens }), async ({ actions, document, requests, hasUnsavedChanges }) => {
+    const submittedMode = (method) => {
+      const request = requests.filter(request => request.options.method === method).at(-1);
+      return JSON.parse(request.options.body).privacy_mode;
+    };
+
+    actions['show-create-modal']();
+    const createMode = document.getElementById('tokenPrivacyMode');
+    assert.equal(createMode.value, '');
+    assert.equal(hasUnsavedChanges(), false);
+    createMode.value = 'on';
+    assert.equal(hasUnsavedChanges(), true);
+    document.getElementById('tokenDescription').value = 'new';
+    await actions['create-token']();
+    assert.equal(submittedMode('POST'), 'on');
+    actions['close-token-result-modal']();
+
+    actions['show-create-modal']();
+    assert.equal(createMode.value, '');
+    document.getElementById('tokenDescription').value = 'default';
+    await actions['create-token']();
+    assert.equal(submittedMode('POST'), '');
+    actions['close-token-result-modal']();
+
+    openTokenEditor(document, 7);
+    const editMode = document.getElementById('editTokenPrivacyMode');
+    assert.equal(editMode.value, 'off');
+    assert.equal(hasUnsavedChanges(), false);
+    actions['close-edit-modal']();
+
+    openTokenEditor(document, 8);
+    assert.equal(editMode.value, '');
+    editMode.value = 'off';
+    await actions['update-token']();
+    assert.equal(submittedMode('PUT'), 'off');
+
+    openTokenEditor(document, 7);
+    editMode.value = '';
+    assert.equal(hasUnsavedChanges(), true);
+    await actions['update-token']();
+    assert.equal(submittedMode('PUT'), '');
   });
 });
 

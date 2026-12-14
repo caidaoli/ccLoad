@@ -172,6 +172,8 @@ func TestIsAnthropicThinkingBlockErrorSkipsDisplayExtraInputs(t *testing.T) {
  * @param t 当前测试上下文。
  */
 func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
+	env := setupProxyTestEnv(t, nil, nil)
+	defaultClient := env.server.client
 	for _, scenario := range []string{
 		"cache_1h", "cache_5m", "cache_limit", "cache_native", "cache_global",
 		"binding", "binding_missing_thinking", "binding_disabled", "binding_rule_disabled", "binding_explicit", "binding_forced_tool",
@@ -281,9 +283,10 @@ func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 					headers["Anthropic-Beta"] = "oauth-2025-04-20,per-turn-control-2026-07-01,timing-2026-09-09,message-threads-2026-08-12"
 				}
 			}
-			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: upstreamURL})
+			env.scenarioChannels(t, []testChannel{channel}, map[int]string{0: upstreamURL})
 			var sent []byte
 			var sentHeaders http.Header
+			defer func() { env.server.client = defaultClient }()
 			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				reader := r.Body
 				if r.Header.Get("Content-Encoding") == "gzip" {

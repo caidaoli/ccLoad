@@ -13,24 +13,14 @@ import (
 	sqlstore "ccLoad/internal/storage/sql"
 )
 
-// createTestStoreForSync 创建测试用的存储
-func createTestStoreForSync(t *testing.T, suffix string) *sqlstore.SQLStore {
-	t.Helper()
-	tmpDB := t.TempDir() + "/sync_" + suffix + ".db"
-	store, err := CreateSQLiteStore(tmpDB)
-	if err != nil {
-		t.Fatalf("创建测试存储失败: %v", err)
-	}
-	return store.(*sqlstore.SQLStore)
-}
-
 /**
  * @brief 验证首次恢复搬运主库刷新记录、保留本地权威记录，且不再伪造未完成申领
  * @param t 测试上下文
  */
 func TestSyncManager_RestoreOnStartup_RestoresCodexRefreshJournal(t *testing.T) {
-	source := createTestStoreForSync(t, "refresh_source")
-	target := createTestStoreForSync(t, "refresh_target")
+	t.Parallel()
+	source := createTestSQLiteStore(t)
+	target := createTestSQLiteStore(t)
 	t.Cleanup(func() { _ = source.Close(); _ = target.Close() })
 	ctx := context.Background()
 	channelID := createCodexQuotaChannel(t, source, time.Now())
@@ -137,8 +127,9 @@ func TestSyncManager_RestoreOnStartup_RestoresCodexRefreshJournal(t *testing.T) 
 }
 
 func TestSyncManager_RestoreOnStartup_RestoresOAuthQuotaLedger(t *testing.T) {
-	source := createTestStoreForSync(t, "ledger_source")
-	target := createTestStoreForSync(t, "ledger_target")
+	t.Parallel()
+	source := createTestSQLiteStore(t)
+	target := createTestSQLiteStore(t)
 	defer func() { _ = source.Close(); _ = target.Close() }()
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -164,9 +155,10 @@ func TestSyncManager_RestoreOnStartup_RestoresOAuthQuotaLedger(t *testing.T) {
 }
 
 func TestSyncManager_RestoreOnStartup_EmptyMySQL(t *testing.T) {
+	t.Parallel()
 	// 模拟空的 MySQL（无数据需要恢复）
-	mysql := createTestStoreForSync(t, "mysql_empty")
-	sqlite := createTestStoreForSync(t, "sqlite_empty")
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()
@@ -185,8 +177,9 @@ func TestSyncManager_RestoreOnStartup_EmptyMySQL(t *testing.T) {
 }
 
 func TestSyncManager_RestoreOnStartup_EmptySourceClearsStaleReplica(t *testing.T) {
-	source := createTestStoreForSync(t, "empty_source")
-	target := createTestStoreForSync(t, "stale_target")
+	t.Parallel()
+	source := createTestSQLiteStore(t)
+	target := createTestSQLiteStore(t)
 	defer func() {
 		_ = source.Close()
 		_ = target.Close()
@@ -234,8 +227,9 @@ func TestSyncManager_RestoreOnStartup_EmptySourceClearsStaleReplica(t *testing.T
 }
 
 func TestSyncManager_RestoreOnStartup_RestoresChannelURLStates(t *testing.T) {
-	source := createTestStoreForSync(t, "url_state_source")
-	target := createTestStoreForSync(t, "url_state_target")
+	t.Parallel()
+	source := createTestSQLiteStore(t)
+	target := createTestSQLiteStore(t)
 	defer func() {
 		_ = source.Close()
 		_ = target.Close()
@@ -269,9 +263,10 @@ func TestSyncManager_RestoreOnStartup_RestoresChannelURLStates(t *testing.T) {
 }
 
 func TestSyncManager_RestoreOnStartup_WithData(t *testing.T) {
+	t.Parallel()
 	// 创建 MySQL（源）和 SQLite（目标）
-	mysql := createTestStoreForSync(t, "mysql_data")
-	sqlite := createTestStoreForSync(t, "sqlite_data")
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()
@@ -324,8 +319,9 @@ func TestSyncManager_RestoreOnStartup_WithData(t *testing.T) {
 }
 
 func TestSyncManager_RestoreOnStartup_RestoresMoreThanTenThousandConfigRows(t *testing.T) {
-	source := createTestStoreForSync(t, "large_source")
-	target := createTestStoreForSync(t, "large_target")
+	t.Parallel()
+	source := createTestSQLiteStore(t)
+	target := createTestSQLiteStore(t)
 	defer func() {
 		_ = source.Close()
 		_ = target.Close()
@@ -365,7 +361,8 @@ func TestSyncManager_RestoreOnStartup_RestoresMoreThanTenThousandConfigRows(t *t
 }
 
 func TestSyncManager_RestoreOnStartup_NormalizesNullCredentialForLegacySQLiteReplica(t *testing.T) {
-	source := createTestStoreForSync(t, "nullable_credential_source")
+	t.Parallel()
+	source := createTestSQLiteStore(t)
 	defer func() { _ = source.Close() }()
 
 	targetPath := t.TempDir() + "/legacy_not_null_replica.db"
@@ -435,8 +432,9 @@ func TestSyncManager_RestoreOnStartup_NormalizesNullCredentialForLegacySQLiteRep
  * @param t 测试上下文
  */
 func TestSyncManager_RestoreLogsSnapshot(t *testing.T) {
-	mysql := createTestStoreForSync(t, "mysql_logs")
-	sqlite := createTestStoreForSync(t, "sqlite_logs")
+	t.Parallel()
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()
@@ -497,8 +495,9 @@ func TestSyncManager_RestoreLogsSnapshot(t *testing.T) {
 }
 
 func TestSyncManager_RestoreLogs_DoesNotDuplicateSameLogWithDifferentIDs(t *testing.T) {
-	mysql := createTestStoreForSync(t, "mysql_different_ids")
-	sqlite := createTestStoreForSync(t, "sqlite_different_ids")
+	t.Parallel()
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()
@@ -551,8 +550,9 @@ func TestSyncManager_RestoreLogs_DoesNotDuplicateSameLogWithDifferentIDs(t *test
 }
 
 func TestSyncManager_RestoreLogs_RestoresRowsWhenSQLiteIDIsAhead(t *testing.T) {
-	mysql := createTestStoreForSync(t, "mysql_id_behind")
-	sqlite := createTestStoreForSync(t, "sqlite_id_ahead")
+	t.Parallel()
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()
@@ -617,8 +617,9 @@ func TestSyncManager_RestoreLogs_RestoresRowsWhenSQLiteIDIsAhead(t *testing.T) {
 }
 
 func TestSyncManager_RestoreLogsSnapshot_ZeroDays(t *testing.T) {
-	mysql := createTestStoreForSync(t, "mysql_nologs")
-	sqlite := createTestStoreForSync(t, "sqlite_nologs")
+	t.Parallel()
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()
@@ -661,8 +662,9 @@ func TestSyncManager_RestoreLogsSnapshot_ZeroDays(t *testing.T) {
 // TestSyncManager_RestoreLogsOnStartupImportsTailWithoutReplacingLocalData
 // 验证后续启动只补齐日志尾部，不覆盖 SQLite 中的权威配置与本地日志。
 func TestSyncManager_RestoreLogsOnStartupImportsTailWithoutReplacingLocalData(t *testing.T) {
-	mysql := createTestStoreForSync(t, "mysql_incr")
-	sqlite := createTestStoreForSync(t, "sqlite_incr")
+	t.Parallel()
+	mysql := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
 	defer func() {
 		_ = mysql.Close()
 		_ = sqlite.Close()

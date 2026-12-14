@@ -251,6 +251,7 @@ func TestSDKRunnerReportsVariantSpecificEffortLevels(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestSDKRunnerUsesRecentCatalogOnDiscoveryOutage(t *testing.T) {
+	t.Parallel()
 	agent := &testAgentHandler{sendFn: finishedRunSend(t, "ok")}
 	var failure atomic.Uint32
 	catalog := &testCursorHandlerFunc{listModels: func(*sdkv1.ListModelsRequest) (*sdkv1.ListModelsResponse, error) {

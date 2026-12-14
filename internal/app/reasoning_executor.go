@@ -102,6 +102,7 @@ type reasoningCallResult struct {
 	responseHeader      http.Header
 	debug               *model.DebugLogEntry
 	privacyMasked       privacy.Counts
+	privacyMaskNS       int64 ///< 判定外发前的脱敏耗时（纳秒）。
 }
 
 /**
@@ -307,7 +308,7 @@ func (s *Server) runReasoningDecision(ctx context.Context, start time.Time, cfg 
  * @param levels 可选等级。
  * @return 本渠道最后一次实际调用结果；无调用时仅保留失败原因。
  * @return 成功或确定不应换渠道时为 ActionReturnClient。
- * @return 最后一次尝试的错误，成功时为 nil。
+ * @return 最后一次尝试的错误；命中隐私拦截可用 errors.Is 判为 privacy.ErrBlocked，成功时为 nil。
  */
 func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Config, cfg *model.ReasoningAutoConfig, transcript string, levels []string) (reasoningCallResult, cooldown.Action, error) {
 	result := reasoningCallResult{reason: "decision_unavailable"}
@@ -383,7 +384,7 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 }
 
 /**
- * @brief 判定成功时恢复实际路由；失败时按代理策略选择下一步。
+ * @brief 判定成功时恢复实际路由；隐私拒绝时终止判断，其他失败按代理策略选择下一步。
  * @param ctx 判定预算，取消后停止尝试且不处罚上游。
  * @param cfg 当前渠道。
  * @param keyIndex 本次使用的 Key。
@@ -404,6 +405,13 @@ func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Conf
 			s.sameChannelFailures.reset(sameChannelFailureKey{channelID: cfg.ID, model: result.actualModel})
 		}
 		recordSuccessTTFBToSelector(s.urlSelector, cfg.ID, result.baseURL, &proxyResult{status: result.status, duration: result.duration.Seconds()})
+		return cooldown.ActionReturnClient, false
+	}
+	if isPrivacyRequestError(err) {
+		result.reason = "privacy_masking_failed"
+		if errors.Is(err, privacy.ErrBlocked) {
+			result.reason = "privacy_blocked"
+		}
 		return cooldown.ActionReturnClient, false
 	}
 	if errors.Is(err, ErrChannelRPMExceeded) || errors.Is(err, ErrChannelConcurrencyExceeded) {
@@ -508,6 +516,7 @@ func (s *Server) logReasoningDecisionAttempt(channelID int64, modelName, apiKey 
 	if result.privacyMasked.Total() > 0 {
 		entry.PrivacyMasked = &result.privacyMasked
 	}
+	entry.PrivacyMaskNS = result.privacyMaskNS
 	s.AddLogAsync(entry)
 }
 

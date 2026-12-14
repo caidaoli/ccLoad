@@ -97,7 +97,7 @@ func TestIsStreamingRequest(t *testing.T) {
 // TestBuildProxyRequest 测试请求构建
 func TestBuildProxyRequest(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -144,7 +144,7 @@ func TestBuildProxyRequest(t *testing.T) {
 
 func TestBuildProxyRequest_ExactURLMarkerSkipsEndpointPath(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -183,7 +183,7 @@ func TestBuildProxyRequest_ExactURLMarkerSkipsEndpointPath(t *testing.T) {
 // header 却还是调用方的旧能力集，两边必然对不上。
 func TestBuildProxyRequest_RebuildsClaudeCodeWireForAnthropicMessagesUpstream(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -238,7 +238,7 @@ func TestBuildProxyRequest_RebuildsClaudeCodeWireForAnthropicMessagesUpstream(t 
 
 func TestBuildProxyRequest_KeepsCustomHeaderRulesOnClaudeCodeWire(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -304,7 +304,7 @@ func TestBuildProxyRequest_KeepsCustomHeaderRulesOnClaudeCodeWire(t *testing.T) 
 
 func TestBuildProxyRequest_AnyrouterMergesContext1mIntoClaudeCodeBeta(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	cfg := anyrouterAnthropicCfg()
 	reqCtx := &requestContext{
 		ctx:              context.Background(),
@@ -347,7 +347,7 @@ func TestBuildProxyRequest_AnyrouterMergesContext1mIntoClaudeCodeBeta(t *testing
 
 func TestBuildProxyRequest_KeepsCustomHeaderRulesOnAntigravityWire(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 	cfg := &model.Config{
 		ID:                     1,
 		Name:                   "antigravity",
@@ -392,7 +392,7 @@ func TestBuildProxyRequest_KeepsCustomHeaderRulesOnAntigravityWire(t *testing.T)
 
 func TestBuildProxyRequest_AuthHeadersUseRuntimeUpstreamProtocol(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,
@@ -440,7 +440,7 @@ func TestBuildProxyRequest_AuthHeadersUseRuntimeUpstreamProtocol(t *testing.T) {
 
 func TestBuildProxyRequest_AddsAnthropicVersionForRuntimeAnthropicUpstream(t *testing.T) {
 	t.Parallel()
-	srv := newInMemoryServer(t)
+	srv := newTestServer(&Server{})
 
 	cfg := &model.Config{
 		ID:   1,

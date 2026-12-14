@@ -338,7 +338,7 @@ Go commands need the `sonic` build tag. Before sending a change, run the checks 
 ```bash
 go test -tags sonic ./internal/...
 make verify-web     # frontend node:test checks
-make race-fast      # race-sensitive packages; make race for the full suite
+make race           # race detector, sharded across processes
 golangci-lint run ./...
 bash .agents/skills/sync-cliproxy-core/scripts/verify.sh --tests  # protocol translation changes
 ```

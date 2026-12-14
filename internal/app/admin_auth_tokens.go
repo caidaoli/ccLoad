@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -38,6 +39,26 @@ func (v *optionalInt64JSON) UnmarshalJSON(data []byte) error {
 	}
 	v.value = &n
 	return nil
+}
+
+/**
+ * @brief 读取管理 API 提交的令牌隐私模式。
+ * @param data 隐私模式的原始 JSON 值。
+ * @return 合法的显式模式，参数缺失或校验失败时返回 nil。
+ * @return 提交的值不属于允许的字符串时返回校验错误，否则为 nil。
+ */
+func parseTokenPrivacyMode(data json.RawMessage) (*string, error) {
+	if data == nil {
+		return nil, nil
+	}
+	var mode *string
+	if err := json.Unmarshal(data, &mode); err != nil || mode == nil {
+		return nil, errors.New("privacy_mode must be a string")
+	}
+	if err := model.ValidateTokenPrivacyMode(*mode); err != nil {
+		return nil, err
+	}
+	return mode, nil
 }
 
 // HandleListAuthTokens 列出所有API访问令牌（支持时间范围统计，2025-12扩展）
@@ -167,18 +188,19 @@ func (s *Server) HandleListAuthTokens(c *gin.Context) {
  */
 func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 	var req struct {
-		Description            string   `json:"description" binding:"required"`
-		ExpiresAt              *int64   `json:"expires_at"`               // Unix毫秒时间戳，nil表示永不过期
-		IsActive               *bool    `json:"is_active"`                // nil表示默认启用
-		AllowedModels          []string `json:"allowed_models"`           ///< 模型限制列表，空表示无限制。
-		ModelRestrictionMode   string   `json:"model_restriction_mode"`   ///< allow 或 deny，默认 allow。
-		AllowedChannelIDs      []int64  `json:"allowed_channel_ids"`      // 渠道限制列表，空表示无限制
-		ChannelRestrictionMode string   `json:"channel_restriction_mode"` // allow|deny，默认 allow
-		CostLimitUSD           *float64 `json:"cost_limit_usd"`           // 总限额（0=无限制）
-		CostDailyLimitUSD      *float64 `json:"cost_daily_limit_usd"`     // 日限额（0=无限制）
-		CostMonthlyLimitUSD    *float64 `json:"cost_monthly_limit_usd"`   // 月限额（0=无限制）
-		RPMLimit               *int     `json:"rpm_limit"`
-		MaxConcurrency         *int     `json:"max_concurrency"` // 最大并发请求数（0=无限制）
+		Description            string          `json:"description" binding:"required"`
+		ExpiresAt              *int64          `json:"expires_at"`               // Unix毫秒时间戳，nil表示永不过期
+		IsActive               *bool           `json:"is_active"`                // nil表示默认启用
+		AllowedModels          []string        `json:"allowed_models"`           ///< 模型限制列表，空表示无限制。
+		ModelRestrictionMode   string          `json:"model_restriction_mode"`   ///< allow 或 deny，默认 allow。
+		AllowedChannelIDs      []int64         `json:"allowed_channel_ids"`      // 渠道限制列表，空表示无限制
+		ChannelRestrictionMode string          `json:"channel_restriction_mode"` // allow|deny，默认 allow
+		PrivacyMode            json.RawMessage `json:"privacy_mode"`             ///< 缺省时遵循系统设置。
+		CostLimitUSD           *float64        `json:"cost_limit_usd"`           // 总限额（0=无限制）
+		CostDailyLimitUSD      *float64        `json:"cost_daily_limit_usd"`     // 日限额（0=无限制）
+		CostMonthlyLimitUSD    *float64        `json:"cost_monthly_limit_usd"`   // 月限额（0=无限制）
+		RPMLimit               *int            `json:"rpm_limit"`
+		MaxConcurrency         *int            `json:"max_concurrency"` // 最大并发请求数（0=无限制）
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -216,6 +238,12 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 		return
 	}
 
+	privacyMode, err := parseTokenPrivacyMode(req.PrivacyMode)
+	if err != nil {
+		RespondErrorMsg(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// 生成安全令牌(64字符十六进制)
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -242,6 +270,9 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 		ModelRestrictionMode:   modelRestrictionMode,
 		AllowedChannelIDs:      req.AllowedChannelIDs,
 		ChannelRestrictionMode: channelRestrictionMode,
+	}
+	if privacyMode != nil {
+		authToken.PrivacyMode = *privacyMode
 	}
 	if req.CostLimitUSD != nil {
 		authToken.SetCostLimitUSD(*req.CostLimitUSD)
@@ -291,6 +322,7 @@ func (s *Server) HandleCreateAuthToken(c *gin.Context) {
 		"model_restriction_mode":   authToken.ModelRestrictionMode,
 		"allowed_channel_ids":      authToken.AllowedChannelIDs,
 		"channel_restriction_mode": authToken.ChannelRestrictionMode,
+		"privacy_mode":             authToken.PrivacyMode,
 		"max_concurrency":          authToken.MaxConcurrency,
 		"rpm_limit":                authToken.RPMLimit,
 	})
@@ -315,6 +347,7 @@ func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 		ModelRestrictionMode   *string           `json:"model_restriction_mode"`   ///< nil 保留当前模式。
 		AllowedChannelIDs      *[]int64          `json:"allowed_channel_ids"`      // nil=不更新，空数组=清除限制
 		ChannelRestrictionMode *string           `json:"channel_restriction_mode"` // nil=不更新
+		PrivacyMode            json.RawMessage   `json:"privacy_mode"`             ///< 缺省时保留现值。
 		CostLimitUSD           *float64          `json:"cost_limit_usd"`           // 总限额（0=无限制）
 		CostDailyLimitUSD      *float64          `json:"cost_daily_limit_usd"`     // 日限额（0=无限制）
 		CostMonthlyLimitUSD    *float64          `json:"cost_monthly_limit_usd"`   // 月限额（0=无限制）
@@ -363,6 +396,12 @@ func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 		}
 	}
 
+	privacyMode, err := parseTokenPrivacyMode(req.PrivacyMode)
+	if err != nil {
+		RespondErrorMsg(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
@@ -394,6 +433,9 @@ func (s *Server) HandleUpdateAuthToken(c *gin.Context) {
 	}
 	if req.ChannelRestrictionMode != nil {
 		token.ChannelRestrictionMode = channelRestrictionMode
+	}
+	if privacyMode != nil {
+		token.PrivacyMode = *privacyMode
 	}
 	// cost_*_limit_usd 只有传入时才更新
 	if req.CostLimitUSD != nil {

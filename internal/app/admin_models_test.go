@@ -87,9 +87,14 @@ func TestAdminModels_CodeBuddyLiveCatalog(t *testing.T) {
 	}
 }
 
-// OpenCode lists System One-only jev-* models in its OpenAI catalog; official
-// endpoints split them out by channel kind.
+/**
+ * @brief OpenCode 官方目录按渠道类型区分普通模型和决策模型。
+ * @param t 测试上下文。
+ */
 func TestAdminModels_OpenCodeOfficialDiscoveryCatalog(t *testing.T) {
+	server, store, cleanup := setupAdminTestServer(t)
+	t.Cleanup(cleanup)
+	server.channelCache = storage.NewChannelCache(store, time.Minute)
 	for _, tc := range []struct {
 		name, endpoint, upstream, key, authType string
 		wantModels                              []string
@@ -116,7 +121,6 @@ func TestAdminModels_OpenCodeOfficialDiscoveryCatalog(t *testing.T) {
 		}
 		for _, saved := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/saved=%v", tc.name, saved), func(t *testing.T) {
-				server := newInMemoryServer(t)
 				requests := 0
 				server.client = &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
 					requests++
@@ -131,7 +135,7 @@ func TestAdminModels_OpenCodeOfficialDiscoveryCatalog(t *testing.T) {
 				if saved {
 					ctx := context.Background()
 					cfg, err := server.store.CreateConfig(ctx, &model.Config{
-						Name: "OpenCode catalog", AuthType: authType, Enabled: true,
+						Name: tc.name, AuthType: authType, Enabled: true,
 						URLs:         model.ChannelURLs{{URL: tc.endpoint, Protocols: protocols}},
 						ModelEntries: []model.ModelEntry{{Model: "big-pickle"}},
 					})
@@ -178,6 +182,9 @@ func TestAdminModels_OpenCodeOfficialDiscoveryCatalog(t *testing.T) {
  * @param t 测试上下文
  */
 func TestAdminModels_SystemOneNativeDiscoveryCatalog(t *testing.T) {
+	server, store, cleanup := setupAdminTestServer(t)
+	t.Cleanup(cleanup)
+	server.channelCache = storage.NewChannelCache(store, time.Minute)
 	for _, tc := range []struct {
 		name, endpoint, upstream, authHeader, authValue, catalog string
 		wantModels                                               []string
@@ -251,7 +258,6 @@ func TestAdminModels_SystemOneNativeDiscoveryCatalog(t *testing.T) {
 	} {
 		for _, saved := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/saved=%v", tc.name, saved), func(t *testing.T) {
-				server := newInMemoryServer(t)
 				requests := 0
 				client := &http.Client{Transport: oauthUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
 					requests++
@@ -269,7 +275,7 @@ func TestAdminModels_SystemOneNativeDiscoveryCatalog(t *testing.T) {
 				if saved {
 					ctx := context.Background()
 					cfg, err := server.store.CreateConfig(ctx, &model.Config{
-						Name: "Decision catalog", AuthType: model.AuthTypeSystemOne, Enabled: true,
+						Name: tc.name, AuthType: model.AuthTypeSystemOne, Enabled: true,
 						URLs: model.ChannelURLs{{URL: tc.endpoint}}, ModelEntries: []model.ModelEntry{{Model: "old-decision-model"}},
 					})
 					if err != nil {

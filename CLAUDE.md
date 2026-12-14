@@ -19,7 +19,7 @@ make dev                                           # 开发运行
 go test -tags sonic ./internal/app -run 'TestXxx'  # 受影响测试
 go test -tags sonic ./internal/...                 # 全量 Go 测试
 make verify-web                                    # 前端验证，含 node:test
-make race-fast                                     # 并发相关改动；全量用 make race
+make race                                          # 并发相关改动（按进程分片并行）
 golangci-lint run ./...                            # Go 改动提交前零警告
 ```
 

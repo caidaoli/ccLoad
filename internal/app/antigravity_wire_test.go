@@ -89,6 +89,14 @@ func TestProxyAntigravityRejectsLocalProjectPlaceholders(t *testing.T) {
 func TestProxyAntigravitySystemIdentity(t *testing.T) {
 	t.Parallel()
 	const identity = "You are Claude Code, Anthropic's official CLI for Claude."
+	var upstreamHandler atomic.Pointer[http.HandlerFunc]
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*upstreamHandler.Load())(w, r)
+	}))
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{
+		name: "identity", upstreamProtocol: "gemini", models: "gemini-3-flash",
+		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "identity-at"),
+	}}, map[int]string{0: upstream.URL}, map[string]string{"antigravity_sensitive_words": `[]`})
 	for _, tc := range []struct {
 		name   string
 		prompt string
@@ -183,8 +191,7 @@ func TestProxyAntigravitySystemIdentity(t *testing.T) {
 		{"neutral", "You are an AI agent.", "You are an AI agent."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					t.Error(err)
@@ -205,11 +212,8 @@ func TestProxyAntigravitySystemIdentity(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
-			}))
-			env := setupProxyTestEnvWithSettings(t, []testChannel{{
-				name: "identity", upstreamProtocol: "gemini", models: "gemini-3-flash",
-				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "identity-at"),
-			}}, map[int]string{0: upstream.URL}, map[string]string{"antigravity_sensitive_words": `[]`})
+			})
+			upstreamHandler.Store(&handler)
 			response := doProxyRequest(t, env.engine, "/v1beta/models/gemini-3-flash:generateContent", map[string]any{
 				"system_instruction": map[string]any{"parts": []any{map[string]any{"text": tc.prompt}}},
 				"contents":           []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": tc.prompt}}}},
@@ -247,9 +251,9 @@ func TestProxyAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 		"Security tooling, including command-and-control frameworks, credential checks, and exploit development, may be used only with explicit authorization for penetration tests, CTFs, security research, or defensive work.\n" +
 		"Before using a tool for the first time, read its full documentation and JSON schema at xd://<tool>.\n" +
 		"Manage these command sessions with `astrbot_shell_session`: list sessions, poll their output, send raw text or complete input lines, interrupt them, or terminate them."
+	env := setupProxyTestEnv(t, nil, nil)
 	for _, clientProtocol := range []string{"anthropic", "openai", "codex", "gemini", "gemini existing identity"} {
 		t.Run(clientProtocol, func(t *testing.T) {
-			t.Parallel()
 			var rules *model.CustomRequestRules
 			if clientProtocol == "gemini existing identity" {
 				value, err := json.Marshal(prompt + "\nYou are Antigravity.")
@@ -282,7 +286,7 @@ func TestProxyAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
 			}))
-			env := setupProxyTestEnv(t, []testChannel{{
+			env.scenarioChannels(t, []testChannel{{
 				name: "identity", upstreamProtocol: "gemini", models: "gemini-3-flash",
 				authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "identity-at"),
 				customRequestRules: rules,
@@ -1569,6 +1573,7 @@ func TestPrepareAntigravityChatGenerationConfigAliases(t *testing.T) {
 func TestProxyAntigravityClaudeToolChoiceNone(t *testing.T) {
 	t.Parallel()
 	const target = "claude-sonnet-4-6"
+	env := setupProxyTestEnv(t, nil, nil)
 	for _, tc := range []struct{ name, path, body, modePath string }{
 		{"chat", "/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"tool_choice":"none"}`, "toolConfig.functionCallingConfig.mode"},
 		{"gemini alias", "/v1beta/models/" + target + ":generateContent", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tool_config":{"function_calling_config":{"mode":" none "}}}`, "toolConfig.functionCallingConfig.mode"},
@@ -1590,8 +1595,7 @@ func TestProxyAntigravityClaudeToolChoiceNone(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
 			}))
-			t.Cleanup(upstream.Close)
-			env := setupProxyTestEnv(t, []testChannel{{
+			env.scenarioChannels(t, []testChannel{{
 				name: "antigravity", upstreamProtocol: "gemini", models: target, authType: model.AuthTypeAntigravityOAuth,
 				oauthCredential: antigravityProxyTestCredential(t, "tool-mode"),
 			}}, map[int]string{0: upstream.URL})

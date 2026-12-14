@@ -14,7 +14,7 @@ import (
  * @param t 当前测试上下文
  */
 func TestHandleCooldownDetectionTestSuccessAnswer(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := &Server{}
 	for _, tc := range []struct {
 		name     string ///< 样本场景
 		body     string ///< 上游原始响应样本
@@ -55,7 +55,7 @@ func TestHandleCooldownDetectionTestSuccessAnswer(t *testing.T) {
 }
 
 func TestHandleCooldownDetectionTestEvaluatesDraftWithoutPersistingCooldown(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := &Server{store: newCodexAuthTestStore(t)}
 	ctx := context.Background()
 	created, err := srv.store.CreateConfig(ctx, &model.Config{
 		ID:           1,
@@ -126,7 +126,7 @@ func TestHandleCooldownDetectionTestEvaluatesDraftWithoutPersistingCooldown(t *t
 }
 
 func TestHandleCooldownDetectionTestKeepsExplicitStatusForRawBody(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := &Server{}
 	payload := map[string]any{
 		"status_code": http.StatusOK,
 		"error_body":  `{"error":{"message":"soft quota error: upstream status 999: is provider text"}}`,
@@ -212,7 +212,7 @@ func TestHandleCooldownDetectionTestUsesEffectiveChannelRules(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := &Server{}
 			srv.globalCooldownDetectionRules = globalRules
 			payload := map[string]any{
 				"rules_source":             tt.rulesSource,
@@ -240,7 +240,7 @@ func TestHandleCooldownDetectionTestUsesEffectiveChannelRules(t *testing.T) {
 }
 
 func TestHandleCooldownDetectionTestRejectsInvalidRulesSource(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := &Server{}
 	payload := map[string]any{
 		"rules_source": "unknown",
 		"status_code":  http.StatusTooManyRequests,
@@ -263,7 +263,7 @@ func TestHandleCooldownDetectionTestRejectsMalformedStandardLog(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := &Server{}
 			payload := map[string]any{
 				"status_code": http.StatusOK,
 				"error_body":  tt.log,

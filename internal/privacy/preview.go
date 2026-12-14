@@ -19,9 +19,11 @@ type RuleWarning struct {
 
 // PreviewResult describes the actual replacements and advisory rule warnings.
 type PreviewResult struct {
-	Masked   string        `json:"masked"`
-	Hits     []Hit         `json:"hits"`
-	Warnings []RuleWarning `json:"warnings"`
+	Masked       string        `json:"masked"`
+	Blocked      bool          `json:"blocked"`       ///< 样例是否触发拦截，仍返回遮蔽预览。
+	BlockedKinds []string      `json:"blocked_kinds"` ///< 触发拦截的全部类型，独立于最终遮蔽范围。
+	Hits         []Hit         `json:"hits"`
+	Warnings     []RuleWarning `json:"warnings"`
 }
 
 // Preview masks text as if config were enabled. It uses a throwaway engine, so
@@ -64,10 +66,12 @@ func Preview(config Config, text string) (PreviewResult, error) {
 		}
 	}
 	s := NewEngine().Session("", policy)
-	selected := s.selectMatches(text, found, func(original, clipped match) {
+	selected, blocked := s.selectMatches(text, found, func(original, clipped match) {
 		origins[clipped] = origins[original]
 	})
-	result.Masked, err = s.apply(text, selected)
+	result.Blocked = len(blocked) != 0
+	result.BlockedKinds = append([]string{}, blocked...)
+	result.Masked, err = s.replaceSelected(text, selected)
 	if err != nil {
 		return result, err
 	}

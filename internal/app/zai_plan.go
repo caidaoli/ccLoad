@@ -725,7 +725,7 @@ func (s *Server) sendZAIPlanRequest(cfg *model.Config, req *http.Request, send f
 			return nil, err
 		}
 		resp, err := originalSend(outbound)
-		if !errors.Is(err, ErrChannelRPMExceeded) && !errors.Is(err, ErrChannelConcurrencyExceeded) {
+		if !isPrivacyRequestError(err) && !errors.Is(err, ErrChannelRPMExceeded) && !errors.Is(err, ErrChannelConcurrencyExceeded) {
 			if attempt, _ := outbound.Context().Value(zaiSendAttemptKey{}).(*zaiSendAttempt); attempt != nil && (!attempt.waitsForCapacity || attempt.req != nil) {
 				if attempt.req == nil {
 					attempt.req = outbound
@@ -888,8 +888,8 @@ func (s *Server) sendZAIPlanRequest(cfg *model.Config, req *http.Request, send f
 		windows, readErr := s.getAllModelCooldowns(trial.Context())
 		return readErr == nil && !windows[cfg.ID][zaiTrialModelKey(name)].After(now)
 	})
-	// 容量拒绝尚未发送，不能冷却体验模型或触发付费重放。
-	if errors.Is(sendErr, ErrChannelRPMExceeded) || errors.Is(sendErr, ErrChannelConcurrencyExceeded) {
+	// 本地容量和隐私拒绝均未发送，不能冷却体验模型或触发付费重放。
+	if isPrivacyRequestError(sendErr) || errors.Is(sendErr, ErrChannelRPMExceeded) || errors.Is(sendErr, ErrChannelConcurrencyExceeded) {
 		// 本地暂满不是账号失效，保留活动席位，不能借备用绕过容量约束。
 		return nil, sendErr
 	}

@@ -338,7 +338,7 @@ Go 命令必须带 `sonic` 构建标签。提交改动前，按影响范围运�
 ```bash
 go test -tags sonic ./internal/...
 make verify-web     # 前端 node:test 验证
-make race-fast      # 并发敏感包；全量使用 make race
+make race           # race 检测，按进程分片并行
 golangci-lint run ./...
 bash .agents/skills/sync-cliproxy-core/scripts/verify.sh --tests  # 协议转换有改动时
 ```

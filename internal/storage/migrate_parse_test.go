@@ -3,6 +3,7 @@ package storage
 import "testing"
 
 func TestParseModelsForMigration(t *testing.T) {
+	t.Parallel()
 	got, err := parseModelsForMigration("")
 	if err != nil || got != nil {
 		t.Fatalf("empty: got (%v,%v), want (nil,nil)", got, err)
@@ -23,6 +24,7 @@ func TestParseModelsForMigration(t *testing.T) {
 }
 
 func TestParseModelRedirectsForMigration(t *testing.T) {
+	t.Parallel()
 	got, err := parseModelRedirectsForMigration("")
 	if err != nil || got != nil {
 		t.Fatalf("empty: got (%v,%v), want (nil,nil)", got, err)

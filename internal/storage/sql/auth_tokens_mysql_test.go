@@ -100,7 +100,7 @@ func (r *foundRowsRows) Columns() []string {
 		"cost_used_microusd", "cost_limit_microusd",
 		"cost_daily_used_microusd", "cost_daily_limit_microusd", "cost_daily_period_start",
 		"cost_monthly_used_microusd", "cost_monthly_limit_microusd", "cost_monthly_period_start",
-		"allowed_models", "model_restriction_mode", "allowed_channel_ids", "channel_restriction_mode", "max_concurrency", "rpm_limit",
+		"allowed_models", "model_restriction_mode", "allowed_channel_ids", "channel_restriction_mode", "max_concurrency", "rpm_limit", "privacy_mode",
 	}
 }
 
@@ -158,6 +158,7 @@ func authTokenDriverValues(token *model.AuthToken) []driver.Value {
 		mode,
 		token.MaxConcurrency,
 		token.RPMLimit,
+		token.PrivacyMode,
 	}
 }
 

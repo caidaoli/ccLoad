@@ -239,6 +239,12 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 					return false
 				}
 				defer releaseSlots()
+				privacyMode, active := s.authService.activeTokenPrivacyMode(tokenHashString)
+				if !active {
+					_ = closeResponsesWebsocketPolicyViolation(conn, "authorization expired or revoked")
+					return true
+				}
+				c.Set(tokenPrivacyModeContextKey, privacyMode)
 				emptySession := len(executionSession.transcript.lastRequest) == 0
 				requestBody, nativeRequestBody, errNormalize := executionSession.transcript.normalizeRequests(message.payload)
 				if errNormalize != nil {
@@ -764,6 +770,9 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return writeResponsesWebsocketSyntheticPrewarm(conn, nativeCodexWS, requestBody)
 	}
 
+	startTime := time.Now()
+	tokenID, _ := c.Get("token_id")
+	tokenIDInt64, _ := tokenID.(int64)
 	privacySession := s.privacySession(c)
 	requestBody, err = privacySession.MaskJSON(requestBody)
 	if err == nil {
@@ -773,13 +782,12 @@ func (s *Server) executeResponsesWebsocketTurn(
 		clientPayload, err = privacySession.MaskJSON(clientPayload)
 	}
 	if err != nil {
-		s.privacyStats.blocked.Add(1)
-		return responsesWebsocketTurnResult{}, errPrivacyMasking
+		return responsesWebsocketTurnResult{}, s.rejectPrivacyRequest(&proxyRequestContext{
+			clientModel: clientModel, clientProtocol: protocol.Codex, isStreaming: true,
+			tokenID: tokenIDInt64, clientIP: c.ClientIP(), startTime: startTime, privacySession: privacySession,
+		}, err)
 	}
 	ctx = withPrivacySession(ctx, privacySession)
-	startTime := time.Now()
-	tokenID, _ := c.Get("token_id")
-	tokenIDInt64, _ := tokenID.(int64)
 	header := responsesWebsocketUpstreamHeaders(c.Request.Header)
 	header.Set("Content-Type", "application/json")
 	reqCtx := &proxyRequestContext{
@@ -800,6 +808,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 		clientIP:           c.ClientIP(),
 		startTime:          startTime,
 		thinkingEffort:     thinkingEffort,
+		privacySession:     privacySession,
 		routingSession:     executionSession,
 		nativeCodexWS:      nativeCodexWS,
 		nativeCodexBody:    bytes.Clone(nativeRequestBody),

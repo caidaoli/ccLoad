@@ -111,7 +111,7 @@ func TestDebugLogResponse_IncludesProtocolTransformBodiesOnlyForLocalTransform(t
 func TestHandleMergeDebugResponse_AcceptsGzipBody(t *testing.T) {
 	t.Parallel()
 
-	srv := newInMemoryServer(t)
+	srv := &Server{}
 	payload, err := json.Marshal(map[string]any{
 		"resp_body": "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
 	})
@@ -149,7 +149,7 @@ func TestHandleMergeDebugResponse_AcceptsGzipBody(t *testing.T) {
 func TestHandleMergeDebugResponse_UnwrapsAntigravityGeminiStream(t *testing.T) {
 	t.Parallel()
 
-	srv := newInMemoryServer(t)
+	srv := &Server{}
 	raw := strings.Join([]string{
 		"HTTP 200",
 		"Content-Type: text/event-stream",
@@ -333,7 +333,7 @@ func TestHandleMergeDebugResponse_ParsesFragmentedThinkTags(t *testing.T) {
 		{name: "ordinary tags", content: "plain <b>text</b>", text: "plain <b>text</b>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := &Server{}
 			var wire strings.Builder
 			for _, char := range tc.content {
 				payload, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": string(char)}}}})
@@ -359,7 +359,7 @@ func TestHandleMergeDebugResponse_ParsesFragmentedThinkTags(t *testing.T) {
 func TestHandleMergeDebugResponse_SeparatesPendingCodexTextItems(t *testing.T) {
 	for _, first := range []string{"first<", "<"} {
 		t.Run(first, func(t *testing.T) {
-			srv := newInMemoryServer(t)
+			srv := &Server{}
 			var wire strings.Builder
 			for _, item := range []struct{ id, text string }{{"a", first}, {"b", "second"}} {
 				payload, err := json.Marshal(map[string]any{"type": "response.output_text.delta", "item_id": item.id, "delta": item.text})
@@ -383,7 +383,7 @@ func TestHandleMergeDebugResponse_SeparatesPendingCodexTextItems(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestHandleMergeDebugResponse_FlushesTextBeforeToolCalls(t *testing.T) {
-	srv := newInMemoryServer(t)
+	srv := &Server{}
 	wire := "data: " + `{"choices":[{"delta":{"content":"before<thi"}}]}` + "\n\n" +
 		"data: " + `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}` + "\n\n" +
 		"data: " + `{"choices":[{"delta":{"content":"nk>after"}}]}` + "\n\n"

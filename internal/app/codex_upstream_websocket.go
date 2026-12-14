@@ -1833,6 +1833,10 @@ func (s *Server) doCodexWebsocketRequest(
 	if err != nil {
 		return nil, replayReq, replayBody, err
 	}
+	if err := privacySessionFromContext(ctx).CommitMappings(nil); err != nil {
+		release()
+		return nil, replayReq, replayBody, privacyRequestError(err)
+	}
 	resp, usedReq, usedBody, err := session.roundTrip(
 		ctx,
 		cfg,

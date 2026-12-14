@@ -9,6 +9,7 @@ import (
 )
 
 func TestHybridStore_EnsureAuthTokenKeepsSQLiteIDAndConvergesPrimary(t *testing.T) {
+	t.Parallel()
 	primary := createTestSQLiteStore(t)
 	sqlite := createTestSQLiteStore(t)
 	hybrid := NewHybridStore(sqlite, primary)

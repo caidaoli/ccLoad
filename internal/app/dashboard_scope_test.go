@@ -101,6 +101,7 @@ func TestDashboardLogsForceTokenScopeAndExposeSafeChannelFields(t *testing.T) {
 			UpstreamWebsocket:        true,
 			ClientProtocol:           "codex",
 			UpstreamProtocol:         "openai",
+			PrivacyMaskNS:            12_345,
 		},
 		{
 			Time:        now,
@@ -191,11 +192,19 @@ func TestDashboardLogsForceTokenScopeAndExposeSafeChannelFields(t *testing.T) {
 	if !strings.Contains(message, "rejected") {
 		t.Fatalf("safe log message removed non-sensitive diagnostics: %q", message)
 	}
-	for _, key := range []string{"api_key_used", "api_key_hash", "auth_token_id", "client_ip", "base_url"} {
+	for _, key := range []string{"api_key_used", "api_key_hash", "auth_token_id", "client_ip", "base_url", "privacy_mask_ns"} {
 		if _, ok := entry[key]; ok {
 			t.Fatalf("safe log response exposed %q", key)
 		}
 	}
+	adminContext, adminResponse := newTestContext(t, newRequest(http.MethodGet, "/dashboard/logs?range=today&auth_token_id=42", nil))
+	adminContext.Set(webIdentityContextKey, WebIdentity{Role: model.WebRoleAdmin})
+	server.HandleErrors(adminContext)
+	adminLogs := mustParseAPIResponse[[]map[string]json.RawMessage](t, adminResponse.Body.Bytes())
+	if adminResponse.Code != http.StatusOK || len(adminLogs.Data) != 1 {
+		t.Fatalf("unexpected admin logs: status=%d body=%s", adminResponse.Code, adminResponse.Body.String())
+	}
+	assertJSONNumber(t, adminLogs.Data[0], "privacy_mask_ns", 12_345)
 }
 
 /**
