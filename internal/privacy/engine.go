@@ -120,7 +120,9 @@ func (e *Engine) HasMappings(scope string) bool {
 	return held != nil && e.now().Sub(held.used) < mappingTTL
 }
 
-// Session binds one request's policy to its scope's shared dictionary.
+/**
+ * @brief 将一次请求的策略和已检查正文限定在调用方的字典作用域内。
+ */
 type Session struct {
 	engine *Engine
 	scope  [32]byte
@@ -129,6 +131,7 @@ type Session struct {
 	indexOnce sync.Once
 	mu        sync.RWMutex
 	known     knownIndex
+	checked   map[checkedJSON]struct{} ///< 本轮无需改写的正文和输入项摘要，受 mu 保护。
 
 	sent map[string]string // placeholder → category sent upstream, guarded by mu
 
@@ -477,6 +480,7 @@ func (s *Session) remember(text string, selected []match, syntax bool) (map[valu
 		return nil, err
 	}
 	e.mu.Unlock()
+	s.indexOnce.Do(s.buildIndex)
 	s.learn(items)
 	return out, nil
 }
@@ -666,16 +670,15 @@ func (e *Engine) snapshot(scope [32]byte) []*entry {
 	return out
 }
 
-// knownIndex finds a scope's earlier values in one pass over the text. Every
-// match must be a whole word, so only positions after a non-word rune are tried.
-// Values share a bucket by their first two bytes and a group by length, so
-// each position costs one lookup per distinct length, longest first. Scanning
-// continues inside a hit: when another detection displaces it, an overlapping
-// later value must still be a candidate for selectMatches.
+/**
+ * @brief 在当前调用方已知值中按前缀和长度查找候选。
+ * @details 同一位置优先取最长值，命中后继续检查其内部起点，保留与其他规则重叠的候选。
+ */
 type knownIndex struct {
-	pairs  map[uint16][]knownGroup
-	single [256]*entry
-	size   int
+	starts [256]bool               ///< 有候选的首字节，跳过无关位置的词边界判断和字典查询。
+	pairs  map[uint16][]knownGroup ///< 前两个字节相同的值按长度降序排列。
+	single [256]*entry             ///< 只有一个字节的已知值。
+	size   int                     ///< 本轮已登记的不同原值数量，只增不减。
 }
 
 type knownGroup struct {
@@ -683,7 +686,12 @@ type knownGroup struct {
 	values map[string]*entry
 }
 
+/**
+ * @brief 将新值加入本轮索引，已存在的值保留首次登记的类别。
+ * @param item 非空的字典项。
+ */
 func (k *knownIndex) add(item *entry) {
+	k.starts[item.value[0]] = true
 	if len(item.value) == 1 {
 		if k.single[item.value[0]] == nil {
 			k.single[item.value[0]] = item
@@ -717,8 +725,11 @@ func (k *knownIndex) find(text string) []match {
 		return nil
 	}
 	var out []match
-	var previous rune
-	for i := 0; i < len(text); {
+	for i := range text {
+		if !k.starts[text[i]] {
+			continue
+		}
+		previous, _ := utf8.DecodeLastRuneInString(text[:i])
 		afterHan := text[i] < utf8.RuneSelf && previous >= utf8.RuneSelf && unicode.Is(unicode.Han, previous)
 		if !wordRune(previous) || afterHan {
 			if item := k.at(text, i, afterHan); item != nil {
@@ -728,12 +739,6 @@ func (k *knownIndex) find(text string) []match {
 				}
 			}
 		}
-		r, size := rune(text[i]), 1
-		if r >= utf8.RuneSelf {
-			r, size = utf8.DecodeRuneInString(text[i:])
-		}
-		previous = r
-		i += size
 	}
 	return out
 }
@@ -800,14 +805,19 @@ func (s *Session) knownMatches(text string) []match {
 	return s.known.find(text)
 }
 
+/**
+ * @brief 首次需要查找已知值时载入调用方字典快照。
+ */
 func (s *Session) buildIndex() {
-	for _, item := range s.engine.snapshot(s.scope) {
-		s.index(item)
-	}
+	s.learn(s.engine.snapshot(s.scope))
 }
 
+/**
+ * @brief 将历史快照或新识别的值合入本轮只增不减的索引。
+ * @param items 已登记或暂存的映射。
+ * @note 与已检查正文的索引版本读取共用会话锁。
+ */
 func (s *Session) learn(items []*entry) {
-	s.indexOnce.Do(s.buildIndex)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, item := range items {

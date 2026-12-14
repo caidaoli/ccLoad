@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/publicsuffix"
 )
@@ -34,13 +35,17 @@ type detector struct {
 	gate           gate ///< 由正则表达式推导的只读预筛选条件。
 }
 
+/**
+ * @brief 各内置规则共用的字符集合、凭据标签与日期片段。
+ */
 const (
-	alnum       = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	tokenChars  = alnum + "_-"
-	secretNames = `password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|token|credential`
-	secretChars = `[A-Za-z0-9_\-./+=~!@#%^&*]`
-	labelSep    = `["']?[ \t]*(?:[:#=：][ \t]*)?`
-	months      = `(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`
+	alnum           = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	tokenChars      = alnum + "_-"
+	secretNames     = `password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|token|credential`
+	secretSeparator = `(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|は[ \t]*|는[ \t]*)["'“「]?` ///< 多语言密钥标签和值之间的分隔与可选引号。
+	secretChars     = `[A-Za-z0-9_\-./+=~!@#%^&*]`
+	labelSep        = `["']?[ \t]*(?:[:#=：][ \t]*)?`
+	months          = `(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`
 )
 
 func pattern(kind, category, re, bound string, check func(string) bool) detector {
@@ -54,20 +59,21 @@ var builtinRules = []detector{
 	pattern("PRIVATE_KEY", "", `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`, "", nil),
 	pattern("API_KEY", "", `sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}`, tokenChars, notSlug),
 	pattern("API_KEY", "", `[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}|ark-[A-Za-z0-9][A-Za-z0-9_-]{15,}`, tokenChars, secretValue),
-	pattern("API_KEY", "", `gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abposr]-[0-9A-Za-z-]{10,}|(?:sk|rk)_live_[0-9A-Za-z]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}`, tokenChars, nil),
+	// 交错放置前缀不同的分支，避免 regexp/syntax 把连续的 gh、github、glpat 提取成单个 g。
+	pattern("API_KEY", "", `gh[pousr]_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|github_pat_[A-Za-z0-9_]{40,}|xox[abposr]-[0-9A-Za-z-]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[0-9A-Za-z]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}`, tokenChars, nil),
 	pattern("API_KEY", "", `hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`, tokenChars, nil),
 	pattern("TOKEN", "", `eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`, tokenChars, nil),
 	pattern("API_KEY", "", `cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}|v1\.0-[A-Za-z0-9]{16,}-[A-Za-z0-9]{40,}`, tokenChars, nil),
 	pattern("TOKEN", "", `eyJhIjoi[A-Za-z0-9+/_-]{40,}={0,2}`, tokenChars, cloudflareTunnel),
-	{kind: "SECRET", field: true, mayMatch: hasAssignment, re: regexp.MustCompile(`(?i)\bx-auth-(?:user-service-)?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9._-]{16,})`), check: realValue},
+	{kind: "SECRET", field: true, mayMatch: assignmentValue.MatchString, re: regexp.MustCompile(`(?i)\bx-auth-(?:user-service-)?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9._-]{16,})`), check: realValue},
 	pattern("PASSWORD", "", `[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s@/?#"'<>]{3,})@`, "", realValue),
 	{kind: "SECRET", url: true, re: regexp.MustCompile(`\b(?i:https?)://[\p{L}\p{M}\p{N}._~%!$&+,;=:@\[\]-]+([/?][\p{L}\p{M}\p{N}._~%!$&()+,;=:@/?#-]*)`)},
-	{kind: "SECRET", field: true, mayMatch: hasAssignment, re: regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames + `)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
-	{kind: "SECRET", field: true, mayMatch: hasAssignment, re: regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
+	{kind: "SECRET", field: true, mayMatch: hasSecretAssignment, re: regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames + `)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
+	{kind: "SECRET", field: true, mayMatch: assignmentValue.MatchString, re: regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
 	{kind: "SECRET", header: true, re: regexp.MustCompile(`(?m)(?:^[ \t]*(?:[<>][ \t]*)?|(?:^|[ \t])(?:-H[ \t]*|--header(?:[ \t]+|=))(["']))((?i:authorization|(?:set-)?cookie))[ \t]*:[ \t]*`)},
-	{kind: "SECRET", field: true, mayMatch: hasAssignment, re: regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])["']?key["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{16,})`), check: secretValue, at: secretAt},
+	{kind: "SECRET", field: true, mayMatch: assignmentValue.MatchString, re: regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])["']?key["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{16,})`), check: secretValue, at: secretAt},
 	{kind: "PASSWORD", field: true, re: regexp.MustCompile(`(?i)(?:密码|密碼|口令|PIN[ ]?[码碼]|安全[码碼]|パスワード|暗証番号|비밀번호|암호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|は[ \t]*|는[ \t]*)?["'“「]?(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#%^&*])`), check: realValue},
-	{kind: "SECRET", field: true, re: regexp.MustCompile(`(?i)(?:密[钥鑰]|秘[钥鑰]|私[钥鑰]|金[钥鑰]|令牌|[权權]杖|授[权權][码碼]|秘密鍵|トークン|シークレット|APIキー|アクセスキー|토큰|비밀키|API[ ]?키|` + secretNames + `|api key|key)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|は[ \t]*|는[ \t]*)["'“「]?(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#%^&*])`), check: secretValue, at: secretAt},
+	{kind: "SECRET", field: true, mayMatch: hasSecretSeparator, re: regexp.MustCompile(`(?i)(?:密[钥鑰]|秘[钥鑰]|私[钥鑰]|金[钥鑰]|令牌|[权權]杖|授[权權][码碼]|秘密鍵|トークン|シークレット|APIキー|アクセスキー|토큰|비밀키|API[ ]?키|` + secretNames + `|api key|key)[ \t]*` + secretSeparator + `(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#%^&*])`), check: secretValue, at: secretAt},
 	{kind: "EMAIL", category: "personal", re: regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), bound: alnum + "_%+-", check: realEmail},
 	{kind: "PHONE", category: "personal", re: regexp.MustCompile(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, mayMatch: digitRun(11, false), at: phoneAt},
 	{kind: "ID_CARD", category: "personal", re: regexp.MustCompile(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, mayMatch: digitRun(17, false), check: chineseID},
@@ -125,23 +131,80 @@ func digitRun(minimum int, grouped bool) func(string) bool {
 }
 
 /**
- * @brief 检查使用 ASCII 赋值符的密钥字段规则。
- * @param text 待扫描文本。
- * @return 是否包含冒号或等号。
+ * @brief 预筛赋值右侧所需的最短凭据，以及多语言密钥标签的英文后缀。
  */
-func hasAssignment(text string) bool {
-	return strings.IndexByte(text, ':') >= 0 || strings.IndexByte(text, '=') >= 0
+var (
+	assignmentValue = regexp.MustCompile(`(?i)[:=][ \t]*["']?` + secretChars + `{8}`)     ///< ASCII 赋值字段至少含八个凭据字符。
+	labelledValue   = regexp.MustCompile(`(?i)^` + secretSeparator + secretChars + `{4}`) ///< 多语言标签后至少含四个凭据字符。
+	secretLabel     = regexp.MustCompile(`(?i)(?:` + secretNames + `|key)$`)              ///< ASCII 标签的必要后缀。
+)
+
+/**
+ * @brief 截取赋值符前最后一段非空白文本，限定字段名匹配范围。
+ * @param before 赋值符之前的文本。
+ * @return 紧邻赋值符的单词，可包含引号或标点，无标签时为空。
+ */
+func assignmentLabel(before string) string {
+	label := strings.TrimRight(before, " \t")
+	return label[strings.LastIndexAny(label, " \t")+1:]
 }
 
 /**
- * @brief 检查 IBAN 的国家代码和校验数字。
+ * @brief 要求英文密钥字段名与足够长的候选值位于同一处赋值。
+ * @param text 含标签字面量的候选区段。
+ * @return 有可能包含密钥字段的赋值时为真，完整语法由原规则校验。
+ */
+func hasSecretAssignment(text string) bool {
+	for {
+		span := assignmentValue.FindStringIndex(text)
+		if span == nil {
+			return false
+		}
+		if secretFieldName.MatchString(assignmentLabel(text[:span[0]])) {
+			return true
+		}
+		// 候选值本身可能是下一处赋值的标签，不能直接跳过。
+		// 连续赋值符之后的赋值符标签为空，整段跳过，避免长串 = 逐字节重跑正则。
+		next := span[0] + 1
+		for next < len(text) && (text[next] == ':' || text[next] == '=') {
+			next++
+		}
+		text = text[next:]
+	}
+}
+
+/**
+ * @brief 检查多语言密钥标签的必要分隔符和相邻字段名。
+ * @param text 含标签字面量的候选区段。
+ * @return 是否可能包含完整的密钥赋值。
+ */
+func hasSecretSeparator(text string) bool {
+	start := 0
+	for i, c := range text {
+		switch c {
+		case ':', '=', '：', '为', '為', '是', 'は', '는':
+		default:
+			continue
+		}
+		label := assignmentLabel(text[start:i])
+		start = i + utf8.RuneLen(c)
+		if len(label) > 0 && labelledValue.MatchString(text[i:]) && (label[len(label)-1] >= utf8.RuneSelf || secretLabel.MatchString(label)) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * @brief 检查 IBAN 的国家代码、校验数字和最短的两组账号字符。
  * @param text 待扫描文本。
- * @return 是否存在两个大写字母紧邻两个数字的片段。
+ * @return 是否存在满足前缀且后续字符足够的片段。
  */
 func hasIBANPrefix(text string) bool {
-	for i := 3; i < len(text); i++ {
+	for i := 3; i+10 < len(text); i++ {
 		if text[i] >= '0' && text[i] <= '9' && text[i-1] >= '0' && text[i-1] <= '9' &&
-			text[i-2] >= 'A' && text[i-2] <= 'Z' && text[i-3] >= 'A' && text[i-3] <= 'Z' {
+			text[i-2] >= 'A' && text[i-2] <= 'Z' && text[i-3] >= 'A' && text[i-3] <= 'Z' &&
+			strings.Trim(text[i+1:i+11], " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == "" {
 			return true
 		}
 	}
@@ -151,26 +214,34 @@ func hasIBANPrefix(text string) bool {
 /**
  * @brief 检查 MAC 地址所需的同类分隔符。
  * @param text 待扫描文本。
- * @return 是否有至少五个冒号或五个连字符。
+ * @return 是否有五个等距的冒号或连字符，两端各容纳一个字节的十六进制表示。
  */
 func hasMACSeparators(text string) bool {
-	return strings.Count(text, ":") >= 5 || strings.Count(text, "-") >= 5
+	for i := 2; i+14 < len(text); i++ {
+		c := text[i]
+		if (c == ':' || c == '-') && text[i+3] == c && text[i+6] == c && text[i+9] == c && text[i+12] == c {
+			return true
+		}
+	}
+	return false
 }
 
 /**
  * @brief 在规则允许的文本窗口内查找匹配；空赋值不消耗后续字段。
- * @param text 待扫描文本。
- * @param lower 用于定位的 ASCII 小写文本。
- * @param unusualFold 是否需考虑非 ASCII 大小写折叠。
+ * @param src 本次扫描的原文和共享索引。
  * @return 原文中的匹配及捕获组字节下标，至多超过命中上限一项。
  */
-func (r detector) matches(text, lower string, unusualFold bool) [][]int {
-	if r.mayMatch != nil && !r.mayMatch(text) {
+func (r detector) matches(src *scanText) [][]int {
+	text := src.text
+	if !r.field && r.mayMatch != nil && !r.mayMatch(text) {
 		return nil
 	}
 	var out [][]int
-	for _, w := range r.gate.windows(text, lower, unusualFold) {
+	for _, w := range r.gate.windows(src) {
 		if r.field {
+			if r.mayMatch != nil && !r.mayMatch(text[w[0]:w[1]]) {
+				continue
+			}
 			for start := w[0]; start < w[1] && len(out) <= maxMatches; {
 				indices := r.re.FindStringSubmatchIndex(text[start:w[1]])
 				if indices == nil {
@@ -179,7 +250,7 @@ func (r detector) matches(text, lower string, unusualFold bool) [][]int {
 				for index := range indices {
 					indices[index] += start
 				}
-				if value := indices[2]; emptyField(text, value, w[1]) {
+				if value := indices[2]; emptyField(text, value) {
 					start = value
 					continue
 				}
@@ -217,17 +288,16 @@ var secretFieldName = regexp.MustCompile(`(?i)` + secretNames + `|_(?:KEY|PASS)$
  * @brief 判断字段规则截取的值实为空赋值后的下一个字段。
  * @param text 待扫描文本。
  * @param value 捕获值起始字节下标。
- * @param end 当前扫描窗口结束字节下标（不含）。
  * @return `KEY= NEXT=v` 形式，或冒号/标签后紧跟命令行选项或密钥名字段时为 true。
  * @details 冒号后的 `name=value` 可能本身就是密钥（如 `password: abc=xyz`），
  *          只有选项或另一密钥字段才让位给重新扫描，避免整段明文漏检。
  */
-func emptyField(text string, value, end int) bool {
+func emptyField(text string, value int) bool {
 	label := strings.TrimRight(text[:value], " \t")
 	if len(label) == value {
 		return false
 	}
-	next := nextAssignment.FindStringSubmatch(text[value:end])
+	next := nextAssignment.FindStringSubmatch(text[value:])
 	if next == nil {
 		return false
 	}
@@ -258,20 +328,19 @@ func cloudflareTunnel(value string) bool {
 
 /**
  * @brief 按规则查找有效的脱敏位置。
- * @param text 待扫描文本。
- * @param lower 用于定位的 ASCII 小写文本。
- * @param unusualFold 是否需考虑非 ASCII 大小写折叠。
+ * @param src 本次扫描的原文和共享索引。
  * @return 原文中的命中及类别。
  */
-func (r detector) find(text, lower string, unusualFold bool) []match {
+func (r detector) find(src *scanText) []match {
+	text := src.text
 	if r.url {
-		return r.findURLSecrets(text, lower, unusualFold)
+		return r.findURLSecrets(src)
 	}
 	if r.header {
-		return r.findHeaderSecrets(text, lower, unusualFold)
+		return r.findHeaderSecrets(src)
 	}
 	var out []match
-	for _, indices := range r.matches(text, lower, unusualFold) {
+	for _, indices := range r.matches(src) {
 		if len(r.groups) != 0 {
 			for i, kind := range r.groups {
 				a, b := indices[2+i*2], indices[3+i*2]
@@ -315,14 +384,13 @@ func (r detector) find(text, lower string, unusualFold bool) []match {
 
 /**
  * @brief 定位正文链接中的凭据，同一链接可独立遮蔽多个路径段及查询值。
- * @param text 待扫描文本。
- * @param lower 用于定位的 ASCII 小写文本。
- * @param unusualFold 是否需考虑非 ASCII 大小写折叠。
+ * @param src 本次扫描的原文和共享索引。
  * @return 原文中的凭据命中，达到上限后多返回一项供策略拒绝外发。
  */
-func (r detector) findURLSecrets(text, lower string, unusualFold bool) []match {
+func (r detector) findURLSecrets(src *scanText) []match {
+	text := src.text
 	var out []match
-	for _, w := range r.gate.windows(text, lower, unusualFold) {
+	for _, w := range r.gate.windows(src) {
 		for offset := w[0]; offset < w[1]; {
 			indices := r.re.FindStringSubmatchIndex(text[offset:w[1]])
 			if indices == nil {
@@ -580,14 +648,13 @@ func notSlug(v string) bool {
 
 /**
  * @brief 从正文鉴权头定位原始凭据，只以有效凭据判定命中上限。
- * @param text 待扫描文本。
- * @param lower 用于定位的 ASCII 小写文本。
- * @param unusualFold 是否需考虑非 ASCII 大小写折叠。
+ * @param src 本次扫描的原文和共享索引。
  * @return 鉴权凭据的命中，超出上限时多返回一项。
  */
-func (r detector) findHeaderSecrets(text, lower string, unusualFold bool) []match {
+func (r detector) findHeaderSecrets(src *scanText) []match {
+	text := src.text
 	var out []match
-	for _, w := range r.gate.windows(text, lower, unusualFold) {
+	for _, w := range r.gate.windows(src) {
 		for offset := w[0]; offset < w[1]; {
 			indices := r.re.FindStringSubmatchIndex(text[offset:w[1]])
 			if indices == nil {
@@ -950,12 +1017,25 @@ func ibanOK(v string) bool {
 
 var dateNumbers = regexp.MustCompile(`\d+`)
 
+/**
+ * @brief 生日规则只接受严格早于一年前当前时刻的日期。
+ * @return 年龄判断和策略缓存共用的排他上界。
+ */
+func birthdayCutoff() time.Time {
+	return time.Now().AddDate(-1, 0, 0)
+}
+
+/**
+ * @brief 验证生日的日期格式、日历有效性和年龄范围。
+ * @param v 已匹配的日期文本。
+ * @return 存在符合条件的日期解释时返回 true。
+ */
 func birthdayOK(v string) bool {
 	numbers := dateNumbers.FindAllString(v, -1)
 	integer := func(v string) int { n, _ := strconv.Atoi(v); return n }
 	valid := func(y, m, d int) bool {
 		t := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
-		return y >= 1900 && t.Year() == y && int(t.Month()) == m && t.Day() == d && t.Before(time.Now().AddDate(-1, 0, 0))
+		return y >= 1900 && t.Year() == y && int(t.Month()) == m && t.Day() == d && t.Before(birthdayCutoff())
 	}
 	if len(numbers) == 2 {
 		for i, m := range []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"} {

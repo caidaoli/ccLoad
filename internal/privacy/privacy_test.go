@@ -25,7 +25,15 @@ func enabled() privacy.Config {
 	return c
 }
 
-func newSession(t *testing.T, e *privacy.Engine, scope string, cfg privacy.Config) *privacy.Session {
+/**
+ * @brief 使用指定策略创建测试和基准共用的独立会话。
+ * @param t 测试或基准上下文。
+ * @param e 持有调用方字典的引擎。
+ * @param scope 调用方标识。
+ * @param cfg 待编译的隐私设置。
+ * @return 测试会话，策略无效时终止测试。
+ */
+func newSession(t testing.TB, e *privacy.Engine, scope string, cfg privacy.Config) *privacy.Session {
 	t.Helper()
 	p, err := privacy.NewPolicy(cfg)
 	if err != nil {
@@ -1053,6 +1061,142 @@ func TestToolResultJSONInvalidUTF8UsesDecodedOffsets(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 同一策略跨过生日识别的年龄门槛后，纯文本和工具 JSON 都应重新判断拦截。
+ * @param t 测试上下文。
+ */
+func TestCachedBirthdayReachesAgeThreshold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := enabled()
+		cfg.BlockKinds = []string{"BIRTHDAY"}
+		s := newSession(t, privacy.NewEngine(), "birthday", cfg)
+		text := "生日：" + time.Now().AddDate(-1, 0, 2).UTC().Format(time.DateOnly)
+		body := fmt.Appendf(nil, `{"input":[{"type":"function_call_output","output":%q}]}`, `{"value":"`+text+`"}`)
+		if _, err := s.MaskText(text); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.MaskJSON(body); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(72 * time.Hour)
+		if _, err := s.MaskText(text); !errors.Is(err, privacy.ErrBlocked) {
+			t.Errorf("text after anniversary: %v", err)
+		}
+		if _, err := s.MaskJSON(body); !errors.Is(err, privacy.ErrBlocked) {
+			t.Errorf("tool JSON after anniversary: %v", err)
+		}
+	})
+}
+
+/**
+ * @brief 已检查的正文和输入项必须按新学到的密钥重新判断，改写结果不得覆盖调用方的原始切片。
+ * @param t 测试上下文。
+ */
+func TestMaskJSONRechecksLearnedValues(t *testing.T) {
+	const value = "Conifer7Alpha9"
+	const item = `{"type":"message","content":"` + value + `"}`
+	s := newSession(t, privacy.NewEngine(), "learned", enabled())
+	body := []byte(`{"input":[` + item + `]}`)
+	for range 2 {
+		if out, err := s.MaskJSON(body); err != nil || gjson.GetBytes(out, "input.0.content").Str != value {
+			t.Fatalf("unlabelled value changed before assignment: %v", err)
+		}
+	}
+	const withSecret = `{"input":[` + item + `,{"type":"function_call","arguments":{"password":"` + value + `"}}]}`
+	buf := []byte(withSecret)
+	first, err := s.MaskJSON(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != withSecret {
+		t.Fatal("masking modified the caller's input")
+	}
+	clear(buf)
+	token := gjson.GetBytes(first, "input.1.arguments.password").Str
+	if token == value || s.RestoreText(token) != value {
+		t.Fatal("tool value was not reversibly masked")
+	}
+	for _, input := range [][]byte{body, []byte(withSecret), body} {
+		out, err := s.MaskJSON(input)
+		if err != nil || gjson.GetBytes(out, "input.0.content").Str != token {
+			t.Fatalf("previously checked message leaked a known value: %v", err)
+		}
+		restored, err := s.RestoreJSON(out)
+		if err != nil || string(restored) != string(input) {
+			t.Fatalf("repeated check did not round trip: %v", err)
+		}
+	}
+}
+
+/**
+ * @brief 相同的 JSON 在不同协议位置可能有不同的检查语义，改写和失败的请求也必须重查。
+ * @param t 测试上下文。
+ */
+func TestMaskJSONRechecksProtocolContext(t *testing.T) {
+	cfg := enabled()
+	cfg.Words, cfg.BlockKinds = []string{"CedarOrchid"}, []string{"WORD"}
+	s := newSession(t, privacy.NewEngine(), "contexts", cfg)
+	const protocol = `{"encrypted_content":"CedarOrchid"}`
+	const text = `{"text":"CedarOrchid"}`
+	for _, doc := range []string{
+		`{"input":[` + protocol + `]}`,
+		`{"type":"additional_tools","input":[` + text + `]}`,
+		`{"input":[{"text":"CedarOasis"}]}`,
+	} {
+		if out, err := s.MaskJSON([]byte(doc)); err != nil || string(out) != doc {
+			t.Fatalf("safe document changed: %v", err)
+		}
+	}
+	for _, doc := range []string{
+		`{"type":"tool_use","input":[` + protocol + `]}`,
+		`{"input":[` + text + `]}`,
+		`{"input":[` + protocol + `],"instructions":"CedarOrchid"}`,
+	} {
+		for range 2 {
+			if _, err := s.MaskJSON([]byte(doc)); !errors.Is(err, privacy.ErrBlocked) {
+				t.Fatalf("expected blocked request, got %v", err)
+			}
+		}
+	}
+}
+
+/**
+ * @brief 多个扫描共享会话时，初次加载的字典和随后新增的映射都要用于后续请求检查。
+ * @param t 测试上下文。
+ */
+func TestMaskJSONConcurrentKnownValues(t *testing.T) {
+	engine := privacy.NewEngine()
+	previous := newSession(t, engine, "shared", enabled())
+	const existing, added = "Birch4096Pine", "Juniper4096Maple"
+	if _, err := previous.MaskText("password=" + existing); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession(t, engine, "shared", enabled())
+	body := []byte(`{"input":[{"text":"` + existing + `"},{"encrypted_content":"` + strings.Repeat("Q2lwaGVy", 640) + `"},{"text":"` + added + `"}]}`)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			out, err := s.MaskJSON(body)
+			if err != nil || gjson.GetBytes(out, "input.0.text").Str == existing {
+				t.Errorf("missing existing mapping during first scan: %v", err)
+			}
+		})
+	}
+	wg.Go(func() {
+		if _, err := s.MaskText("password=" + added); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Wait()
+	out, err := s.MaskJSON(body)
+	if err != nil || gjson.GetBytes(out, "input.2.text").Str == added {
+		t.Fatalf("missing mapping after concurrent update: %v", err)
+	}
+	if restored, err := s.RestoreJSON(out); err != nil || string(restored) != string(body) {
+		t.Fatalf("concurrent mappings did not round trip: %v", err)
+	}
+}
+
 func TestToolResultJSONCacheKeepsScopeValuesDynamic(t *testing.T) {
 	cfg := privacy.DefaultConfig()
 	cfg.Enabled = true
@@ -1273,6 +1417,84 @@ func BenchmarkMaskShortMessages(b *testing.B) {
 	}
 }
 
+/**
+ * @brief 测量每轮新建会话时，完整请求、原生请求和客户端事件共享大段历史的开销。
+ * @param b 基准测试上下文。
+ */
+func BenchmarkMaskWebsocketTurn(b *testing.B) {
+	policy, err := privacy.NewPolicy(enabled())
+	if err != nil {
+		b.Fatal(err)
+	}
+	engine := privacy.NewEngine()
+	var items []map[string]string
+	for i := range 128 {
+		items = append(items,
+			map[string]string{"type": "reasoning", "encrypted_content": strings.Repeat("Q2lwaGVy", 640), "id": fmt.Sprint(i)},
+			map[string]string{"type": "message", "role": "user", "content": fmt.Sprintf("Turn %d\n", i) + strings.Repeat("Review the current changes.\n", 140)},
+		)
+	}
+	request := func(fields map[string]any) []byte {
+		fields["input"] = items
+		body, err := json.Marshal(fields)
+		if err != nil {
+			b.Fatal(err)
+		}
+		return body
+	}
+	full := request(map[string]any{"model": "benchmark"})
+	native := request(map[string]any{"model": "benchmark", "stream": true})
+	event := request(map[string]any{"type": "response.create", "model": "benchmark"})
+	b.ReportAllocs()
+	for b.Loop() {
+		s := engine.RequestSession("benchmark", policy)
+		for _, body := range [][]byte{full, native, event, full, native} {
+			if _, err := s.MaskJSON(body); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+/**
+ * @brief 测量自动判档对新对话正文及其二次 JSON 编码的扫描开销。
+ * @param b 基准测试上下文。
+ */
+func BenchmarkDecisionTranscriptMask(b *testing.B) {
+	const turn = `user: 检查 token 用量、缓存 key 和本轮请求的 debug 日志。
+assistant: I will compare "private" fields and review internal/app/proxy.go:123.
+tool: if (tokenUsage < limit) { result["cacheKey"] = lookup(ctx); }
+tool: go test ./internal/...; status=complete, duration=27ms.
+assistant: 结果正常。请继续查看 JSON 字段、路径和失败分支。
+`
+	transcript := strings.Repeat(turn, (24<<10)/len(turn))
+	policy, err := privacy.NewPolicy(enabled())
+	if err != nil {
+		b.Fatal(err)
+	}
+	engine := privacy.NewEngine()
+	b.SetBytes(int64(len(transcript)))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		judge := engine.RequestSession("decision-benchmark", policy).DecisionSession()
+		masked, err := judge.MaskText(fmt.Sprintf("%srequest %08d K ſ", transcript, i))
+		if err != nil {
+			b.Fatal(err)
+		}
+		state, err := json.Marshal(map[string]string{"conversation": masked})
+		if err != nil {
+			b.Fatal(err)
+		}
+		body, err := json.Marshal(map[string]string{"state": string(state)})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := judge.MaskJSON(body); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkToolResultJSONMask(b *testing.B) {
 	var payload strings.Builder
 	payload.WriteByte('[')
@@ -1374,6 +1596,156 @@ func TestToolResultRawStringMatchesRespectEscapesAndAllowList(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+/**
+ * @brief 测量包含多张内嵌图片的请求重新扫描同一批对话时的开销。
+ * @param b 基准测试上下文。
+ */
+func BenchmarkMaskImageRequest(b *testing.B) {
+	image := "data:image/png;base64," + strings.Repeat("QUJD", 128<<10)
+	body := []byte(`{"input":[` + strings.Repeat(`{"type":"input_image","image_url":"`+image+`"},`, 11) + `{"type":"input_text","text":"describe"}]}`)
+	s := newSession(b, privacy.NewEngine(), "images", enabled())
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := s.MaskJSON(body); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+/**
+ * @brief 大图前后的替换保持正文位置，验证工具中的普通 URL、无效载荷与无效 JSON 仍受检查。
+ * @param t 测试上下文。
+ */
+func TestMaskLargeImageRequest(t *testing.T) {
+	const word = "ProjectAlpha"
+	cfg := enabled()
+	cfg.Words = []string{word}
+	image := "data:image/png;base64," + strings.Repeat("QUJD", 32<<10) + word
+	s := newSession(t, privacy.NewEngine(), "images", cfg)
+	token, err := s.MaskText(word)
+	if err != nil || token == word {
+		t.Fatal("could not create word mapping")
+	}
+	makeBody := func(text string) string {
+		return `{ "before":"` + text + `", "input":[{"image_url" : "` + image + `"}, {"text":"` + text + `"}, {"image_url":{"url":"` + image + `"}}], "after":"` + text + `" }`
+	}
+	body := makeBody(word)
+	masked, err := s.MaskJSON([]byte(body))
+	if err != nil || string(masked) != makeBody(token) {
+		t.Fatalf("changed media or surrounding text: %v", err)
+	}
+	restored, err := s.RestoreJSON(masked)
+	if err != nil || string(restored) != body {
+		t.Fatalf("image request did not round trip: %v", err)
+	}
+	cfg.BlockKinds = []string{"WORD"}
+	block := newSession(t, privacy.NewEngine(), "block", cfg)
+	for _, data := range []string{
+		`{"image_url":"` + image + `","text":"` + word + `"}`,
+		`{"arguments":{"image_url":"` + image + `!","url":"example"}}`,
+		`{"arguments":{"url":"` + strings.TrimPrefix(image, "data:") + `"}}`,
+		`{"arguments":{"url":"` + image + `","image_url":"` + word + `"}}`,
+	} {
+		if _, err := block.MaskJSON([]byte(data)); !errors.Is(err, privacy.ErrBlocked) {
+			t.Errorf("expected block, got %v", err)
+		}
+	}
+	for _, invalid := range []string{
+		`{"image_url":"` + image + `\u12"}`,
+		`{"image_url":"` + image + "\x01" + `"}`,
+		`{"image_url":"` + image + `",}`,
+		`{"image_url":"` + image,
+	} {
+		if _, err := s.MaskJSON([]byte(invalid)); err == nil {
+			t.Error("accepted malformed image JSON")
+		}
+	}
+}
+
+/**
+ * @brief 同一请求混合密文、图片和工具参数时，仅改写普通文本与工具中的同名字段。
+ * @param t 测试上下文。
+ */
+func TestMaskEncryptedContentRoundTrip(t *testing.T) {
+	const word = "CedarOrchid"
+	cfg := enabled()
+	cfg.Words = []string{word}
+	s := newSession(t, privacy.NewEngine(), "ciphertext", cfg)
+	token, err := s.MaskText(word)
+	if err != nil || token == word {
+		t.Fatal("could not create word mapping")
+	}
+	padding := strings.Repeat("Q2lwaGVy", 640)
+	cipher := padding + word + "-_/+="
+	image := "data:image/webp;charset=UTF-8;BaSe64," + strings.Repeat("QUJD", 20<<10)
+	document := func(text string) string {
+		return `{"instructions":"` + text + `","input":[
+			{"type":"reasoning","encrypted_content" : "` + cipher + `","summary":[{"text":"` + text + `"}]},
+			{"type":"input_image","image_url":"` + image + `"},
+			{"type":"function_call_output","output":{"encrypted_content":"` + padding + text + `","text":"` + text + `"}},
+			{"type":"compaction","encrypted_content":"` + cipher + `"},
+			{"type":"message","content":"` + text + `"}]}`
+	}
+	body := document(word)
+	masked, err := s.MaskJSON([]byte(body))
+	if err != nil || string(masked) != document(token) {
+		t.Fatalf("unexpected rewrite around encrypted content: %v", err)
+	}
+	restored, err := s.RestoreJSON(masked)
+	if err != nil || string(restored) != body {
+		t.Fatalf("encrypted content did not round trip: %v", err)
+	}
+}
+
+/**
+ * @brief 工具参数不可沿用协议密文、空值或其他参数的检查结果，非法 JSON 仍须拒绝。
+ * @param t 测试上下文。
+ */
+func TestMaskEncryptedContentChecksToolData(t *testing.T) {
+	const word = "CedarOrchid"
+	cfg := enabled()
+	cfg.Words, cfg.BlockKinds = []string{word}, []string{"WORD"}
+	s := newSession(t, privacy.NewEngine(), "ciphertext", cfg)
+	padding := strings.Repeat("Q2lwaGVy", 640)
+	cipher := padding + word
+	field := func(value string) string {
+		return `{"type":"reasoning","encrypted_content":"` + value + `"}`
+	}
+	tool := func(value string) string {
+		return `{"type":"function_call","arguments":` + field(value) + `}`
+	}
+	for _, doc := range []string{
+		`{"input":[` + field(cipher) + `]}`,
+		`{"input":[` + tool("") + `]}`,
+		`{"input":[` + tool(padding) + `]}`,
+	} {
+		out, err := s.MaskJSON([]byte(doc))
+		if err != nil || string(out) != doc {
+			t.Fatalf("safe request changed: %v", err)
+		}
+	}
+	for _, doc := range []string{
+		`{"input":[` + tool(cipher) + `]}`,
+		`{"type":"response.create","input":[` + tool(cipher) + `]}`,
+		`{"type":"response.create","input":[` + field(cipher) + `],"ty\u0070e":"tool_use"}`,
+		fmt.Sprintf(`{"arguments":%q}`, field(cipher)),
+		`{"prefix\"encrypted_content":"` + cipher + `"}`,
+		`{"input":[` + field(cipher) + `],"instructions":"` + word + `"}`,
+	} {
+		if _, err := s.MaskJSON([]byte(doc)); !errors.Is(err, privacy.ErrBlocked) {
+			t.Errorf("expected blocked request, got %v", err)
+		}
+	}
+	for _, invalid := range []string{
+		field(cipher + `\u12`), field(cipher + "\x01"), field(cipher) + ",", `{"encrypted_content":"` + cipher,
+	} {
+		if _, err := s.MaskJSON([]byte(invalid)); err == nil {
+			t.Error("accepted malformed JSON containing encrypted content")
+		}
 	}
 }
 
@@ -1737,8 +2109,9 @@ func TestSignedResponsesReasoningRoundTrip(t *testing.T) {
 	if sig == vendor {
 		t.Fatal("signature did not carry replay information")
 	}
-	request := fmt.Appendf(nil, `{"input":[{"summary":[{"text":%q,"type":"summary_text"},{"text":"unchanged","type":"summary_text"}],"type":"reasoning","note":%q,"signature":%q,"content":[{"text":%q,"type":"reasoning_text"},{"text":%q,"type":"reasoning_text"}],"encrypted_content":%q,"id":"r1"}]}`,
-		fields["summary.0.text"], secret, sig, fields["content.0.text"], fields["content.1.text"], token)
+	cipher := strings.Repeat("Q2lwaGVy", 640)
+	request := fmt.Appendf(nil, `{"input":[{"encrypted_content":%q,"summary":[{"text":%q,"type":"summary_text"},{"text":"unchanged","type":"summary_text"}],"type":"reasoning","note":%q,"signature":%q,"content":[{"text":%q,"type":"reasoning_text"},{"text":%q,"type":"reasoning_text"}],"id":"r1"}]}`,
+		cipher, fields["summary.0.text"], secret, sig, fields["content.0.text"], fields["content.1.text"])
 	restarted := newSession(t, privacy.NewEngine(), "responses", cfg)
 	cfg.Enabled = false
 	for name, replayer := range map[string]*privacy.Session{
@@ -1751,7 +2124,7 @@ func TestSignedResponsesReasoningRoundTrip(t *testing.T) {
 			}
 			item := gjson.GetBytes(replay, "input.0")
 			fields := map[string]string{"content.0.text": first, "content.1.text": second,
-				"summary.0.text": summary, "summary.1.text": "unchanged", "signature": vendor, "encrypted_content": token}
+				"summary.0.text": summary, "summary.1.text": "unchanged", "signature": vendor, "encrypted_content": cipher}
 			for path, want := range fields {
 				if got := item.Get(path).Str; got != want {
 					t.Fatalf("replay %s = %q, want %q", path, got, want)
@@ -1928,27 +2301,45 @@ func TestDictionaryEvictsIdleValuesAndFailsClosedWhenFull(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 长短文本中的词表都按 Unicode 大小写折叠命中，并保留原始拼写供还原。
+ * @param t 测试上下文。
+ */
 func TestAnyCaseWordsFollowUnicodeFolding(t *testing.T) {
 	cfg := enabled()
-	cfg.Words = []string{"Acme", "kelvin", "Café"}
+	cfg.Words = []string{"Acme", "kelvin", "Café", "item�"}
 	cfg.WordsAnyCase = true
 	s := newSession(t, privacy.NewEngine(), "words", cfg)
-	text := "ACME acme Kelvin KELVIN CAFÉ café" // the first "Kelvin" starts with U+212A KELVIN SIGN
-	out, err := s.MaskText(text)
-	if err != nil || strings.Count(out, "{{CCLOAD_WORD_") != 6 {
-		t.Fatalf("any-case words = %q %v", out, err)
-	}
-	if s.RestoreText(out) != text {
-		t.Fatal("word round trip failed")
+	for _, text := range []string{
+		"ACME acme Kelvin KELVIN CAFÉ café ITEM�",
+		strings.Repeat("ordinary text ", 20) + "ACME acme kelvin KELVIN CAFÉ café ITEM\xff",
+	} {
+		out, err := s.MaskText(text)
+		if err != nil || strings.Count(out, "{{CCLOAD_WORD_") != 7 {
+			t.Fatalf("any-case words = %q %v", out, err)
+		}
+		if s.RestoreText(out) != text {
+			t.Fatal("word round trip failed")
+		}
 	}
 }
 
-// Rules only search text holding one of their required literals, and
-// line-bound rules only those lines. These cases sit where that shortcut could
-// miss a match or find an extra one.
+/**
+ * @brief 验证多行文本的标签、大小写折叠、锚点和单词边界保持原有匹配语义。
+ * @param t 测试上下文。
+ */
 func TestRulesMatchOnLaterLinesFoldedLabelsAndAnchors(t *testing.T) {
 	cfg := enabled()
-	cfg.Rules = []privacy.Rule{{Kind: "START", Regex: `^start\d+`}, {Kind: "BLOCK", Regex: `(?s)BEGIN.+?END`}}
+	placeholder := regexp.MustCompile(`\{\{CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}\}\}`)
+	cfg.Rules = []privacy.Rule{
+		{Kind: "START", Regex: `^start\d+`},
+		{Kind: "END", Regex: `finish\d+$`},
+		{Kind: "LINE", Regex: `(?m)^line\d+\b`},
+		{Kind: "FOLDED", Regex: `(?i)sku:(item\d+)`},
+		{Kind: "LEFT", Regex: `(?:^|[;:])tag(\d+)`},
+		{Kind: "BLOCK", Regex: `(?s)BEGIN.+?END`},
+		{Kind: "INVALID", Regex: `id�([0-9]+)`},
+	}
 	filler := strings.Repeat("plain line without labels\n", 50)
 	cases := []struct {
 		name, text   string
@@ -1959,7 +2350,17 @@ func TestRulesMatchOnLaterLinesFoldedLabelsAndAnchors(t *testing.T) {
 		{"long s label", "pa\u017F\u017Fword = Hunter2Hunter2", []string{"Hunter2Hunter2"}, nil},
 		{"kelvin label", "API_\u212AEY = AbC123dEf456GhI789", []string{"AbC123dEf456GhI789"}, nil},
 		{"text start anchor", "start1 start2\nstart3", []string{"start1"}, []string{"start2", "start3"}},
+		{"text end anchor", "finish1\nfinish2\nfinish3", []string{"finish3"}, []string{"finish1\nfinish2\n"}},
+		{"line start and word boundary", "x line1\nline2x\nline3, kept", []string{"line3"}, []string{"x line1\nline2x\n", ", kept"}},
+		{"mixed fold windows", filler + "ſKu:item91; k sku:Item97, ſku:Item43; unrelated K", []string{"item91", "Item97", "Item43"}, []string{"ſKu:", "unrelated K"}},
+		{"quoted short value", filler + "密钥为：“H7zP”", []string{"H7zP"}, []string{"密钥为：“", "”"}},
+		{"left delimiter", "tag101,tag102 other;tag103", []string{"101", "103"}, []string{",tag102 other;tag"}},
+		{"empty field before punctuation", "password= NEXT_123456789={}", nil, []string{"password= NEXT_123456789={}"}},
+		{"field name inside previous assignment", filler + "x=cloudPaſſwordSuffix\" \t: \"Daisy9Opal21\"", []string{"Daisy9Opal21"}, []string{"x=cloudPaſſwordSuffix\" \t: \""}},
+		{"short multilingual assignment", "note: test; API 키 = Q4z8", []string{"Q4z8"}, []string{"note: test; API 키 = "}},
+		{"folded assignment value", "X-Auth-Key: abcd1234Kefg5678", []string{"abcd1234Kefg5678"}, []string{"X-Auth-Key: "}},
 		{"multiline custom rule", "x BEGIN\nmiddle\nEND y", []string{"BEGIN\nmiddle\nEND"}, []string{"x ", " y"}},
+		{"invalid UTF-8 and literal replacement character", filler + "id\xff123;id�456", []string{"123", "456"}, []string{"id\xff", ";id�"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1968,13 +2369,15 @@ func TestRulesMatchOnLaterLinesFoldedLabelsAndAnchors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// 随机摘要可能恰好包含待检测的短数字。
+			visible := placeholder.ReplaceAllString(out, "\x00")
 			for _, value := range tc.masked {
-				if strings.Contains(out, value) {
+				if strings.Contains(visible, value) {
 					t.Errorf("did not mask %q: %q", value, out)
 				}
 			}
 			for _, value := range tc.kept {
-				if !strings.Contains(out, value) {
+				if !strings.Contains(visible, value) {
 					t.Errorf("changed %q: %q", value, out)
 				}
 			}
@@ -1982,6 +2385,39 @@ func TestRulesMatchOnLaterLinesFoldedLabelsAndAnchors(t *testing.T) {
 				t.Fatalf("restored %q, want %q", restored, tc.text)
 			}
 		})
+	}
+}
+
+/**
+ * @brief 已编码的长行中，保留引号、转义和标点，只替换凭据值与自定义捕获内容。
+ * @param t 测试上下文。
+ */
+func TestMaskLongJSONStringWithPunctuation(t *testing.T) {
+	cfg := enabled()
+	cfg.Rules = []privacy.Rule{{Kind: "TICKET", Regex: `ticket\{([^}]+)\}`}}
+	session := newSession(t, privacy.NewEngine(), "long-line", cfg)
+	const credential = "SampleValueA42"
+	const ticket = `region/alpha, stage: "ready"`
+	const retained = `; note="first\tsecond"`
+	filler := strings.Repeat(`report, docs\token.go:45; key lookup. `, 640)
+	transcript := filler + `"api_key" = "` + credential + `", ticket{` + ticket + `}` + retained
+	body, err := json.Marshal(map[string]string{"conversation": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	masked, err := session.MaskJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := gjson.GetBytes(masked, "conversation").Str
+	placeholders := regexp.MustCompile(`\{\{CCLOAD_(?:SECRET|TICKET)_[a-f0-9]{16}\}\}`)
+	want := filler + `"api_key" = "<masked>", ticket{<masked>}` + retained
+	if got := placeholders.ReplaceAllString(content, "<masked>"); got != want {
+		t.Fatalf("masked suffix after %d-byte prefix = %q", len(filler), strings.TrimPrefix(got, filler))
+	}
+	restored, err := session.RestoreJSON(masked)
+	if err != nil || gjson.GetBytes(restored, "conversation").Str != transcript {
+		t.Fatalf("long conversation did not round trip: %v", err)
 	}
 }
 

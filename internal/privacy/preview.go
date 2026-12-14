@@ -90,14 +90,18 @@ func Preview(config Config, text string) (PreviewResult, error) {
 	return result, nil
 }
 
-// This is a warning heuristic, not a reason to reject a rule. Use the same
-// capture-group semantics as masking: a broad context with a narrow capture
-// must not be reported as replacing the entire sample.
+/**
+ * @brief 按实际捕获范围估计规则是否会遮蔽大部分普通文本。
+ * @param rule 待预览的自定义规则。
+ * @return 至少两条样例的大部分文字会被替换时提示用户，不影响规则保存。
+ */
 func broadPreviewRule(rule detector) bool {
 	covered := 0
 	for _, sample := range []string{"A normal message with several words.", "这是一段普通的请求内容。", "alpha 123\nbeta 456"} {
 		length := 0
-		for _, m := range rule.find(sample, asciiLower(sample), false) {
+		var src scanText
+		src.init(sample)
+		for _, m := range rule.find(&src) {
 			length += m.end - m.start
 		}
 		if length*10 >= len(sample)*8 {

@@ -2,7 +2,6 @@ package privacy
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +10,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 )
@@ -195,53 +196,295 @@ func (s *Session) transformJSON(body []byte, restore bool) ([]byte, error) {
 	return s.transformJSONWithFields(body, restore, nil)
 }
 
+/**
+ * @brief 本轮已经完整检查且无需改写的 JSON 扫描视图。
+ * @details 同一正文可能包含后续字段才揭示的密钥，已知值新增后必须重查。
+ */
+type checkedJSON struct {
+	hash        [32]byte ///< 扫描视图的 256 位摘要。
+	known       int      ///< 开始检查时已知值索引的大小。
+	birthdayDay int64    ///< 本次检查适用的生日日期上界。
+	input       bool     ///< 顶层 input 数组成员与独立正文使用不同的协议语义。
+}
+
+/**
+ * @brief 查询当前请求中已经完整检查且无需改写的内容。
+ * @param body 已省略大图和长密文载荷的 JSON 或其中的一个输入项。
+ * @param input 是否是顶层 input 数组中的对象。
+ * @return 后续检查成功时可登记的摘要，包含检查前的字典版本。
+ * @return 命中时可原样保留本次输入。
+ */
+func (s *Session) checkedBefore(body []byte, input bool) (checkedJSON, bool) {
+	key := checkedJSON{hash: cacheDigest(body), birthdayDay: s.policy.birthdayDay(), input: input}
+	s.mu.RLock()
+	key.known = s.known.size
+	_, ok := s.checked[key]
+	s.mu.RUnlock()
+	return key, ok
+}
+
+/**
+ * @brief 限制单轮去重占用的内存，超出预算的内容继续正常检查。
+ * @param key 本次未产生改写的正文或输入项的摘要。
+ */
+func (s *Session) markChecked(key checkedJSON) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checked == nil {
+		s.checked = make(map[checkedJSON]struct{})
+	}
+	if len(s.checked) < 1024 {
+		s.checked[key] = struct{}{}
+	}
+}
+
+/**
+ * @brief 遍历请求或响应 JSON，只拼接被修改的字段。
+ * @param body 原始 JSON。
+ * @param restore 是否执行响应还原。
+ * @param replacements 按原文位置指定的响应替换值。
+ * @return 未改变时返回原切片，否则返回改写后的 JSON。
+ * @return 正文超限、语法无效、签名处理或隐私转换失败时返回错误。
+ * @note 调用期间只读借用输入字节。改写输出使用独立缓冲区，字典在登记时复制原值。
+ */
 func (s *Session) transformJSONWithFields(body []byte, restore bool, replacements map[int]string) ([]byte, error) {
 	if len(body) > maxTextBytes {
 		return nil, errors.New("privacy JSON exceeds 64 MiB")
 	}
+	p := &jsonPatcher{replacements: replacements}
+	view := body
+	var key checkedJSON
+	if !restore {
+		if buf := p.compactPayloads(body); buf != nil {
+			view = buf.Bytes()
+			if buf.Cap() <= 1<<20 {
+				defer func() {
+					clear(view)
+					buf.Reset()
+					compactJSONBuffers.Put(buf)
+				}()
+			}
+		}
+		if s != nil {
+			p.requestView = view
+			var checked bool
+			key, checked = s.checkedBefore(view, false)
+			if checked {
+				return body, nil
+			}
+		}
+	}
 	// encoding/json validates iteratively; gjson's validator recurses without a
 	// depth limit.
-	if !json.Valid(body) {
+	if !json.Valid(view) {
 		return nil, errors.New("privacy requires a valid JSON document")
 	}
-	p := &jsonPatcher{src: string(body), replacements: replacements}
-	out, changed, err := s.transformDocumentWithPatcher(restore, jsonContext{root: true}, p)
-	if err != nil {
+	p.src = unsafe.String(unsafe.SliceData(view), len(view))
+	if err := s.transformDocumentWithPatcher(restore, jsonContext{root: true}, p); err != nil {
 		return nil, err
 	}
-	if !changed {
+	if p.out == nil {
+		if p.requestView != nil && p.toolCiphertexts == 0 {
+			s.markChecked(key)
+		}
 		return body, nil
 	}
-	return []byte(out), nil
+	return p.out, nil
 }
 
-// jsonPatcher splices replacements into the source in document order.
+/**
+ * @brief 请求扫描时暂时省略的图片或密文载荷，写出时按位置逐段复原。
+ */
+type omittedPayload struct {
+	at   int    ///< 原文中的起点，生成扫描视图后改为视图中的插入位置。
+	data []byte ///< 引用原请求中未转义的 Base64 字节。
+}
+
+/**
+ * @brief 复用同轮多次检查时的临时扫描视图，只回收已清空且不超过 1 MiB 的缓冲区。
+ */
+var compactJSONBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+/**
+ * @brief 按源文档顺序拼接字段替换，保留其余字段的原始表示。
+ */
 type jsonPatcher struct {
-	src            string
-	out            strings.Builder
-	last           int
-	changed        bool
-	decoded        *[]jsonTextMatch
-	protected      *[][2]int
-	rawMatches     []jsonTextMatch
-	rawNext        int
-	known          bool // collect session values instead of policy detections
-	replacements   map[int]string
-	reasoning      map[int]reasoningJSONPatch
-	reasoningBytes int
+	src             string
+	requestView     []byte           ///< 与 src 偏移一致的请求字节，用于直接计算输入项摘要。
+	payloads        []omittedPayload ///< 尚未写出的载荷，按正文位置排列。
+	toolCiphertexts int              ///< 工具中与省略密文同形的字段数，用于排除不安全的摘要复用。
+	out             []byte           ///< 第一次改写时分配，nil 表示原文未变。
+	last            int
+	decoded         *[]jsonTextMatch
+	protected       *[][2]int
+	rawMatches      []jsonTextMatch
+	rawNext         int
+	known           bool // collect session values instead of policy detections
+	replacements    map[int]string
+	reasoning       map[int]reasoningJSONPatch
+	reasoningBytes  int
 }
 
+/**
+ * @brief 避免校验、摘要和逐层遍历大型 JSON 时反复扫描内嵌图片与协议密文。
+ * @param body 已检查大小的请求正文。
+ * @return 保留媒体头和字符串边界的扫描视图，没有可省略的载荷时返回 nil。
+ * @note 载荷字符集不含引号、反斜杠或控制字符，移除载荷不改变 JSON 语法有效性。
+ *       密文是否属于协议字段仍由正常遍历决定，工具数据会取回原值检查。
+ */
+func (p *jsonPatcher) compactPayloads(body []byte) *bytes.Buffer {
+	const minImage = 64 << 10
+	const marker = ";base64,"
+	last, omitted := 0, 0
+	// 分号比 JSON 字符串的开引号稀少，先定位媒体标记再验证完整 Data URL。
+	for from := 0; len(body)-from >= minImage+len(marker); {
+		i := bytes.IndexByte(body[from:], ';')
+		if i < 0 {
+			break
+		}
+		at := from + i
+		payload := at + len(marker)
+		if len(body)-payload < minImage {
+			break
+		}
+		from = at + 1
+		if !bytes.EqualFold(body[at:payload], []byte(marker)) {
+			continue
+		}
+		n := bytes.IndexByte(body[payload:], '"')
+		if n < 0 {
+			break
+		}
+		end := payload + n
+		from = end
+		if n < minImage {
+			continue
+		}
+		start := bytes.LastIndexByte(body[:at], '"') + 1
+		if start == 0 || !bytes.HasPrefix(body[start:at], []byte("data:")) {
+			continue
+		}
+		field := bytes.TrimRight(body[:start-1], " \t\r\n")
+		if len(field) == 0 || field[len(field)-1] != ':' {
+			continue
+		}
+		key := bytes.TrimRight(field[:len(field)-1], " \t\r\n")
+		if !bytes.HasSuffix(key, []byte(`"image_url"`)) && !bytes.HasSuffix(key, []byte(`"url"`)) {
+			continue
+		}
+		if base64PayloadSize(body[start:end]) != n {
+			continue
+		}
+		omitted += p.collectEncrypted(body[:payload], last) + n
+		p.payloads = append(p.payloads, omittedPayload{payload, body[payload:end]})
+		last = end
+	}
+	omitted += p.collectEncrypted(body, last)
+	// 没有大图时，密文占比过低会让复制其余正文的成本抵消收益。
+	if last == 0 && omitted*6 <= len(body) {
+		p.payloads = nil
+		return nil
+	}
+	view := compactJSONBuffers.Get().(*bytes.Buffer)
+	view.Grow(len(body) - omitted)
+	last = 0
+	for i, payload := range p.payloads {
+		view.Write(body[last:payload.at])
+		last = payload.at + len(payload.data)
+		p.payloads[i].at = view.Len()
+	}
+	view.Write(body[last:])
+	return view
+}
+
+/**
+ * @brief 在相邻图片之间收集完整、未转义的长 encrypted_content 字符串。
+ * @param body 截至下一张图片或文档末尾的原文。
+ * @param from 上一张图片之后的起始偏移。
+ * @return 新收集的载荷总字节数。
+ * @note 只匹配完整键名，避免把其他键中转义引号之后的后缀当成协议键。
+ */
+func (p *jsonPatcher) collectEncrypted(body []byte, from int) int {
+	const key = `"encrypted_content"`
+	const suffix = `_content"`
+	const minCiphertext = 2 << 10
+	omitted := 0
+	for len(body)-from >= minCiphertext {
+		// 从下划线定位再核对完整键，避免逐个匹配 JSON 中密集的引号。
+		i := bytes.Index(body[from:], []byte(suffix))
+		if i < 0 {
+			break
+		}
+		from += i + len(suffix)
+		start := from - len(key)
+		if !bytes.HasSuffix(body[:from], []byte(key)) || start > 0 && body[start-1] == '\\' {
+			continue
+		}
+		field, ok := bytes.CutPrefix(bytes.TrimLeft(body[from:], " \t\r\n"), []byte(":"))
+		if !ok {
+			continue
+		}
+		value := bytes.TrimLeft(field, " \t\r\n")
+		if len(value) == 0 || value[0] != '"' {
+			continue
+		}
+		payload := value[1:]
+		n := bytes.IndexByte(payload, '"')
+		if n < minCiphertext || !validBase64Payload(payload[:n]) {
+			continue
+		}
+		at := len(body) - len(payload)
+		p.payloads = append(p.payloads, omittedPayload{at, payload[:n]})
+		omitted += n
+		from = at + n
+	}
+	return omitted
+}
+
+/**
+ * @brief 将未修改的 JSON 区间及其中的载荷按原样写回。
+ * @param end 当前区间在扫描视图中的结束偏移。
+ * @note 消费区间内的载荷并移动写出位置。
+ */
+func (p *jsonPatcher) writeSource(end int) {
+	for len(p.payloads) > 0 && p.payloads[0].at <= end {
+		payload := p.payloads[0]
+		p.out = append(p.out, p.src[p.last:payload.at]...)
+		p.out = append(p.out, payload.data...)
+		p.last = payload.at
+		p.payloads = p.payloads[1:]
+	}
+	p.out = append(p.out, p.src[p.last:end]...)
+	p.last = end
+}
+
+/**
+ * @brief 将当前字段替换为已编码的 JSON。
+ * @param value 原字段。
+ * @param text 已编码的替换内容。
+ * @return 无法按顺序定位原字段时返回错误。
+ */
 func (p *jsonPatcher) replace(value gjson.Result, text string) error {
 	start, end := value.Index, value.Index+len(value.Raw)
 	if start < p.last || end > len(p.src) || p.src[start:end] != value.Raw {
 		return errors.New("privacy could not locate a JSON string")
 	}
-	if !p.changed {
-		p.out.Grow(len(p.src)) // replacements are about as long as the originals
+	if p.out == nil {
+		size := len(p.src)
+		for _, payload := range p.payloads {
+			if payload.at < start || payload.at >= end {
+				size += len(payload.data)
+			}
+		}
+		p.out = make([]byte, 0, size-len(value.Raw)+len(text))
 	}
-	p.out.WriteString(p.src[p.last:start])
-	p.out.WriteString(text)
-	p.last, p.changed = end, true
+	p.writeSource(start)
+	if len(p.payloads) > 0 && p.payloads[0].at < end {
+		// 工具数据中的同名字段已改写，不能再次拼回原值。
+		p.payloads = p.payloads[1:]
+	}
+	p.out = append(p.out, text...)
+	p.last = end
 	return nil
 }
 
@@ -277,20 +520,41 @@ func (p *jsonPatcher) replaceAssigned(value gjson.Result) (bool, error) {
 	return false, nil
 }
 
-func (s *Session) transformDocument(text string, restore bool, ctx jsonContext) (string, bool, error) {
+/**
+ * @brief 转换包含 JSON 的工具参数或返回值。
+ * @param text 已验证的嵌套 JSON。
+ * @param restore 是否执行响应还原。
+ * @param ctx 嵌套文档的工具字段语义。
+ * @return 未改写时返回原文，否则返回重新拼接的文档。
+ * @return 遍历、还原或脱敏失败时返回错误。
+ */
+func (s *Session) transformDocument(text string, restore bool, ctx jsonContext) (string, error) {
 	p := &jsonPatcher{src: text}
-	return s.transformDocumentWithPatcher(restore, ctx, p)
+	if err := s.transformDocumentWithPatcher(restore, ctx, p); err != nil {
+		return "", err
+	}
+	if p.out == nil {
+		return text, nil
+	}
+	return string(p.out), nil
 }
 
-func (s *Session) transformDocumentWithPatcher(restore bool, ctx jsonContext, p *jsonPatcher) (string, bool, error) {
+/**
+ * @brief 按原始字节顺序拼接已更改的字段及末尾未改写部分。
+ * @param restore 是否执行响应还原。
+ * @param ctx 根节点的协议语义。
+ * @param p 本次文档的源文本和改写记录。
+ * @return 遍历、签名处理或隐私转换失败时返回错误。
+ * @note 仅在发生改写时填充 p.out。
+ */
+func (s *Session) transformDocumentWithPatcher(restore bool, ctx jsonContext, p *jsonPatcher) error {
 	if err := s.walk(gjson.Parse(p.src), restore, ctx, p, 0); err != nil {
-		return "", false, err
+		return err
 	}
-	if !p.changed {
-		return p.src, false, nil
+	if p.out != nil {
+		p.writeSource(len(p.src))
 	}
-	p.out.WriteString(p.src[p.last:])
-	return p.out.String(), true, nil
+	return nil
 }
 
 type jsonMember struct {
@@ -316,8 +580,13 @@ func lastString(members []jsonMember, key string) string {
 	return ""
 }
 
-func objectMembers(object gjson.Result) []jsonMember {
-	var members []jsonMember
+/**
+ * @brief 按原始顺序收集成员，供协议字段查找和逐字段改写共用。
+ * @param object 需要解析的 JSON 对象。
+ * @param members 可复用的小对象缓冲区，nil 表示按需分配。
+ * @return 已收集的成员，可能与缓冲区共用存储。
+ */
+func objectMembers(object gjson.Result, members []jsonMember) []jsonMember {
 	object.ForEach(func(key, value gjson.Result) bool {
 		members = append(members, jsonMember{key: key.Str, keyValue: key, value: value})
 		return true
@@ -325,21 +594,46 @@ func objectMembers(object gjson.Result) []jsonMember {
 	return members
 }
 
+/**
+ * @brief 遍历协议正文和工具数据，在原始位置记录需改写的字段。
+ * @param value 当前 JSON 值。
+ * @param restore 是否还原响应。
+ * @param ctx 当前字段的协议语义。
+ * @param p 本次文档的改写记录。
+ * @param depth 从根节点开始的嵌套层数。
+ * @return 嵌套超限、隐私检查或改写失败时返回错误。
+ */
 func (s *Session) walk(value gjson.Result, restore bool, ctx jsonContext, p *jsonPatcher, depth int) error {
 	if depth > 128 {
 		return errors.New("privacy JSON nesting exceeds 128 levels")
 	}
 	switch {
 	case value.IsObject():
-		return s.walkObject(objectMembers(value), restore, ctx, p, depth)
+		var buf [6]jsonMember
+		return s.walkObject(objectMembers(value, buf[:0]), restore, ctx, p, depth)
 	case value.IsArray():
 		if ctx.root {
 			// Responses stores its output array; Gemini HTTP can return an array of envelopes.
 			ctx.root, ctx.reasoning = false, reasoningJSONRootItem
 		}
+		// 完整回放与增量请求共享输入项。工具负载中同名字段仍按普通数据处理。
+		reuseInput := p.requestView != nil && depth == 1 && ctx.key == "input" && !ctx.data && !ctx.definition
 		var err error
 		value.ForEach(func(_, child gjson.Result) bool {
+			reuse := reuseInput && child.IsObject()
+			var key checkedJSON
+			if reuse {
+				var checked bool
+				key, checked = s.checkedBefore(p.requestView[child.Index:child.Index+len(child.Raw)], true)
+				if checked {
+					return true
+				}
+			}
+			last, reasoningBytes, toolCiphertexts := p.last, p.reasoningBytes, p.toolCiphertexts
 			err = s.walk(child, restore, ctx, p, depth+1)
+			if reuse && err == nil && p.last == last && p.reasoningBytes == reasoningBytes && p.toolCiphertexts == toolCiphertexts {
+				s.markChecked(key)
+			}
 			return err == nil
 		})
 		return err
@@ -461,25 +755,43 @@ func surrogateEscape(raw string) bool {
 }
 
 /**
- * @brief 判断整个字段是否为应原样保留的 Base64 Data URL
- * @param text 已解码的 JSON 字符串
- * @return 使用 Base64 媒体标记及标准或 URL-safe 编码字符时为 true
- * @details 参照 Magpie 5eba324；只验证字符边界，避免为媒体正文分配解码缓冲区
+ * @brief 检查完整的 Base64 Data URL，支持标准或 URL-safe 字符。
+ * @tparam T 请求字节切片或已解码的字符串。
+ * @param text 待检查的完整字段值。
+ * @return 含填充的载荷字节数，格式不符时返回 -1，空载荷返回 0。
+ * @details 参照 Magpie 5eba324，只验证字符边界，不解码或复制媒体载荷。
  */
-func isBase64DataURL(text string) bool {
+func base64PayloadSize[T string | []byte](text T) int {
 	const prefix = "data:"
-	if len(text) < len(prefix) || !strings.EqualFold(text[:len(prefix)], prefix) {
-		return false
+	if len(text) < len(prefix) || !strings.EqualFold(string(text[:len(prefix)]), prefix) {
+		return -1
 	}
-	header, payload, hasComma := strings.Cut(text[len(prefix):], ",")
-	encoding := strings.LastIndexByte(header, ';')
-	if !hasComma || encoding < 0 || !strings.EqualFold(header[encoding:], ";base64") {
-		return false
+	comma := len(prefix)
+	for comma < len(text) && text[comma] != ',' {
+		comma++
 	}
-	unpadded := strings.TrimRight(payload, "=")
-	return len(payload)-len(unpadded) <= 2 &&
-		strings.Trim(header[:encoding], alnum+"!#$&^_.+-/;=") == "" &&
-		strings.Trim(unpadded, alnum+"+/_-") == ""
+	if comma == len(text) {
+		return -1
+	}
+	header, payload := []byte(text[len(prefix):comma]), []byte(text[comma+1:])
+	encoding := bytes.LastIndexByte(header, ';')
+	if encoding < 0 || !bytes.EqualFold(header[encoding:], []byte(";base64")) {
+		return -1
+	}
+	if len(bytes.Trim(header[:encoding], alnum+"!#$&^_.+-/;=")) != 0 || !validBase64Payload(payload) {
+		return -1
+	}
+	return len(payload)
+}
+
+/**
+ * @brief 检查标准与 URL-safe Base64 字符集及末尾填充，不解码载荷。
+ * @param payload 待检查的字符串内容。
+ * @return 字符均合法且填充不超过两个等号时为真。
+ */
+func validBase64Payload(payload []byte) bool {
+	unpadded := bytes.TrimRight(payload, "=")
+	return len(payload)-len(unpadded) <= 2 && len(bytes.Trim(unpadded, alnum+"+/_-")) == 0
 }
 
 /**
@@ -495,8 +807,19 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 		return nil // Only signed reasoning needs processing during replay.
 	}
 	item := JSONString(value)
+	if ctx.key == "encrypted_content" && item == "" && p.requestView != nil {
+		// 协议密文已在 walkObject 跳过。此处是工具数据，真实空串与精简后的
+		// 长字符串有相同摘要，二者都不能缓存，否则下次可能漏查新值。
+		p.toolCiphertexts++
+		at := value.Index + 1
+		i := sort.Search(len(p.payloads), func(i int) bool { return p.payloads[i].at >= at })
+		if i < len(p.payloads) && p.payloads[i].at == at {
+			data := p.payloads[i].data
+			item = unsafe.String(unsafe.SliceData(data), len(data))
+		}
+	}
 	value.Str = item
-	if ctx.definition && ctx.key != "description" || isBase64DataURL(item) {
+	if ctx.definition && ctx.key != "description" || base64PayloadSize(item) >= 0 {
 		return nil
 	}
 	if restore && !responseMarker.MatchString(item) {
@@ -516,10 +839,10 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 	var err error
 	switch {
 	case arguments && json.Valid([]byte(item)):
-		out, _, err = s.transformDocument(item, restore, jsonContext{data: true})
+		out, err = s.transformDocument(item, restore, jsonContext{data: true})
 	case ctx.toolResult && json.Valid([]byte(item)):
 		if restore {
-			out, _, err = s.transformDocument(item, true, jsonContext{data: true, textKeys: true})
+			out, err = s.transformDocument(item, true, jsonContext{data: true, textKeys: true})
 		} else {
 			out, err = s.maskToolResult(item)
 		}
@@ -620,16 +943,17 @@ func (s *Session) maskToolResult(text string) (string, error) {
 	return out.String(), nil
 }
 
-// policyToolMatches caches only policy-dependent coordinates. Session values
-// are collected separately, so neither secrets nor one caller's dictionary
-// can leak into the shared immutable policy's cache.
+/**
+ * @brief 缓存工具 JSON 的策略命中位置，调用方的已知值始终单独检查。
+ * @param text 工具返回的 JSON 文本。
+ * @return 只读的候选位置和表示形式，不含原文。
+ * @return 解析、扫描或命中数量超限时返回错误。
+ */
 func (s *Session) policyToolMatches(text string) ([]jsonMatch, error) {
-	var key cacheKey
-	if len(text) >= cacheMinBytes {
-		key = cacheKey{hash: sha256.Sum256([]byte(text)), json: true}
-		if found, ok := s.policy.cache.get(key); ok {
-			return found.json, nil
-		}
+	key := s.policy.cacheKey(text)
+	key.json = true
+	if found, ok := s.policy.cache.get(key); ok {
+		return found.json, nil
 	}
 	found, err := s.collectToolMatches(text, false)
 	if err != nil {
@@ -639,9 +963,7 @@ func (s *Session) policyToolMatches(text string) ([]jsonMatch, error) {
 	for _, m := range found {
 		spans = append(spans, m.jsonMatch)
 	}
-	if len(text) >= cacheMinBytes {
-		s.policy.cache.put(key, cachedMatches{json: spans})
-	}
+	s.policy.cache.put(key, cachedMatches{json: spans})
 	return spans, nil
 }
 
@@ -952,8 +1274,13 @@ func jsonStringStep(raw string, at int) (int, int) {
 	return 6, utf8.RuneLen(r)
 }
 
+/**
+ * @brief 识别协议中的二进制源对象，普通工具数据仍需扫描。
+ * @param value source 字段对象。
+ * @return 带媒体类型、Base64 标记或 URL 标记时为真。
+ */
 func isBinarySource(value gjson.Result) bool {
-	members := objectMembers(value)
+	members := objectMembers(value, nil)
 	typ := lastString(members, "type")
 	mediaType := last(members, "media_type")
 	return typ == "base64" || typ == "url" || mediaType.Exists() && mediaType.Type != gjson.Null
@@ -1027,7 +1354,7 @@ func signedReasoningFields(members []jsonMember, event string) (string, []reason
 				if !item.IsObject() {
 					continue
 				}
-				value := last(objectMembers(item), "text")
+				value := last(objectMembers(item, nil), "text")
 				if value.Type == gjson.String {
 					fields = append(fields, reasoningJSONField{path: section + "." + strconv.Itoa(index), value: value})
 				}
