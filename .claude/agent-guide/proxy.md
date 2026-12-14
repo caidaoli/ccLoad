@@ -4,7 +4,7 @@
 
 ## 动态思考等级
 
-- Codex 在后缀处理后按完整会话识别 Persistent。存在 `reasoning.experimental.persistent` 对象，或最新有效更新（缺失时取基线）为 `disabled` 且存在支持该模式的原生目标时，跳过判断和复用，保留待确认降级。跳过不是因为改等级无效：2026-12-14 用 gpt-6.3-astra 实测，HTTP 直接把基线改为 `disabled`，WS 保留基线并追加 `disabled` 更新，两种形态的推理深度都由基线决定，`disabled` 约等于 xhigh。判档大多会降档，违背用户选择 Persistent 的意图；设 xhigh 下限也几乎总是得到 xhigh，只是多一次判断调用。切回普通档后恢复判档，只修改基线。显式更新优先，原生 WebSocket 续接按连接继承更新，日志和判档状态按实际发送的有效值提交。
+- Codex 在后缀处理后按完整会话识别 Persistent。存在 `reasoning.experimental.persistent` 对象，或最新有效更新（缺失时取基线）为 `disabled` 且存在支持该模式的原生目标时，跳过判断和复用，保留待确认降级。跳过不是因为改等级无效：2026-12-14 用 gpt-6.3-astra 实测，HTTP 直接把基线改为 `disabled`，WS 保留基线并追加 `disabled` 更新，两种形态的推理深度都由基线决定，`disabled` 约等于 xhigh。判档大多会降档，违背用户选择 Persistent 的意图；设 xhigh 下限也几乎总是得到 xhigh，只是多一次判断调用。Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于客户端注入的主动委派指令，判档不会改变这一点；上游只看到目录指定的 `xhigh`（`X-Codex-Turn-Metadata.reasoning_effort=ultra` 是唯一标记），子代理请求按各自的上下文分别判档，可以用更低的档位提速。切回普通档后恢复判档，只修改基线。显式更新优先，原生 WebSocket 续接按连接继承更新，日志和判档状态按实际发送的有效值提交。
 
 - Responses input 中的 `compaction_trigger` 与 `/responses/compact` 一样不调用动态思考判断、不推进业务轮状态。跨协议压缩摘要成功后，HTTP/WS 执行会话用 ccLoad 摘要条目替换旧 input；通过 `previous_response_id` 续聊只回放摘要与新输入，不能再回放旧 trigger。摘要计费复用真实上游 usage，摘要生成失败或截断不提交成功压缩结果。
 
