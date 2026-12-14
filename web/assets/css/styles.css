@@ -544,8 +544,9 @@ html[data-resolved-theme="dark"] .login-brand-wordmark {
   --brand-tagline-color: #94a3b8;
 }
 
-/* 活动请求指示器：速度线、流动圆点与角标；圆点数量随并发数增减（ui.js 切换 hidden） */
+/* 活动请求指示器：速度线、弧形流光、流动圆点与角标；圆点数量随并发数增减（ui.js 切换 hidden） */
 .brand-icon-wrap {
+  --brand-flow-duration: 1.8s;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -687,9 +688,21 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
 
 .brand-icon-wrap.is-active .brand-flow-dots i {
   animation-name: brand-dot-flow;
-  animation-duration: 1.8s;
+  animation-duration: var(--brand-flow-duration);
   animation-timing-function: linear;
   animation-iteration-count: infinite;
+}
+
+.brand-flow-arc {
+  display: none;
+  transform-origin: 49px 36px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .brand-icon-wrap.is-active .brand-flow-arc {
+    display: inline;
+    animation: brand-arc-flow var(--brand-flow-duration) linear infinite;
+  }
 }
 
 /* 角标落在 C 开口外侧的空白处；外圈取顶栏底色，暗色下不出白环 */
@@ -727,6 +740,11 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
     transform: translateX(3px);
     opacity: 0.9;
   }
+}
+
+@keyframes brand-arc-flow {
+  from { transform: rotate(35deg); }
+  to { transform: rotate(395deg); }
 }
 
 @keyframes brand-dot-flow {
