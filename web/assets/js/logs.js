@@ -636,22 +636,19 @@ function formatLogPrivacyDuration(ns) {
 }
 
 /**
- * @brief 展示实际命中数量和本条日志归集的扫描耗时。
- * @param entry 管理员日志条目，旧日志可能只有命中数据。
- * @return 脱敏徽章或扫描耗时 HTML，无数据时为空字符串。
+ * @brief 在日志信息列展示脱敏替换总数，悬停时显示分类计数。
+ * @param masked 日志 API 返回的分类替换数。
+ * @return 脱敏徽章 HTML，无替换时为空字符串。
  */
-function renderLogPrivacyBadge(entry) {
-  const masked = entry.privacy_masked;
-  const duration = formatLogPrivacyDuration(entry.privacy_mask_ns);
-  const groups = masked ? LOG_PRIVACY_GROUPS
+function renderLogPrivacyBadge(masked) {
+  if (!masked) return '';
+  const groups = LOG_PRIVACY_GROUPS
     .map(([key, labelKey]) => [t(labelKey), masked[key] || 0])
-    .filter(([, count]) => count > 0) : [];
+    .filter(([, count]) => count > 0);
+  if (!groups.length) return '';
   const total = groups.reduce((sum, [, count]) => sum + count, 0);
-  const timing = duration ? t('logs.privacyMaskDuration', {duration}) : '';
-  if (!total) return duration ? `<span class="log-privacy-badge" title="${escapeHtml(timing)}">${duration}</span>` : '';
-  const counts = t('logs.privacyMaskedTitle', {groups: groups.map(([label, count]) => `${label} ${count}`).join(' · ')});
-  const title = [counts, timing].filter(Boolean).join(' · ');
-  return `<span class="log-privacy-badge log-privacy-badge--masked" title="${escapeHtml(title)}">🛡︎ ${total}</span>`;
+  const title = t('logs.privacyMaskedTitle', {groups: groups.map(([label, count]) => `${label} ${count}`).join(' · ')});
+  return `<span class="log-privacy-badge" title="${escapeHtml(title)}">🛡︎ ${total}</span>`;
 }
 
 function canInspectDebugLog(entry) {
@@ -703,7 +700,7 @@ function formatLogMessage(message) {
  * @return 转义后的消息及徽章 HTML。
  */
 function buildLogMessageContent(entry) {
-  const badgeHtml = renderLogSourceBadge(entry.log_source || 'proxy') + renderLogPrivacyBadge(entry);
+  const badgeHtml = renderLogSourceBadge(entry.log_source || 'proxy') + renderLogPrivacyBadge(entry.privacy_masked);
   const badges = badgeHtml ? `<span class="log-badges">${badgeHtml}</span>` : '';
   const decisionText = reasoningDecisionDescription(entry);
   const messageText = escapeHtml([formatLogMessage(entry.message), decisionText].filter(Boolean).join(' · '));
