@@ -573,6 +573,48 @@ func TestReasoningAutoLowConfidenceKeepsLevel(t *testing.T) {
 	}
 }
 
+/**
+ * @brief SubQ 各档使用同一置信度门槛，复用判定时沿用原模型的门槛
+ * @param t 测试上下文
+ */
+func TestReasoningAutoSubQConfidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		modelName, effort, want string
+		confidence              float64
+	}{
+		{"subq-snap-1.3", "high", "high", 0.275},
+		{"subq-snap-1.3", "high", "low", 0.274},
+		{"subq-snap-1.3", "medium", "medium", 0.29},
+		{"subq-snap-1.3", "xhigh", "xhigh", 0.29},
+		{"jev-latest", "high", "low", 0.29},
+		{"vllm-sr/d3-ultra", "high", "low", 0.29},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%g", tc.modelName, tc.effort, tc.confidence), func(t *testing.T) {
+			var calls atomic.Int32
+			judge := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, _ = fmt.Fprintf(w, `{"answers":{"effort":{"type":"choice","choice":%q,"confidence":%g}}}`, tc.effort, tc.confidence)
+			}))
+			t.Cleanup(judge.Close)
+			business := newReasoningAutoBusiness(t)
+			env := setupReasoningAutoTestEnv(t, judge.URL, []testChannel{{name: "business", upstreamProtocol: "openai", models: "gpt-5.6-sol"}}, []string{business.server.URL})
+			updateReasoningTestChannel(t, env, 1, func(cfg *model.Config) {
+				cfg.ModelEntries[0].RedirectModel = tc.modelName
+			})
+			body := reasoningAutoChatBody("Review the proposed migration.")
+			body["reasoning_effort"] = "low"
+			for range 2 {
+				reasoningAutoRequest(t, env, "/v1/chat/completions", body, nil)
+			}
+			assertReasoningAutoEfforts(t, business.snapshot(), tc.want, tc.want)
+			if calls.Load() != 1 {
+				t.Fatalf("decision calls=%d, want 1", calls.Load())
+			}
+		})
+	}
+}
+
 func TestReasoningAutoToolContinuationAndParallelFailure(t *testing.T) {
 	t.Parallel()
 	judge := newReasoningAutoJudge(t, "high", "xhigh", "high:0.4", "xhigh")

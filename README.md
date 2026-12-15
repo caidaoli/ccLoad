@@ -258,7 +258,7 @@ A reverse proxy forwards requests. ccLoad is built for coding agents that stream
 Most turns of a coding agent read files, run commands or make small edits and need little thinking; a few involve design decisions or hard debugging and need a lot. A fixed reasoning level either wastes time and money or falls short when it matters. Dynamic reasoning effort lets a decision model judge every turn:
 
 - **Transparent to clients**: Claude Code, Codex and other clients need no changes. The chosen level is written into the thinking parameters of the protocol actually sent upstream (Anthropic `thinking`, OpenAI/Codex `reasoning.effort`, Gemini `thinkingLevel`) and clamped to the levels the model supports; `max` is offered only when the model's catalog lists it.
-- **Several decision providers**: System One (Jev, vllm-sr), Alibaba Cloud, Gemini Decisions and OpenAI Decisions. Built-in prompts are tuned per provider and matched automatically, and the instructions and five-level criteria can be edited in Settings.
+- **Several decision providers**: System One (Jev, vllm-sr, SubQ), Alibaba Cloud, Gemini Decisions and OpenAI Decisions. Built-in prompts are tuned per provider and matched automatically, and the instructions and five-level criteria can be edited in Settings.
 - **Decision channels fail over too**: Configure one decision model on several decision channels, even across providers: the decision channel presets map `decision-auto` to each provider's model, so setting `decision_model` to `decision-auto` fails over between them; they are routed by priority, health and cooldown and retried within the shared decision timeout (2 s by default, 0.1–10 s).
 - **Failures never hold up the request**: On a timeout, error or low-confidence answer, the session keeps its previous level, or the request is sent as is. Explicit client levels such as `model(high)`, `(none)` or a numeric budget skip the judge.
 - **Observable**: Request logs show each decision's suggested level, confidence, the difference from the client's level, and the cost of the decision call.
@@ -270,6 +270,7 @@ Decision models are recognized by the name prefix of the actual upstream model a
 | --- | --- | --- |
 | `jev-*` | Jev (System One) | `/v1/systemone` |
 | `vllm-sr/d3*` | vllm-sr (System One) | `/v1/systemone` |
+| `subq-snap-1.3*` | SubQ (System One) | `/v1/systemone` |
 | `decision-model*` | Alibaba Cloud | `/compatible-mode/v1/systemone` |
 | `gemini-decision*` | Google Gemini | `/v1beta/decisions` |
 | `gpt-6-luna*` | OpenAI | `/v1/decisions` |

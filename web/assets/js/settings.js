@@ -282,7 +282,7 @@ const reasoningAutoDefaults = { enabled: false, decision_model: '', business_mod
 /**
  * @brief 保存设置与加载模板接口共用的内置模板标识。
  */
-const reasoningBuiltinTemplateIDs = ['jev', 'vllm-sr', 'aliyun', 'gemini', 'openai'];
+const reasoningBuiltinTemplateIDs = ['jev', 'vllm-sr', 'subq', 'aliyun', 'gemini', 'openai'];
 /**
  * @brief 已加载的启用决策渠道逻辑模型，作为判断模型候选。
  */

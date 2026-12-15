@@ -447,7 +447,7 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 		return
 	}
 	t.metadata.Confidence = result.confidence
-	if result.confidence != nil && *result.confidence < reasoningMinConfidence {
+	if result.lowConfidence() {
 		t.metadata.SuggestedEffort = result.effort
 		t.fallback("low_confidence")
 		return
@@ -455,6 +455,18 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 	// Truncation keeps the original task, latest request and recent tail, so it
 	// remains a usable decision and may count toward a downgrade.
 	t.acceptSuggestion(result.effort, result.confidence)
+}
+
+/**
+ * @brief 按实际判断模型检查置信度，保留上游原值供日志和降级确认使用
+ * @return 置信度低于模型门槛时为 true，未报告置信度时为 false
+ */
+func (r reasoningCallResult) lowConfidence() bool {
+	if r.confidence == nil || *r.confidence >= reasoningMinConfidence {
+		return false
+	}
+	thresholds, _ := reasoningChoiceCalibration(r.actualModel)
+	return thresholds.minConfidence == 0 || *r.confidence < thresholds.minConfidence
 }
 
 func containsExact(values []string, value string) bool {

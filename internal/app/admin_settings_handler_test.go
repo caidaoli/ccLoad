@@ -1020,7 +1020,7 @@ func TestReasoningPromptTemplatesAndSettings(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || !response.Success || len(response.Data.Templates) != 5 {
+	if w.Code != http.StatusOK || !response.Success || len(response.Data.Templates) != 6 {
 		t.Fatalf("templates response=%s", w.Body.String())
 	}
 	restarted := make(chan struct{}, 1)
@@ -1037,7 +1037,10 @@ func TestReasoningPromptTemplatesAndSettings(t *testing.T) {
 				t.Fatalf("vllm-sr template display name=%q prefixes=%v", template.Name, template.ModelPrefixes)
 			}
 		}
-		if (template.Prompt.Depth != nil) != (template.ID == "jev" || isVLLM) {
+		if template.ID == "subq" && (template.Name != "SubQ" || !slices.Equal(template.ModelPrefixes, []string{"subq-snap-1.3"})) {
+			t.Fatalf("SubQ template display name=%q prefixes=%v", template.Name, template.ModelPrefixes)
+		}
+		if (template.Prompt.Depth != nil) != (template.ID == "jev" || isVLLM || template.ID == "subq") {
 			t.Fatalf("unexpected question strategy for %s", template.ID)
 		}
 		template.Prompt.Instructions += "\nAdditional custom instruction."
@@ -1074,14 +1077,16 @@ func TestReasoningPromptTemplatesAndSettings(t *testing.T) {
 	if !foundVLLM {
 		t.Fatal("missing vllm-sr template")
 	}
-	const fixedVLLM = `{"enabled":false,"prompt_template":"vllm-sr"}`
-	w = batchUpdateSetting(t, server, reasoningAutoSettingKey, fixedVLLM)
-	if w.Code != http.StatusOK || server.reasoningAuto.Load().PromptTemplate != "vllm-sr" || server.reasoningAuto.Load().CustomPrompt != nil {
-		t.Fatalf("fixed vllm-sr prompt not hot reloaded: %s", w.Body.String())
-	}
-	setting, err := server.store.GetSetting(context.Background(), reasoningAutoSettingKey)
-	if err != nil || setting.Value != fixedVLLM {
-		t.Fatalf("fixed vllm-sr prompt not persisted: %v", err)
+	for _, id := range []string{"vllm-sr", "subq"} {
+		fixed := fmt.Sprintf(`{"enabled":false,"prompt_template":%q}`, id)
+		w = batchUpdateSetting(t, server, reasoningAutoSettingKey, fixed)
+		if w.Code != http.StatusOK || server.reasoningAuto.Load().PromptTemplate != id || server.reasoningAuto.Load().CustomPrompt != nil {
+			t.Fatalf("fixed %s prompt not hot reloaded: %s", id, w.Body.String())
+		}
+		setting, err := server.store.GetSetting(context.Background(), reasoningAutoSettingKey)
+		if err != nil || setting.Value != fixed {
+			t.Fatalf("fixed %s prompt not persisted: %v", id, err)
+		}
 	}
 	w = batchUpdateSetting(t, server, reasoningAutoSettingKey, `{"enabled":false}`)
 	if w.Code != http.StatusOK || server.reasoningAuto.Load().CustomPrompt != nil {
@@ -1100,6 +1105,7 @@ func TestReasoningPromptResolvedModelTemplates(t *testing.T) {
 	for _, cfg := range []*model.Config{
 		{Name: "redirect", Enabled: true, AuthType: model.AuthTypeSystemOne, ModelEntries: []model.ModelEntry{
 			{Model: "judge", RedirectModel: "alias"}, {Model: "alias", RedirectModel: "gpt-6-luna"},
+			{Model: "subq-alias", RedirectModel: "subq-snap-1.3"},
 			{Model: "mixed", RedirectModel: "jev-latest"}, {Model: "disabled", RedirectModel: "jev-latest", Disabled: true},
 		}},
 		{Name: "override", Enabled: true, AuthType: model.AuthTypeSystemOne, ModelEntries: []model.ModelEntry{{Model: "override", RedirectModel: "jev-latest"}},
@@ -1134,7 +1140,7 @@ func TestReasoningPromptResolvedModelTemplates(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 判断模型只来自启用决策渠道的启用行，跨渠道去重；聊天渠道同名模型不算。
-	if wantDecision := []string{"alias", "gpt-6-luna", "judge", "mixed", "override", "vllm-alias", "vllm-hop"}; !slices.Equal(response.Data.Decision, wantDecision) {
+	if wantDecision := []string{"alias", "gpt-6-luna", "judge", "mixed", "override", "subq-alias", "vllm-alias", "vllm-hop"}; !slices.Equal(response.Data.Decision, wantDecision) {
 		t.Fatalf("decision models=%v, want %v", response.Data.Decision, wantDecision)
 	}
 	// 只列启用聊天渠道中等级目录可判断的模型；决策渠道、停用行与停用渠道不参与。
@@ -1143,7 +1149,7 @@ func TestReasoningPromptResolvedModelTemplates(t *testing.T) {
 	}
 	want := map[string][]string{
 		"judge": {"openai"}, "alias": {"openai"}, "override": {"gemini"}, "mixed": {"aliyun", "jev", "vllm-sr"}, "gpt-6-luna": {"openai"},
-		"vllm-alias": {"vllm-sr"}, "vllm-hop": {"vllm-sr"},
+		"subq-alias": {"subq"}, "vllm-alias": {"vllm-sr"}, "vllm-hop": {"vllm-sr"},
 	}
 	if w.Code != http.StatusOK || len(response.Data.Models) != len(want) {
 		t.Fatalf("model templates: %s", w.Body.String())

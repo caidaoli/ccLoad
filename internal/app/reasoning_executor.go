@@ -140,9 +140,10 @@ type reasoningDecisionShare struct {
  * @brief 可复用的成功判定，仅保留业务轮次需要的答案
  */
 type reasoningSharedDecision struct {
-	effort     string    ///< 判定等级
-	confidence *float64  ///< 判定模型报告的置信度，未报告为 nil
-	expires    time.Time ///< 过期时刻
+	effort      string    ///< 判定等级
+	confidence  *float64  ///< 判定模型报告的置信度，未报告为 nil
+	actualModel string    ///< 重定向后的判断模型，复用时按相同门槛检查置信度
+	expires     time.Time ///< 过期时刻
 }
 
 /**
@@ -181,7 +182,7 @@ func (s *reasoningDecisionShare) store(key string, result reasoningCallResult, n
 			}
 		}
 	}
-	s.done[key] = reasoningSharedDecision{effort: result.effort, confidence: result.confidence, expires: now.Add(reasoningDecisionShareTTL)}
+	s.done[key] = reasoningSharedDecision{effort: result.effort, confidence: result.confidence, actualModel: result.actualModel, expires: now.Add(reasoningDecisionShareTTL)}
 }
 
 /**
@@ -208,7 +209,7 @@ func reasoningDecisionKey(cfg *model.ReasoningAutoConfig, transcript string, lev
  * @param parent 业务请求上下文，保留取消与隐私会话并解除客户端渠道范围限制
  * @param transcript 已投影的判断上下文
  * @param levels 按强度升序排列的候选等级
- * @return 判定结果，duration 为本请求的总等待时间；缓存命中时仅含等级与置信度
+ * @return 判定结果，duration 为本请求的总等待时间；缓存命中时保留等级、置信度与实际判断模型
  * @return 候选耗尽、容量满或上下文结束时返回错误；成功时为 nil
  * @note 只缓存成功结果；合并时首个请求被取消，其余请求在自身预算内重新合并判定
  */
@@ -220,7 +221,7 @@ func (s *Server) executeReasoningDecision(parent context.Context, transcript str
 	key := reasoningDecisionKey(cfg, transcript, levels)
 	for {
 		if hit, ok := s.reasoningShared.lookup(key, start); ok {
-			return reasoningCallResult{effort: hit.effort, confidence: hit.confidence, status: http.StatusOK, duration: time.Since(start)}, nil
+			return reasoningCallResult{effort: hit.effort, confidence: hit.confidence, actualModel: hit.actualModel, status: http.StatusOK, duration: time.Since(start)}, nil
 		}
 		ch := s.reasoningShared.group.DoChan(key, func() (any, error) {
 			result, err := s.runReasoningDecision(ctx, start, cfg, transcript, levels)

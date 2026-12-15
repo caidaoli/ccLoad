@@ -211,8 +211,11 @@ func reasoningDecisionAnswer(response []byte, provider, name string) gjson.Resul
  * @brief 按判断模型校准的 Jev 双题概率阈值
  */
 type reasoningChoiceThresholds struct {
-	high  int ///< 千分比；effort 低于 high 时，high 及以上概率之和达到该值即升为 high
-	xhigh int ///< 千分比；effort 为 high 时，depth 的 xhigh 及以上概率之和达到该值判 xhigh，否则为 high
+	medium            int     ///< 千分比；low 升 medium 所需的 medium 及以上概率之和，零表示不校准
+	high              int     ///< 千分比；effort 低于 high 时，high 及以上概率之和达到该值即升为 high
+	xhigh             int     ///< 千分比；深度题 xhigh 及以上的累计概率门槛
+	minEffortForXhigh int     ///< 千分比；判 xhigh 时首题 high 及以上的最低累计概率，零表示只看 depth
+	minConfidence     float64 ///< 判断模型的最低置信度，零表示沿用统一门槛
 }
 
 /**
@@ -227,6 +230,7 @@ var reasoningChoiceCalibrations = []struct {
 }{
 	{prefix: "jev-", thresholds: reasoningChoiceThresholds{high: 400, xhigh: 700}},
 	{prefix: "vllm-sr/d3", thresholds: reasoningChoiceThresholds{high: 200, xhigh: 450}},
+	{prefix: "subq-snap-1.3", thresholds: reasoningChoiceThresholds{medium: 375, high: 325, xhigh: 125, minEffortForXhigh: 615, minConfidence: 0.275}},
 }
 
 /**
@@ -246,35 +250,42 @@ func reasoningChoiceCalibration(actualModel string) (reasoningChoiceThresholds, 
 }
 
 /**
- * @brief 汇总 choice 答案中从指定档位起的概率
+ * @brief 将累计概率四舍五入到千分位，消除十进制概率累加在半千分位的浮点误差
+ * @param mass 档位概率之和
+ * @return 用于比较校准门槛的千分比
+ */
+func reasoningMassMilli(mass float64) int {
+	const roundingTolerance = 1e-9
+	return int(math.Round(mass*1000 + roundingTolerance))
+}
+
+/**
+ * @brief 按档位汇总 choice 答案中该档及以上的概率
  * @param answer 已校验 choice 的答案
  * @param question 题目名，用于错误信息
  * @param levels 该题按强度升序排列的档位
- * @param from 起始档位名，须在 levels 中
- * @return 从 from 起各档概率之和，四舍五入为千分比；取整消除浮点累加误差
- *         （0.36+0.04 累加为 0.39999999999999997），使两位小数概率恰好等于阈值时也算达到
- * @return 答案未附概率时为 false
+ * @return 各档累计概率，按千分比四舍五入后比较；答案未附概率时为 nil
  * @return 概率存在但缺档位或越界时返回错误；成功时为 nil
  */
-func reasoningChoiceMass(answer gjson.Result, question string, levels []string, from string) (int, bool, error) {
+func reasoningChoiceMasses(answer gjson.Result, question string, levels []string) (map[string]int, error) {
 	probabilities := answer.Get("probabilities")
 	if !probabilities.Exists() {
-		return 0, false, nil
+		return nil, nil
 	}
 	if !probabilities.IsObject() {
-		return 0, false, fmt.Errorf("system one %s probabilities invalid", question)
+		return nil, fmt.Errorf("system one %s probabilities invalid", question)
 	}
-	mass, start := 0.0, slices.Index(levels, from)
-	for i, level := range levels {
+	masses := make(map[string]int, len(levels))
+	total := 0.0
+	for _, level := range slices.Backward(levels) {
 		value := probabilities.Get(level)
 		if value.Type != gjson.Number || value.Float() < 0 || value.Float() > 1 {
-			return 0, false, fmt.Errorf("system one %s probabilities invalid", question)
+			return nil, fmt.Errorf("system one %s probabilities invalid", question)
 		}
-		if i >= start {
-			mass += value.Float()
-		}
+		total += value.Float()
+		masses[level] = reasoningMassMilli(total)
 	}
-	return int(math.Round(mass * 1000)), true, nil
+	return masses, nil
 }
 
 /**
@@ -287,8 +298,8 @@ func reasoningChoiceMass(answer gjson.Result, question string, levels []string, 
  * @return 建议等级；拒答或无效答案时为空
  * @return Jev 主选择题的置信度；单评分题始终为 nil
  * @return 答案或概率无效时返回错误；成功时为 nil
- * @details 已校准模型的 effort 低于 high 且 high 及以上概率之和达到阈值时升为 high；
- * 进入 depth 后按 xhigh 及以上概率之和判 xhigh 或 high，不再采用 depth 的 choice。
+ * @details 优先校准 high，再判断 low 是否应升至 medium。SubQ 同时参考两题的累计概率，
+ * 避免只凭 depth 将主问题偏向低档的任务升至 xhigh。
  * 未附概率时沿用 choice，但 depth 选 max 降为 xhigh：生产盲标注中这类样本多为 xhigh 级；
  * effort 直接选 max 时保留。置信度始终取 effort 原始答案。
  */
@@ -303,28 +314,40 @@ func parseReasoningDecision(response []byte, provider, actualModel string, promp
 		return "", nil, err
 	}
 	thresholds, calibrated := reasoningChoiceCalibration(actualModel)
-	if high := slices.Index(levels, "high"); calibrated && high >= 0 && slices.Index(levels, effort) < high {
-		mass, ok, err := reasoningChoiceMass(answer, "effort", levels, "high")
+	depthLevels := reasoningDepthLevels(levels)
+	depth := reasoningDecisionAnswer(response, provider, "depth")
+	hasDepth := depthLevels != nil && depth.Exists()
+	var effortMasses map[string]int
+	canPromoteHigh := slices.Index(levels, effort) < slices.Index(levels, "high")
+	canPromoteMedium := effort == "low" && thresholds.medium > 0
+	canRefine := effort == "high" && thresholds.minEffortForXhigh > 0 && hasDepth
+	if calibrated && (canPromoteHigh || canPromoteMedium || canRefine) {
+		effortMasses, err = reasoningChoiceMasses(answer, "effort", levels)
 		if err != nil {
 			return "", nil, err
 		}
-		if ok && mass >= thresholds.high {
+		if effortMasses["high"] >= thresholds.high {
 			effort = "high"
+		} else if canPromoteMedium && effortMasses["medium"] >= thresholds.medium {
+			effort = "medium"
 		}
 	}
-	depthLevels := reasoningDepthLevels(levels)
-	if depth := reasoningDecisionAnswer(response, provider, "depth"); effort == "high" && depthLevels != nil && depth.Exists() {
+	if effort == "high" && hasDepth {
 		if effort, _, err = systemOneChoice(depth, "depth", depthLevels); err != nil {
 			return "", nil, err
 		}
 		if calibrated {
-			mass, ok, err := reasoningChoiceMass(depth, "depth", depthLevels, "xhigh")
+			masses, err := reasoningChoiceMasses(depth, "depth", depthLevels)
 			if err != nil {
 				return "", nil, err
 			}
-			if ok {
+			if masses != nil {
+				xhigh := masses["xhigh"] >= thresholds.xhigh
+				if effortMasses != nil && effortMasses["high"] < thresholds.minEffortForXhigh {
+					xhigh = false
+				}
 				effort = "high"
-				if mass >= thresholds.xhigh {
+				if xhigh {
 					effort = "xhigh"
 				}
 			}
@@ -427,10 +450,8 @@ func reasoningScoreChoice(answer gjson.Result, provider, actualModel string, lev
 		for _, value := range values[xhigh:] {
 			xhighMass += value
 		}
-		// 十进制概率累加的浮点误差可能把 779.5 变成 779.4999999999999。
-		const roundingTolerance = 1e-9
-		xhighMilli := int(math.Round(xhighMass*1000 + roundingTolerance))
-		highMilli := int(math.Round((values[best]+xhighMass)*1000 + roundingTolerance))
+		xhighMilli := reasoningMassMilli(xhighMass)
+		highMilli := reasoningMassMilli(values[best] + xhighMass)
 		if xhighMilli >= 380 || (xhighMilli >= 350 && highMilli >= 780) {
 			best = xhigh
 		}
