@@ -127,17 +127,22 @@ func setDecisionAuth(header http.Header, provider, key string) {
 const reasoningDecisionCompressMinBytes = 4 << 10
 
 /**
- * @brief 按实际模型的提供商选择达到门槛的决策请求体编码
- * @param provider 实际模型的提供商
+ * @brief 按实际上游模型及其原生协议选择决策请求体编码
+ * @param provider 实际模型使用的原生协议
+ * @param actualModel 重定向和请求体规则生效后的上游模型名
  * @param header 已应用渠道请求规则的请求头
  * @param body 最终发送的明文 JSON
- * @return "zstd"、"gzip"；小请求、阿里云或请求规则已设置 Content-Encoding 时为空
+ * @return "zstd"、"gzip"；小请求、SubQ Snap、阿里云或请求规则已设置 Content-Encoding 时为空
  * @details 2026-11-16 官方端点实测：Jev 与 OpenAI 接受 zstd（OpenAI 拒收 gzip），Gemini 只接受 gzip
  * （zstd 返回 415），阿里云忽略 Content-Encoding 并把压缩字节当 JSON 解析，因此保持明文。
+ * SubQ Snap 共用 Jev 协议，但官方端点对 zstd 和 gzip 均返回 JSON 解析错误（422）。
  * 第三方网关由调用方按渠道和域名在拒收后回退明文。
  */
-func reasoningDecisionEncoding(provider string, header http.Header, body []byte) string {
+func reasoningDecisionEncoding(provider, actualModel string, header http.Header, body []byte) string {
 	if len(body) < reasoningDecisionCompressMinBytes || header.Get("Content-Encoding") != "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(actualModel), "subq-snap-") {
 		return ""
 	}
 	switch provider {
@@ -547,7 +552,7 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 	debug := s.captureDebugRequest(req, body)
 	defer func() { result.debug = debug.buildEntry(nil) }()
 	target := requestCompressionTarget{channelID: cfg.ID, origin: req.URL.Scheme + "://" + req.URL.Host, provider: provider}
-	encoding := reasoningDecisionEncoding(provider, req.Header, body)
+	encoding := reasoningDecisionEncoding(provider, result.actualModel, req.Header, body)
 	if _, plain := s.plainRequestTargets.Load(target); plain {
 		encoding = ""
 	}

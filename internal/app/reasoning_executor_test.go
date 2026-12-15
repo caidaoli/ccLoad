@@ -1312,7 +1312,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 }
 
 /**
- * @brief 大决策请求按提供商实测支持的编码压缩，阿里云与小请求保持明文
+ * @brief 大决策请求按重定向后的实际模型选择压缩方式，SubQ、阿里云与小请求保持明文
  * @param t 测试上下文
  */
 func TestReasoningDecisionRequestCompression(t *testing.T) {
@@ -1324,6 +1324,8 @@ func TestReasoningDecisionRequestCompression(t *testing.T) {
 		name, actualModel, transcript, encoding, response string
 	}{
 		{name: "jev zstd", actualModel: "jev-latest", transcript: large, encoding: "zstd", response: scoreResponse},
+		{name: "subq plain", actualModel: "subq-snap-1.3", transcript: large, response: scoreResponse},
+		{name: "subq alias plain", actualModel: "subq-snap-latest", transcript: large, response: scoreResponse},
 		{name: "openai zstd", actualModel: "gpt-6-luna", transcript: large, encoding: "zstd", response: openAIResponse},
 		{name: "gemini gzip", actualModel: "gemini-decision-1", transcript: large, encoding: "gzip", response: scoreResponse},
 		{name: "aliyun plain", actualModel: "decision-model", transcript: large, response: scoreResponse},
