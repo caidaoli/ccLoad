@@ -235,6 +235,14 @@ func (s *SQLStore) GetAllChannelCooldowns(ctx context.Context) (map[int64]time.T
 
 // ==================== 模型级冷却机制（channel_id + 实际上游模型）====================
 
+/**
+ * @brief 模型冷却 upsert 共享的插入列及其顺序。
+ */
+const modelCooldownInsert = `
+	INSERT INTO channel_model_cooldowns
+		(channel_id, model, cooldown_until, cooldown_duration_ms, updated_at)
+	VALUES `
+
 func normalizeCooldownModel(model string) (string, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -380,6 +388,50 @@ func (s *SQLStore) SetModelCooldown(ctx context.Context, channelID int64, model 
 }
 
 /**
+ * @brief 向同一渠道多个模型原子写入更晚的冷却截止时间。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @param models 非空模型列表，按归一化后的名称排序并去重。
+ * @param until 共用的冷却截止时间。
+ * @return 模型名称无效、取消或数据库写入失败时返回错误，否则 nil。
+ */
+func (s *SQLStore) ExtendModelCooldowns(ctx context.Context, channelID int64, models []string, until time.Time) error {
+	now := time.Now()
+	untilUnix, nowUnix := timeToUnix(until), timeToUnix(now)
+	durationMs := util.CalculateCooldownDuration(until, now)
+	values := make([]string, len(models))
+	args := make([]any, 0, 5*len(models))
+	for i, model := range models {
+		name, err := normalizeCooldownModel(model)
+		if err != nil {
+			return err
+		}
+		values[i] = "(?, ?, ?, ?, ?)"
+		args = append(args, channelID, name, untilUnix, durationMs, nowUnix)
+	}
+	query := modelCooldownInsert + strings.Join(values, ", ")
+	if s.supportsONConflict() {
+		query += `
+			ON CONFLICT(channel_id, model) DO UPDATE SET
+				cooldown_until = excluded.cooldown_until,
+				cooldown_duration_ms = excluded.cooldown_duration_ms,
+				updated_at = excluded.updated_at
+			WHERE channel_model_cooldowns.cooldown_until < excluded.cooldown_until`
+	} else {
+		// MySQL 从左到右更新，截止时间最后写入，确保前两个字段比较原值。
+		query += `
+			ON DUPLICATE KEY UPDATE
+				cooldown_duration_ms = IF(cooldown_until < VALUES(cooldown_until), VALUES(cooldown_duration_ms), cooldown_duration_ms),
+				updated_at = IF(cooldown_until < VALUES(cooldown_until), VALUES(updated_at), updated_at),
+				cooldown_until = GREATEST(cooldown_until, VALUES(cooldown_until))`
+	}
+	if _, err := s.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("extend model cooldowns: %w", err)
+	}
+	return nil
+}
+
+/**
  * @brief 构造模型冷却 upsert，普通写入与凭证条件写入共用同一份方言 SQL。
  * @param channelID 冷却所属渠道 ID。
  * @param model 模型冷却键，会先归一化。
@@ -402,20 +454,14 @@ func (s *SQLStore) modelCooldownUpsert(channelID int64, model string, until time
  * @return 适配当前数据库方言的 upsert 语句。
  */
 func (s *SQLStore) modelCooldownUpsertSQL() string {
-	query := `
-		INSERT INTO channel_model_cooldowns
-			(channel_id, model, cooldown_until, cooldown_duration_ms, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+	query := modelCooldownInsert + `(?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			cooldown_until = VALUES(cooldown_until),
 			cooldown_duration_ms = VALUES(cooldown_duration_ms),
 			updated_at = VALUES(updated_at)
 	`
 	if s.supportsONConflict() {
-		query = `
-			INSERT INTO channel_model_cooldowns
-				(channel_id, model, cooldown_until, cooldown_duration_ms, updated_at)
-			VALUES (?, ?, ?, ?, ?)
+		query = modelCooldownInsert + `(?, ?, ?, ?, ?)
 			ON CONFLICT(channel_id, model) DO UPDATE SET
 				cooldown_until = excluded.cooldown_until,
 				cooldown_duration_ms = excluded.cooldown_duration_ms,

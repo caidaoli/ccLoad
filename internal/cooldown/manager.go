@@ -37,6 +37,7 @@ type ErrorInput struct {
 	ChannelID          int64
 	Model              string   ///< 实际发送给上游的模型名，调用方已去除首尾空白
 	ChannelModels      []string ///< 该渠道可实际发送的模型键（已去空白、去重、非空），用于判断模型资源是否全部冷却
+	SharedQuotaModels  []string ///< 上游确认共用耗尽额度的模型，含本次实际模型。
 	ChannelKeyCount    int      ///< 渠道快照中的启用 Key 数，包含正在冷却的 Key。
 	KeyIndex           int
 	StatusCode         int
@@ -71,6 +72,7 @@ type cooldownDecision struct {
 	keyCooldownReason       string
 	model                   string
 	modelScoped             bool
+	sharedQuotaModels       []string ///< 内置分类确认本次模型冷却应覆盖的同池模型。
 	preventKeyFallback      bool
 	preventChannelPromotion bool ///< 模型冷却期内，同渠道其他上游 URL 也不能恢复该模型。
 	modelCooldownUntil      time.Time
@@ -232,6 +234,9 @@ func (m *Manager) classifyDecision(in ErrorInput) cooldownDecision {
 		if !in.ModelCooldownUntil.IsZero() {
 			decision.modelCooldownUntil = in.ModelCooldownUntil
 			decision.hasModelCooldownUntil = true
+		}
+		if decision.model == in.Model && (decision.keyCooldownReason == util.UsageLimitReachedReason || !in.ModelCooldownUntil.IsZero()) {
+			decision.sharedQuotaModels = in.SharedQuotaModels
 		}
 		return decision
 	}
@@ -415,7 +420,13 @@ func (m *Manager) handleErrorDecision(ctx context.Context, in ErrorInput, decisi
 		modelCooldownUntil := decision.modelCooldownUntil
 		persisted := false
 		if decision.hasModelCooldownUntil {
-			if err := m.store.SetModelCooldown(ctx, channelID, decision.model, modelCooldownUntil); err != nil {
+			var err error
+			if len(decision.sharedQuotaModels) > 1 {
+				err = m.store.ExtendModelCooldowns(ctx, channelID, decision.sharedQuotaModels, modelCooldownUntil)
+			} else {
+				err = m.store.SetModelCooldown(ctx, channelID, decision.model, modelCooldownUntil)
+			}
+			if err != nil {
 				log.Printf("[WARN] 设置模型冷却失败 (channel=%d, model=%s, until=%v): %v",
 					channelID, decision.model, modelCooldownUntil, err)
 			} else {

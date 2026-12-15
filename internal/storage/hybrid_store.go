@@ -774,6 +774,22 @@ func (h *HybridStore) SetModelCooldown(ctx context.Context, channelID int64, mod
 	return nil
 }
 
+/**
+ * @brief 原子延长 SQLite 权威库中的模型冷却，随后安排渠道终态复制。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @param models 非空模型列表，按归一化后的名称排序并去重。
+ * @param until 共用的冷却截止时间。
+ * @return 模型名称无效、取消或 SQLite 写入失败时返回错误，否则 nil。
+ */
+func (h *HybridStore) ExtendModelCooldowns(ctx context.Context, channelID int64, models []string, until time.Time) error {
+	if err := h.sqlite.ExtendModelCooldowns(ctx, channelID, models, until); err != nil {
+		return err
+	}
+	h.markChannelDirty(channelID, false)
+	return nil
+}
+
 func (h *HybridStore) ResetModelCooldown(ctx context.Context, channelID int64, model string) error {
 	if err := h.sqlite.ResetModelCooldown(ctx, channelID, model); err != nil {
 		return err

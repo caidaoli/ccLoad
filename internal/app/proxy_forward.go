@@ -4132,7 +4132,7 @@ func (s *Server) forwardAttempt(
 	if err == nil && cfg.UsesAntigravityOAuth() && !cfg.AntigravityCredits && res != nil && !res.ResponseCommitted {
 		errorBody, status := forwardResultErrorPayload(res)
 		now := time.Now()
-		if status == http.StatusTooManyRequests && antigravityLimitReason(errorBody) == "RATE_LIMIT_EXCEEDED" {
+		if status == http.StatusTooManyRequests && parseAntigravityLimit(errorBody).reason == "RATE_LIMIT_EXCEEDED" {
 			delay := antigravityAttemptRetryAt(res, now).Sub(now)
 			if delay >= 0 && delay < 3*time.Second {
 				credential, parseErr := antigravityauth.ParseCredential([]byte(cfg.OAuthCredential))
@@ -5470,8 +5470,7 @@ func (s *Server) attemptKeyAcrossURLs(
 			return nil, urlLastFailure, nil
 		}
 		if cfg.UsesAntigravityOAuth() && result != nil && result.status == http.StatusTooManyRequests {
-			reason := antigravityLimitReason(result.body)
-			if reason != "" {
+			if parseAntigravityLimit(result.body).reason != "" {
 				// Typed quota failures skip URL fallback, so persist any cooldown
 				// deferred by the first URL before moving to another account.
 				if result.deferredCooldown != nil {

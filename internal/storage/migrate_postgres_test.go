@@ -163,6 +163,10 @@ func TestPostgres(t *testing.T) {
 	env := setupPostgresEnv(t)
 	ctx := context.Background()
 
+	t.Run("ExtendModelCooldowns", func(t *testing.T) {
+		assertExtendModelCooldowns(t, newPostgresQueryStore(t, env).(*sqlstore.SQLStore))
+	})
+
 	t.Run("CodexRefreshJournal", func(t *testing.T) {
 		store := newPostgresQueryStore(t, env)
 		assertCodexRefreshJournal(t, store)

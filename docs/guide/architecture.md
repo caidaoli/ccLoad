@@ -70,6 +70,9 @@ HTTP 200 responses that are actually errors trigger the same failover path as re
   - Distinguishes network vs HTTP error classification
   - Uses separate Key/Model/Channel actions; `ActionRetryModel` does not retry another Key or URL in the same channel
   - Persists structured `model_cooldown` responses, upstream HTTP 5xx failures, key-level 429 rate limits, model-unavailable 404 errors, and explicit model-retirement 410 errors by `(channel_id, actual upstream model)`; other models on that channel stay eligible
+  - When a Codex OAuth HTTP 429 reports depleted workspace credits and a full window in the active quota pool, ccLoad cools the enabled models sharing that pool on the channel. Main, Reserve and Spark quotas stay separate. Unidentified pools follow the existing cooldown rules.
+  - When an Anthropic OAuth HTTP 429 rejects Fable’s weekly quota (`7d_oi`) and provides a valid reset time, ccLoad cools the channel’s enabled Fable models together. Other models remain available. Rejections of the shared five-hour or seven-day window still cool the entire channel.
+  - For Antigravity OAuth, `QUOTA_EXHAUSTED` cools models together only when a quota snapshot from the current period confirms the pool is depleted and its reset time matches the error. Argon’s dedicated weekly limit affects only Argon. Claude and GPT share standard quota, and eligible Claude requests can still use credits.
   - Automatically promotes to channel cooldown only when all configured models or all enabled keys are cooling
 - **Multi-URL Selector** (URLSelector):
   - `url_selector.go`: Smart URL selection within a single channel

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"ccLoad/internal/antigravityauth"
+	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
+	"ccLoad/internal/oauthcost"
 	"ccLoad/internal/protocol"
 	"ccLoad/internal/util"
 
@@ -139,9 +142,18 @@ func (m *antigravityCredentialManager) standardQuotaUntil(cfg *model.Config, mod
 	return credential.StandardQuota[modelName]
 }
 
-func (m *antigravityCredentialManager) updateQuotaState(ctx context.Context, cfg *model.Config, modelName string, until time.Time, insufficient bool) {
-	credential, err := m.cachedOrParse(cfg)
-	if err != nil || credential.AccessToken != cfg.AntigravityAccessToken {
+/**
+ * @brief 在同一次凭证更新中登记标准额度冷却、清除已恢复的模型或标记积分不足。
+ * @param ctx 当前请求上下文。
+ * @param cfg 本次实际出站的授权。
+ * @param models 受影响的实际模型，积分不足时不使用。
+ * @param until 标准额度恢复时间，零值清除指定模型的冷却。
+ * @param insufficient 是否只标记积分余额不足。
+ */
+func (m *antigravityCredentialManager) updateQuotaState(ctx context.Context, cfg *model.Config, models []string, until time.Time, insufficient bool) {
+	// 纯 AICode 标准请求单独交换作用域令牌。用出站快照让 CAS 校验原授权，避免写到重授权后的账号。
+	credential, err := antigravityauth.ParseCredential([]byte(cfg.OAuthCredential))
+	if err != nil || credential.AccessToken != cfg.AntigravityAccessToken && !usesOnlyAICodeURLs(cfg.URLs) {
 		return
 	}
 	writeCtx, cancel := cooldownWriteContext(ctx)
@@ -160,14 +172,16 @@ func (m *antigravityCredentialManager) updateQuotaState(ctx context.Context, cfg
 				delete(current.StandardQuota, name)
 			}
 		}
-		if until.IsZero() {
-			delete(current.StandardQuota, modelName)
-			return
-		}
-		if current.StandardQuota == nil {
+		if !until.IsZero() && current.StandardQuota == nil {
 			current.StandardQuota = make(map[string]time.Time)
 		}
-		current.StandardQuota[modelName] = until
+		for _, name := range models {
+			if until.IsZero() {
+				delete(current.StandardQuota, name)
+			} else if until.After(current.StandardQuota[name]) {
+				current.StandardQuota[name] = until
+			}
+		}
 	})
 	if err != nil {
 		log.Printf("[WARN] Antigravity quota state persistence failed: channel_id=%d err=%v", cfg.ID, err)
@@ -203,11 +217,19 @@ func (s *Server) prepareAntigravityCredits(ctx context.Context, cfg *model.Confi
 }
 
 /**
+ * @brief Google ErrorInfo 确认的限流原因和配额归属。
+ */
+type antigravityLimit struct {
+	reason string ///< 可触发独立额度状态的失败原因。
+	model  string ///< 配额耗尽指向的模型，缺省时沿用实际请求模型。
+}
+
+/**
  * @brief 仅从 Google ErrorInfo 识别可触发独立额度状态的失败原因。
  * @param body 上游 HTTP 429 正文或 SSE 错误。
  * @return 已知限流原因；仅有延迟提示时为空。
  */
-func antigravityLimitReason(body []byte) (reason string) {
+func parseAntigravityLimit(body []byte) (limit antigravityLimit) {
 	for failure := range antigravityauth.RPCErrorObjects(body) {
 		if failure.Get("status").Str != "RESOURCE_EXHAUSTED" {
 			continue
@@ -218,17 +240,58 @@ func antigravityLimitReason(body []byte) (reason string) {
 			}
 			switch value := strings.ToUpper(strings.TrimSpace(detail.Get("reason").Str)); value {
 			case "INSUFFICIENT_G1_CREDITS_BALANCE", "PREPAID_BALANCE_EXHAUSTED", "PREPAID_BALANCE_EXCEEDED", "INSUFFICIENT_CREDITS", "CREDITS_EXHAUSTED":
-				return "INSUFFICIENT_G1_CREDITS_BALANCE"
+				return antigravityLimit{reason: "INSUFFICIENT_G1_CREDITS_BALANCE"}
 			case "QUOTA_EXHAUSTED":
-				reason = value
+				limit = antigravityLimit{reason: value, model: strings.TrimSpace(detail.Get("metadata.model").Str)}
 			case "RATE_LIMIT_EXCEEDED":
-				if reason == "" {
-					reason = value
+				if limit.reason == "" {
+					limit.reason = value
 				}
 			}
 		}
 	}
-	return reason
+	return limit
+}
+
+/**
+ * @brief 用本周期的额度快照核对 429 给出的实际模型和恢复时间。
+ * @param cfg 本次实际出站的凭证快照。
+ * @param limit 上游确认的错误范围。
+ * @param actual 实际上游模型。
+ * @param until 上游错误给出的恢复时间。
+ * @param now 本次判定的时间。
+ * @return 唯一匹配的已耗尽额度池所属模型族，证据不足时返回空字符串。
+ */
+func antigravityDepletedQuotaFamily(cfg *model.Config, limit antigravityLimit, actual string, until, now time.Time) string {
+	if limit.reason != "QUOTA_EXHAUSTED" || limit.model != "" && limit.model != actual || !until.After(now) {
+		return ""
+	}
+	raw := gjson.Get(cfg.OAuthCredential, "oauth_usage").Raw
+	summary, sampledAt, _ := persistedOAuthUsage([]byte(raw), antigravityauth.ChannelType)
+	if summary == nil || sampledAt.After(now) {
+		return ""
+	}
+	var matched string
+	for _, window := range summary.Windows {
+		if window.ResetAt != until.Unix() || window.UsedPercent != 100 || window.RemainingPercent != 0 ||
+			window.LimitWindowSeconds <= 0 || sampledAt.Unix() < window.ResetAt-window.LimitWindowSeconds {
+			continue
+		}
+		switch window.Kind {
+		case "gemini-5h", "gemini-weekly", "gemini-argon-wtu-weekly", "3p-5h", "3p-weekly":
+		default:
+			continue
+		}
+		family := oauthcost.WindowFamily(oauthcost.ProviderAntigravity, window.LimitName, window.Kind)
+		if !oauthcost.FamilyMatches(family, actual) {
+			continue
+		}
+		if matched != "" && matched != family {
+			return ""
+		}
+		matched = family
+	}
+	return matched
 }
 
 /**
@@ -329,9 +392,9 @@ func (s *Server) recordAntigravity429State(ctx context.Context, cfg *model.Confi
 		return false
 	}
 	body, _ := forwardResultErrorPayload(res)
-	reason := antigravityLimitReason(body)
+	limit := parseAntigravityLimit(body)
 	now := time.Now()
-	if reason == "RATE_LIMIT_EXCEEDED" {
+	if limit.reason == "RATE_LIMIT_EXCEEDED" {
 		until := antigravityAttemptRetryAt(res, now)
 		if until.IsZero() {
 			return false
@@ -351,21 +414,49 @@ func (s *Server) recordAntigravity429State(ctx context.Context, cfg *model.Confi
 		return true
 	}
 	if cfg.AntigravityCredits {
-		if reason != "INSUFFICIENT_G1_CREDITS_BALANCE" {
+		if limit.reason != "INSUFFICIENT_G1_CREDITS_BALANCE" {
 			return false
 		}
-		s.antigravityCredentials.updateQuotaState(ctx, cfg, modelName, time.Time{}, true)
+		s.antigravityCredentials.updateQuotaState(ctx, cfg, nil, time.Time{}, true)
 		return true
 	}
-	if reason != "QUOTA_EXHAUSTED" || !antigravityClaudeModel(modelName) {
+	if limit.reason != "QUOTA_EXHAUSTED" || !antigravityThirdPartyModel(modelName) {
 		return false
 	}
 	until := antigravityAttemptRetryAt(res, now)
+	models := []string{modelName}
+	if antigravityDepletedQuotaFamily(cfg, limit, modelName, until, now) == oauthcost.FamilyNonGemini {
+		rules, _ := s.effectiveChannelCooldownDetectionRules(cfg.CooldownDetectionRules)
+		if rules != nil {
+			evaluation := cooldown.EvaluateCooldownDetectionRules(rules, cooldown.DetectionInput{
+				StatusCode: cmp.Or(res.UpstreamStatus, res.Status), ErrorBody: body,
+			}, now)
+			if evaluation.Actionable && evaluation.Scope != model.CooldownScopeKey {
+				return false
+			}
+		}
+		for _, name := range s.channelModelCooldownKeys(cfg) {
+			if name != modelName && antigravityThirdPartyModel(name) {
+				models = append(models, name)
+			}
+		}
+	} else if !antigravityClaudeModel(modelName) {
+		return false
+	}
 	if until.IsZero() {
 		until = now.Add(time.Minute)
 	}
 	if until.After(now) {
-		s.antigravityCredentials.updateQuotaState(ctx, cfg, modelName, until, false)
+		s.antigravityCredentials.updateQuotaState(ctx, cfg, models, until, false)
 	}
 	return true
+}
+
+/**
+ * @brief 仅将可识别的 Claude 和 GPT 实际模型纳入反重力第三方标准额度。
+ * @param name 实际上游模型。
+ * @return 是否属于已知的第三方模型范围。
+ */
+func antigravityThirdPartyModel(name string) bool {
+	return antigravityClaudeModel(name) || strings.HasPrefix(strings.ToLower(name), "gpt-")
 }

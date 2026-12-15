@@ -15,6 +15,7 @@ import (
 
 	"ccLoad/internal/codexauth"
 	"ccLoad/internal/model"
+	"ccLoad/internal/oauthcost"
 )
 
 const (
@@ -260,6 +261,47 @@ func codexPassiveLimitScope(active, fallback string) string {
 		return "gpt-reserve"
 	}
 	return ""
+}
+
+/**
+ * @brief 将明确的工作区额度耗尽限定在本渠道的同一额度池内。
+ * @param headers Codex 429 的上游响应头。
+ * @param actual 本次实际发送的模型。
+ * @return 耗尽额度对应的模型族，额度归属不明或与实际模型冲突时返回空字符串。
+ */
+func codexDepletedQuotaFamily(headers http.Header, actual string) string {
+	if !strings.EqualFold(headers.Get("X-Codex-Rate-Limit-Reached-Type"), "workspace_owner_credits_depleted") {
+		return ""
+	}
+	active := strings.TrimSpace(headers.Get("X-Codex-Active-Limit"))
+	if active == "" || actual == "" {
+		return ""
+	}
+	prefix := codexQuotaHeaderPrefix
+	if group := codexActiveHeaderGroup(headers); group != "" {
+		active = codexHeaderLimitName(headers, group)
+		named := codexQuotaHeaderPrefix + group + "-"
+		if headers.Get(named+"primary-used-percent") != "" || headers.Get(named+"secondary-used-percent") != "" {
+			prefix = named
+		}
+	}
+	primary, _ := parseCodexHeaderFloat(headers.Get(prefix + "primary-used-percent"))
+	secondary, _ := parseCodexHeaderFloat(headers.Get(prefix + "secondary-used-percent"))
+	if primary != 100 && secondary != 100 {
+		return ""
+	}
+	scope := codexPassiveLimitScope(active, "")
+	if scope == "" {
+		if !oauthcost.FamilyMatches(oauthcost.FamilySpark, active) {
+			return ""
+		}
+		scope = active
+	}
+	family := oauthcost.WindowFamily(oauthcost.ProviderCodex, scope, "")
+	if !oauthcost.FamilyMatches(family, actual) {
+		return ""
+	}
+	return family
 }
 
 func appendCodexPassiveEventRateLimit(

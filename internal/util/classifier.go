@@ -96,6 +96,7 @@ const (
 	// RetryAfterThresholdSeconds Retry-After超过此值视为渠道级限流
 	RetryAfterThresholdSeconds     = 60
 	CodexUsageFrequencyLimitReason = "CODEX_USAGE_FREQUENCY_LIMIT" ///< 6004 模型额度错误给出了有效重置时间。
+	UsageLimitReachedReason        = "USAGE_LIMIT_REACHED"         ///< 上游明确拒绝已达到用量上限的请求。
 	OpenCodeFreeUsageLimitError    = "FreeUsageLimitError"         ///< OpenCode 免费模型额度拒绝。
 	// anthropicRateLimitUnifiedResetHeader 是 Anthropic 当前被拒绝配额窗口的 Unix 秒重置时间。
 	anthropicRateLimitUnifiedResetHeader = "Anthropic-Ratelimit-Unified-Reset"
@@ -1166,6 +1167,28 @@ func classifyRateLimitError(headers map[string][]string, responseBody []byte) Er
 	return ErrorLevelKey
 }
 
+/**
+ * @brief 仅在 Fable 独立周窗口明确拒绝请求时解析该窗口的重置时间。
+ * @param headers Anthropic 上游响应头。
+ * @param now 判断重置时间是否有效的基准。
+ * @return 可用的重置时间，无法确认时返回零值。
+ */
+func AnthropicFableQuotaReset(headers map[string][]string, now time.Time) time.Time {
+	if !strings.EqualFold(firstHeaderValueFold(headers, "Anthropic-Ratelimit-Unified-7d_oi-Status"), "rejected") {
+		return time.Time{}
+	}
+	const reset = "Anthropic-Ratelimit-Unified-7d_oi-Reset"
+	if value := firstHeaderValueFold(headers, reset); value != "" {
+		until, _ := anthropicRateLimitDeadline(headers, reset, value, now)
+		return until
+	}
+	if !strings.EqualFold(firstHeaderValueFold(headers, "Anthropic-Ratelimit-Unified-Representative-Claim"), "seven_day_overage_included") {
+		return time.Time{}
+	}
+	until, _ := parseAnthropicRateLimitReset(headers, now)
+	return until
+}
+
 func parseAnthropicRateLimitReset(headers map[string][]string, now time.Time) (time.Time, bool) {
 	for _, value := range headerValuesFold(headers, anthropicRateLimitUnifiedResetHeader) {
 		if until, ok := anthropicRateLimitDeadline(headers, anthropicRateLimitUnifiedResetHeader, value, now); ok {
@@ -1513,14 +1536,14 @@ func parseStructuredQuotaCooldown(quotaErr structuredQuotaError, now time.Time, 
 			return until, "INFERENCE_CAP_ERROR", ErrorLevelKey, true
 		}
 		return time.Time{}, "", ErrorLevelNone, false
-	case code == "USAGE_LIMIT_REACHED":
+	case code == UsageLimitReachedReason:
 		// 上游 usage limit（如 Claude Plus 计划限额），优先用 resets_in_seconds / resets_at
 		if until, ok := parseStructuredCooldownUntil(quotaErr, now); ok {
-			return until, "USAGE_LIMIT_REACHED", ErrorLevelKey, true
+			return until, code, ErrorLevelKey, true
 		}
 		// 没有精确重置时间，默认30分钟
 		if allowInferred {
-			return now.Add(30 * time.Minute), "USAGE_LIMIT_REACHED", ErrorLevelKey, true
+			return now.Add(30 * time.Minute), code, ErrorLevelKey, true
 		}
 	}
 	return time.Time{}, "", ErrorLevelNone, false

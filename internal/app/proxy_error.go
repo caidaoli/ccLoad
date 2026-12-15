@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"ccLoad/internal/accioauth"
 	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
+	"ccLoad/internal/oauthcost"
 	"ccLoad/internal/protocol"
 	"ccLoad/internal/util"
 
@@ -271,6 +273,29 @@ func (s *Server) completeCooldownInput(cfg *model.Config, in cooldown.ErrorInput
 	in.ChannelKeyCount = cfg.KeyCount
 	if len(in.ChannelModels) == 0 {
 		in.ChannelModels = s.channelModelCooldownKeys(cfg)
+	}
+	if in.StatusCode == http.StatusTooManyRequests {
+		var family string
+		switch {
+		case cfg.UsesAntigravityOAuth() && !cfg.AntigravityCredits && oauthcost.FamilyMatches(oauthcost.FamilyGemini, in.Model):
+			family = antigravityDepletedQuotaFamily(cfg, parseAntigravityLimit(in.ErrorBody), in.Model, in.ModelCooldownUntil, time.Now())
+		case !in.SSEError && cfg.UsesCodexOAuth():
+			family = codexDepletedQuotaFamily(in.Headers, in.Model)
+		case !in.SSEError && cfg.UsesAnthropicOAuth() && oauthcost.FamilyMatches(oauthcost.FamilyFable, in.Model):
+			if until := util.AnthropicFableQuotaReset(in.Headers, time.Now()); !until.IsZero() {
+				family = oauthcost.FamilyFable
+				in.ModelCooldownUntil = until
+			}
+		}
+		if family != "" {
+			in.SharedQuotaModels = []string{in.Model}
+			for _, name := range in.ChannelModels {
+				if name != in.Model && oauthcost.FamilyMatches(family, name) {
+					in.SharedQuotaModels = append(in.SharedQuotaModels, name)
+				}
+			}
+			sort.Strings(in.SharedQuotaModels)
+		}
 	}
 	return in
 }
@@ -921,7 +946,7 @@ func (s *Server) handleProxySuccess(
 		s.sameChannelFailures.reset(sameChannelFailureKey{channelID: cfg.ID, model: actualModel})
 	}
 	if !cfg.AntigravityCredits && s.antigravityCredentials.standardQuotaUntil(cfg, actualModel).After(time.Now()) {
-		s.antigravityCredentials.updateQuotaState(ctx, cfg, actualModel, time.Time{}, false)
+		s.antigravityCredentials.updateQuotaState(ctx, cfg, []string{actualModel}, time.Time{}, false)
 	}
 
 	if cfg.RetryOtherKeysOnFailure && reqCtx.routingSession != nil {

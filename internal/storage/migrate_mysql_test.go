@@ -164,6 +164,16 @@ func cleanupMySQLTables(t *testing.T, db *sql.DB) {
 func TestMySQL(t *testing.T) {
 	env := setupMySQLEnv(t)
 
+	t.Run("ExtendModelCooldowns", func(t *testing.T) {
+		cleanupMySQLTables(t, env.db)
+		store, err := createMySQLStore(env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		assertExtendModelCooldowns(t, store)
+	})
+
 	t.Run("CodexRefreshJournal", func(t *testing.T) {
 		cleanupMySQLTables(t, env.db)
 		store, err := CreateMySQLStoreForTest(env.dsn)

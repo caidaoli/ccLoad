@@ -160,6 +160,15 @@ type Store interface {
 	BumpModelCooldown(ctx context.Context, channelID int64, model string, now time.Time, statusCode int) (time.Duration, error)
 	SetModelCooldown(ctx context.Context, channelID int64, model string, until time.Time) error
 	/**
+	 * @brief 原子延长同一渠道多个实际上游模型的冷却，保留较晚或相同的已有截止时间。
+	 * @param ctx 存储操作上下文。
+	 * @param channelID 目标渠道 ID。
+	 * @param models 非空模型列表，按归一化后的名称排序并去重。
+	 * @param until 共用的冷却截止时间。
+	 * @return 模型名称无效、取消或存储失败时返回错误，否则 nil。
+	 */
+	ExtendModelCooldowns(ctx context.Context, channelID int64, models []string, until time.Time) error
+	/**
 	 * @brief 仅在事务内确认 OAuth 凭证未改变时设置模型冷却。
 	 * @param ctx 存储操作上下文，取消时终止操作。
 	 * @param channelID 目标渠道 ID。

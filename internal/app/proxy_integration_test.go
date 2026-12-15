@@ -4705,8 +4705,8 @@ func TestProxy_AntigravityCreditsFallback(t *testing.T) {
 }
 
 /**
- * @brief Proves scoped-only AICode routes still require available credits and deduplicate account spending.
- * @param t Test context.
+ * @brief 验证纯 AICode 渠道的标准额度拒绝、积分准入和按账号去重。
+ * @param t 测试上下文。
  */
 func TestProxy_AntigravityAICodeCreditsEligibility(t *testing.T) {
 	t.Parallel()
@@ -4716,10 +4716,12 @@ func TestProxy_AntigravityAICodeCreditsEligibility(t *testing.T) {
 		balance      float64
 		channels     int
 		rejectCredit bool
+		quotaFailure bool
 		wantPaid     int32
 	}{
 		{name: "empty credit balance", channels: 1},
 		{name: "eligible credit balance", balance: 30, channels: 1, wantPaid: 1},
+		{name: "standard quota exhausted", balance: 30, channels: 1, quotaFailure: true, wantPaid: 1},
 		{name: "one paid attempt per account", balance: 30, channels: 2, rejectCredit: true, wantPaid: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4731,7 +4733,9 @@ func TestProxy_AntigravityAICodeCreditsEligibility(t *testing.T) {
 			credential.Credits = &antigravityauth.Credits{
 				Balance: &tc.balance, Minimum: &minimum, SampledAt: time.Now(),
 			}
-			credential.StandardQuota = map[string]time.Time{modelID: time.Now().Add(time.Hour)}
+			if !tc.quotaFailure {
+				credential.StandardQuota = map[string]time.Time{modelID: time.Now().Add(time.Hour)}
+			}
 			raw, err := credential.JSON()
 			if err != nil {
 				t.Fatal(err)
@@ -4760,11 +4764,14 @@ func TestProxy_AntigravityAICodeCreditsEligibility(t *testing.T) {
 				case "/v1alpha:fetchConfig":
 					body = `{"availableExperiences":[{"name":"sonnet","model":{"modelId":"claude-sonnet-4-6"},"surfaceConfig":{"clientModelEnumName":"MODEL_CLAUDE_SONNET_4_6"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["sonnet"]}}}`
 				case "/v1alpha:generateContent":
-					paid.Add(1)
 					wire, err := io.ReadAll(req.Body)
 					if err != nil {
 						return nil, err
 					}
+					if tc.quotaFailure && !gjson.GetBytes(wire, "aicode.enabledCredits.0").Exists() {
+						return jsonResponseStatus(req, http.StatusTooManyRequests, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}]}}`)
+					}
+					paid.Add(1)
 					if gjson.GetBytes(wire, "aicode.enabledCredits.0").String() != "GOOGLE_ONE_AI" ||
 						req.Header.Get("Authorization") != "Bearer scoped-test-token" {
 						return nil, errors.New("incorrect paid request")
@@ -5030,6 +5037,271 @@ func TestProxy_AntigravityCreditsFallbackKeepsExhaustedModelRow(t *testing.T) {
 	defer mu.Unlock()
 	if response.Code != http.StatusOK || standardModel == "" || paidModel != standardModel {
 		t.Fatalf("status=%d standard=%q paid=%q body=%s", response.Code, standardModel, paidModel, response.Body.String())
+	}
+}
+
+/**
+ * @brief 已耗尽的 Antigravity 额度池只影响该渠道内共享额度的实际模型。
+ * @param t 测试上下文。
+ */
+func TestProxy_AntigravityQuotaPool(t *testing.T) {
+	t.Parallel()
+	const flash, pro, claude = "gemini-3.8-flash-high", "gemini-3.1-pro-high", "claude-sonnet-4-6"
+	now := time.Now().UTC().Truncate(time.Second)
+	reset := now.Add(time.Hour)
+	credential, err := antigravityauth.ParseCredential([]byte(antigravityProxyTestCredential(t, "primary")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential.OAuthUsage, err = json.Marshal(persistedOAuthUsageSnapshot{
+		RequestedAt: now.Format(time.RFC3339), SampledAt: now.Format(time.RFC3339),
+		Summary: oauthUsageSummary{Provider: antigravityauth.ChannelType, Windows: []oauthUsageWindow{{
+			LimitName: "Gemini Models", Kind: "gemini-5h", UsedPercent: 100, ResetAt: reset.Unix(), LimitWindowSeconds: 18000,
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryCredential, err := credential.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential.Email = "backup@example.org"
+	credential.OAuthUsage = nil
+	credential.AccessToken = "backup"
+	backupCredential, err := credential.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var primary, backup atomic.Int32
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") == "Bearer primary" {
+			primary.Add(1)
+			var wire struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+				t.Error(err)
+				return
+			}
+			if wire.Model == flash {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"model":%q,"quotaResetTimeStamp":%q}}]}}`, flash, reset.Format(time.RFC3339))
+				return
+			}
+		} else {
+			backup.Add(1)
+		}
+		_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}}`)
+	}))
+	defer upstream.Close()
+	entries := []model.ModelEntry{{Model: "alias", RedirectModel: flash}, {Model: pro}, {Model: claude}}
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "primary", upstreamProtocol: "gemini", modelEntries: entries, authType: model.AuthTypeAntigravityOAuth, oauthCredential: primaryCredential},
+		{name: "backup", upstreamProtocol: "gemini", modelEntries: entries, authType: model.AuthTypeAntigravityOAuth, oauthCredential: backupCredential},
+	}, map[int]string{0: upstream.URL, 1: upstream.URL})
+	for _, tc := range []struct {
+		name          string
+		first, second int32
+	}{{"alias", 1, 1}, {pro, 1, 2}, {claude, 2, 2}} {
+		response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+			"model": tc.name, "max_tokens": 64, "messages": []map[string]string{{"role": "user", "content": "hello"}},
+		}, nil)
+		if response.Code != http.StatusOK || primary.Load() != tc.first || backup.Load() != tc.second {
+			t.Fatalf("%s status=%d primary=%d backup=%d, want 200/%d/%d", tc.name, response.Code, primary.Load(), backup.Load(), tc.first, tc.second)
+		}
+	}
+	models, err := env.store.GetAllModelCooldowns(t.Context())
+	if err != nil || len(models) != 1 || len(models[1]) != 2 || !models[1][flash].Equal(reset) || !models[1][pro].Equal(reset) {
+		t.Fatalf("model cooldowns=%v, want Gemini pool until %v, err=%v", models, reset, err)
+	}
+}
+
+/**
+ * @brief Claude 与 GPT 共用标准额度，只有 Claude 可以在标准额度耗尽后回退积分。
+ * @param t 测试上下文。
+ */
+func TestProxy_AntigravityQuotaPoolCredits(t *testing.T) {
+	t.Parallel()
+	const sonnet, opus, gpt = "claude-sonnet-4-6", "claude-opus-4-6", "gpt-oss-120b"
+	for _, tc := range []struct {
+		name, first, reported string
+		override              bool
+	}{
+		{name: "Claude", first: sonnet},
+		{name: "GPT", first: gpt},
+		{name: "conflicting model", first: gpt, reported: "gemini-3-flash"},
+		{name: "configured rule", first: gpt, override: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := tc.first
+			now := time.Now().UTC().Truncate(time.Second)
+			reset := now.Add(2 * time.Hour)
+			credential, err := antigravityauth.ParseCredential([]byte(antigravityProxyTestCredential(t, "credits-token")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			balance, minimum := 50.0, 1.0
+			credential.Credits = &antigravityauth.Credits{Balance: &balance, Minimum: &minimum, SampledAt: now}
+			credential.OAuthUsage, err = json.Marshal(persistedOAuthUsageSnapshot{
+				RequestedAt: now.Format(time.RFC3339), SampledAt: now.Format(time.RFC3339),
+				Summary: oauthUsageSummary{Provider: antigravityauth.ChannelType, Windows: []oauthUsageWindow{{
+					LimitName: "Claude and GPT models", Kind: "3p-weekly", UsedPercent: 100, ResetAt: reset.Unix(), LimitWindowSeconds: 604800,
+				}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var standard, paid atomic.Int32
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var wire struct {
+					Model   string   `json:"model"`
+					Credits []string `json:"enabledCreditTypes"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+					t.Error(err)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if len(wire.Credits) == 0 {
+					standard.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"model":%q,"quotaResetTimeStamp":%q}}]}}`, cmp.Or(tc.reported, wire.Model), reset.Format(time.RFC3339))
+					return
+				}
+				if wire.Model == gpt {
+					t.Error("GPT used credits")
+				}
+				paid.Add(1)
+				_, _ = io.WriteString(w, `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"paid ok"}]},"finishReason":"STOP"}]}}`)
+			}))
+			defer upstream.Close()
+			channel := testChannel{
+				name: "credits", upstreamProtocol: "gemini", authType: model.AuthTypeAntigravityOAuth, oauthCredential: raw,
+				modelEntries: []model.ModelEntry{{Model: sonnet}, {Model: opus}, {Model: gpt}, {Model: "gemini-3-flash"}, {Model: "unknown"}},
+			}
+			if tc.override {
+				channel.cooldownDetectionRules = &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+					Enabled: true, Name: "fixed", StatusCodes: []int{429}, Scope: model.CooldownScopeModel, Mode: model.CooldownModeFixed, CooldownSeconds: 60,
+				}}}
+			}
+			env := setupProxyTestEnvWithSettings(t, []testChannel{channel}, map[int]string{0: upstream.URL}, map[string]string{"cooldown_fallback_enabled": "false"})
+			names := []string{first}
+			shared := tc.reported == "" && !tc.override
+			if shared {
+				names = append(names, opus)
+			}
+			for _, name := range names {
+				response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+					"model": name, "max_tokens": 64, "messages": []map[string]string{{"role": "user", "content": "hello"}},
+				}, nil)
+				if name != gpt && response.Code != http.StatusOK || name == gpt && response.Code != http.StatusTooManyRequests {
+					t.Fatalf("%s status=%d body=%s", name, response.Code, response.Body)
+				}
+			}
+			wantPaid := int32(2)
+			if first == gpt {
+				wantPaid = 1
+			}
+			if !shared {
+				wantPaid = 0
+			}
+			if standard.Load() != 1 || paid.Load() != wantPaid {
+				t.Fatalf("standard=%d paid=%d, want 1/%d", standard.Load(), paid.Load(), wantPaid)
+			}
+			cfg, err := env.store.GetConfig(t.Context(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := antigravityauth.ParseCredential([]byte(cfg.OAuthCredential))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !shared {
+				models, err := env.store.GetAllModelCooldowns(t.Context())
+				if err != nil || len(stored.StandardQuota) != 0 || len(models[1]) != 1 || models[1][cmp.Or(tc.reported, first)].IsZero() {
+					t.Fatalf("expected single model cooldown, got standard=%v model=%v err=%v", stored.StandardQuota, models, err)
+				}
+				return
+			}
+			if len(stored.StandardQuota) != 3 || !stored.StandardQuota[sonnet].Equal(reset) || !stored.StandardQuota[opus].Equal(reset) || !stored.StandardQuota[gpt].Equal(reset) {
+				t.Fatalf("standard quotas=%v, want only Claude and GPT until %v", stored.StandardQuota, reset)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 Argon 独立周额度的边界和无法确认共享窗口时的单模型行为。
+ * @param t 测试上下文。
+ */
+func TestProxy_AntigravityQuotaPoolScope(t *testing.T) {
+	t.Parallel()
+	const actual, sibling = "gemini-4-argon", "gemini-4-argon-high"
+	now := time.Now().UTC().Truncate(time.Second)
+	reset := now.Add(time.Hour)
+	argon := oauthUsageWindow{LimitName: "Gemini 4 Argon", Kind: "gemini-argon-wtu-weekly", UsedPercent: 100, ResetAt: reset.Unix(), LimitWindowSeconds: 604800}
+	for _, tc := range []struct {
+		name             string
+		change           func(*oauthUsageWindow)
+		reported, reason string
+		wantPool         bool
+	}{
+		{name: "Argon only", wantPool: true},
+		{name: "not depleted", change: func(w *oauthUsageWindow) { w.UsedPercent, w.RemainingPercent = 98, 2 }},
+		{name: "different reset", change: func(w *oauthUsageWindow) { w.ResetAt += 900 }},
+		{name: "old sample", change: func(w *oauthUsageWindow) { w.LimitWindowSeconds = 1800 }},
+		{name: "unknown bucket", change: func(w *oauthUsageWindow) { w.Kind = "gemini-unknown" }},
+		{name: "temporary rate limit", reason: "RATE_LIMIT_EXCEEDED"},
+		{name: "conflicting model", reported: "gemini-3-flash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := argon
+			if tc.change != nil {
+				tc.change(&window)
+			}
+			credential, err := antigravityauth.ParseCredential([]byte(antigravityProxyTestCredential(t, "scope")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			credential.OAuthUsage, err = json.Marshal(persistedOAuthUsageSnapshot{
+				RequestedAt: now.Format(time.RFC3339), SampledAt: now.Format(time.RFC3339),
+				Summary: oauthUsageSummary{Provider: antigravityauth.ChannelType, Windows: []oauthUsageWindow{window}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := credential.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":%q,"metadata":{"model":%q,"quotaResetTimeStamp":%q}}]}}`, cmp.Or(tc.reason, "QUOTA_EXHAUSTED"), cmp.Or(tc.reported, actual), reset.Format(time.RFC3339))
+			}))
+			defer upstream.Close()
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "scope", upstreamProtocol: "gemini", authType: model.AuthTypeAntigravityOAuth, oauthCredential: raw,
+				modelEntries: []model.ModelEntry{{Model: actual}, {Model: sibling}, {Model: "gemini-3-flash"}, {Model: "gemini-4-argon-disabled", Disabled: true}},
+			}}, map[int]string{0: upstream.URL})
+			response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+				"model": actual, "max_tokens": 64, "messages": []map[string]string{{"role": "user", "content": "hello"}},
+			}, nil)
+			if response.Code != http.StatusTooManyRequests {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			}
+			models, err := env.store.GetAllModelCooldowns(t.Context())
+			if err != nil || tc.wantPool && (len(models[1]) != 2 || !models[1][actual].Equal(reset) || !models[1][sibling].Equal(reset)) ||
+				!tc.wantPool && (len(models[1]) != 1 || !models[1][sibling].IsZero()) {
+				t.Fatalf("models=%v, want Argon pool=%v, err=%v", models, tc.wantPool, err)
+			}
+		})
 	}
 }
 
@@ -10837,6 +11109,149 @@ func TestProxy_CodexOAuthNonStreamingOpenAIClientReassemblesAndTranslates(t *tes
 	}
 	if strings.Contains(response.Body.String(), "data:") || strings.Contains(response.Body.String(), "response.completed") {
 		t.Fatalf("Codex SSE leaked to non-stream OpenAI client: %s", response.Body.String())
+	}
+}
+
+/**
+ * @brief 工作区主额度耗尽后，同池请求直接切换渠道，独立额度仍走首选账号。
+ * @param t 测试上下文。
+ */
+func TestProxy_CodexOAuthQuotaPoolFailover(t *testing.T) {
+	t.Parallel()
+	const models = "gpt-6.1-sol,gpt-6.1-terra,gpt-reserve,gpt-5.3-codex-spark"
+	var primary, backup atomic.Int32
+	upstream := func(preferred bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if preferred {
+				primary.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if strings.HasPrefix(gjson.GetBytes(body, "model").Str, "gpt-6.1-") {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-Codex-Rate-Limit-Reached-Type", "workspace_owner_credits_depleted")
+					w.Header().Set("X-Codex-Active-Limit", "premium")
+					w.Header().Set("X-Codex-Primary-Used-Percent", "100")
+					w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
+					w.Header().Set("X-Codex-Primary-Reset-After-Seconds", "2946")
+					w.Header().Set("X-Codex-Secondary-Used-Percent", "98")
+					w.Header().Set("X-Codex-Credits-Has-Credits", "False")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"team","limit_window_minutes":300,"resets_in_seconds":2945}}`)
+					return
+				}
+			} else {
+				backup.Add(1)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-quota","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`+"\n\n")
+		}
+	}
+	first := newTestHTTPServer(t, upstream(true))
+	defer first.Close()
+	second := newTestHTTPServer(t, upstream(false))
+	defer second.Close()
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "primary", upstreamProtocol: "codex", models: models, priority: 100, authType: model.AuthTypeCodexOAuth,
+			oauthCredential: codexProxyTestCredential(t, "at-primary", "rt-primary", "account-primary")},
+		{name: "backup", upstreamProtocol: "codex", models: models, priority: 90, authType: model.AuthTypeCodexOAuth,
+			oauthCredential: codexProxyTestCredential(t, "at-backup", "rt-backup", "account-backup")},
+	}, map[int]string{0: first.URL, 1: second.URL})
+	for _, tc := range []struct {
+		modelName     string
+		first, second int32
+	}{
+		{"gpt-6.1-sol", 1, 1},
+		{"gpt-6.1-terra", 1, 2},
+		{"gpt-reserve", 2, 2},
+		{"gpt-5.3-codex-spark", 3, 2},
+	} {
+		response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+			"model": tc.modelName, "stream": true, "input": "hello",
+		}, nil)
+		if response.Code != http.StatusOK || primary.Load() != tc.first || backup.Load() != tc.second {
+			t.Fatalf("%s status=%d primary=%d backup=%d, want 200/%d/%d", tc.modelName, response.Code, primary.Load(), backup.Load(), tc.first, tc.second)
+		}
+	}
+}
+
+/**
+ * @brief 检查 Codex 的额度身份、实际模型和渠道自定义规则共同决定的冷却范围。
+ * @param t 测试上下文。
+ */
+func TestProxy_CodexOAuthQuotaPoolScope(t *testing.T) {
+	t.Parallel()
+	const depleted = "workspace_owner_credits_depleted"
+	const standard = "gpt-6.1-sol"
+	const reserve = "gpt-reserve"
+	const spark = "gpt-5.3-codex-spark"
+	for _, tc := range []struct {
+		name, active, actual, reason, percent string
+		override                              bool
+		want                                  []string
+	}{
+		{name: "weekly main via alias", active: "codex", actual: standard, reason: depleted, percent: "100", want: []string{standard, "gpt-6.1-terra"}},
+		{name: "reserve", active: "base_model_inference", actual: reserve, reason: depleted, percent: "100", want: []string{reserve}},
+		{name: "named spark", active: "codex_bengalfox", actual: spark, reason: depleted, percent: "100", want: []string{spark, "gpt-next-spark"}},
+		{name: "unknown quota", active: "other", actual: standard, reason: depleted, percent: "100", want: []string{standard}},
+		{name: "no identity", actual: standard, reason: depleted, percent: "100", want: []string{standard}},
+		{name: "conflicting identity", active: "premium", actual: reserve, reason: depleted, percent: "100", want: []string{reserve}},
+		{name: "window not exhausted", active: "premium", actual: standard, reason: depleted, percent: "98", want: []string{standard}},
+		{name: "ordinary limit", active: "premium", actual: standard, percent: "100", want: []string{standard}},
+		{name: "configured rule wins", active: "premium", actual: standard, reason: depleted, percent: "100", override: true, want: []string{standard}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Codex-Rate-Limit-Reached-Type", tc.reason)
+				w.Header().Set("X-Codex-Active-Limit", tc.active)
+				if tc.active == "codex_bengalfox" {
+					w.Header().Set("X-Codex-Bengalfox-Limit-Name", "GPT-5.3-Codex-Spark")
+					w.Header().Set("X-Codex-Bengalfox-Secondary-Used-Percent", tc.percent)
+				} else {
+					w.Header().Set("X-Codex-Secondary-Used-Percent", tc.percent)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":2945}}`)
+			}))
+			defer upstream.Close()
+			channel := testChannel{name: "codex", upstreamProtocol: "codex", authType: model.AuthTypeCodexOAuth,
+				oauthCredential: codexProxyTestCredential(t, "at-pool", "rt-pool", "account-pool"),
+				modelEntries: []model.ModelEntry{
+					{Model: "alias", RedirectModel: tc.actual}, {Model: standard}, {Model: "gpt-6.1-terra"},
+					{Model: reserve}, {Model: spark}, {Model: "gpt-next-spark"}, {Model: "disabled", Disabled: true},
+				},
+			}
+			seconds := 2945
+			if tc.override {
+				seconds = 60
+				channel.cooldownDetectionRules = &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+					Enabled: true, Name: "test", StatusCodes: []int{429}, Scope: model.CooldownScopeModel, Mode: model.CooldownModeFixed, CooldownSeconds: 60,
+				}}}
+			}
+			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: upstream.URL})
+			before := time.Now()
+			response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{"model": "alias", "input": "hello"}, nil)
+			if response.Code != http.StatusTooManyRequests {
+				t.Fatalf("status=%d, body=%s", response.Code, response.Body)
+			}
+			cooldowns, err := env.store.GetAllModelCooldowns(t.Context())
+			if err != nil || len(cooldowns) != 1 {
+				t.Fatalf("cooldowns=%v err=%v", cooldowns, err)
+			}
+			for _, models := range cooldowns {
+				if len(models) != len(tc.want) {
+					t.Fatalf("cooled %v, want %v", models, tc.want)
+				}
+				for _, name := range tc.want {
+					if remaining := models[name].Sub(before); remaining < time.Duration(seconds-2)*time.Second || remaining > time.Duration(seconds+2)*time.Second {
+						t.Errorf("%s cooldown=%v, want %ds", name, remaining, seconds)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -21256,6 +21671,141 @@ func TestProxy_SSEErrorEvent_TriggersCooldown(t *testing.T) {
 	}
 	if len(models[channelID]) != 0 {
 		t.Fatalf("model cooldowns=%v, want none", models[channelID])
+	}
+}
+
+/**
+ * @brief Fable 独立周额度耗尽后别名与同族模型共用冷却，其他模型仍可用。
+ * @param t 测试上下文。
+ */
+func TestProxy_AnthropicFableQuotaPoolFailover(t *testing.T) {
+	t.Parallel()
+	const fable, sibling, sonnet = "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-4-6"
+	reset := time.Now().Add(3 * time.Hour).Unix()
+	var primary, backup atomic.Int32
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/primary/") {
+			primary.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if gjson.GetBytes(body, "model").Str != sonnet {
+				w.Header().Set("Anthropic-Ratelimit-Unified-Status", "rejected")
+				w.Header().Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
+				w.Header().Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
+				w.Header().Set("Anthropic-Ratelimit-Unified-Representative-Claim", "seven_day_overage_included")
+				w.Header().Set("Anthropic-Ratelimit-Unified-7d_oi-Status", "rejected")
+				w.Header().Set("Anthropic-Ratelimit-Unified-7d_oi-Utilization", "1.0")
+				w.Header().Set("Anthropic-Ratelimit-Unified-7d_oi-Reset", strconv.FormatInt(reset, 10))
+				w.Header().Set("Anthropic-Ratelimit-Unified-Reset", strconv.FormatInt(reset+3600, 10))
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}`)
+				return
+			}
+		} else {
+			backup.Add(1)
+		}
+		_, _ = io.WriteString(w, `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	}))
+	defer upstream.Close()
+	entries := []model.ModelEntry{{Model: "alias", RedirectModel: fable}, {Model: sibling}, {Model: sonnet}}
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "primary", upstreamProtocol: "anthropic", modelEntries: entries, authType: model.AuthTypeAnthropicOAuth,
+			oauthCredential: anthropicProxyTestCredential(t, "primary-token")},
+		{name: "backup", upstreamProtocol: "anthropic", modelEntries: entries, authType: model.AuthTypeAnthropicOAuth,
+			oauthCredential: anthropicProxyTestCredential(t, "backup-token")},
+	}, map[int]string{0: upstream.URL + "/primary", 1: upstream.URL + "/backup"})
+	for _, tc := range []struct {
+		name          string
+		first, second int32
+	}{{"alias", 1, 1}, {sibling, 1, 2}, {sonnet, 2, 2}} {
+		response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+			"model": tc.name, "max_tokens": 64, "messages": []map[string]string{{"role": "user", "content": "hello"}},
+		}, nil)
+		if response.Code != http.StatusOK || primary.Load() != tc.first || backup.Load() != tc.second {
+			t.Fatalf("%s status=%d primary=%d backup=%d, want 200/%d/%d", tc.name, response.Code, primary.Load(), backup.Load(), tc.first, tc.second)
+		}
+	}
+	cooldowns, err := env.store.GetAllModelCooldowns(t.Context())
+	if err != nil || len(cooldowns) != 1 || len(cooldowns[1]) != 2 || cooldowns[1][fable].Unix() != reset || cooldowns[1][sibling].Unix() != reset {
+		t.Fatalf("expected both Fable models to cool until %d, got %v, err=%v", reset, cooldowns, err)
+	}
+}
+
+/**
+ * @brief 验证 Fable 周窗口、共享窗口与自定义规则各自的冷却范围。
+ * @param t 测试上下文。
+ */
+func TestProxy_AnthropicFableQuotaPoolScope(t *testing.T) {
+	t.Parallel()
+	const fable, sibling, opus = "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5"
+	const prefix = "Anthropic-Ratelimit-Unified-"
+	reset := time.Now().Add(time.Hour).Unix()
+	for _, tc := range []struct {
+		name, actual, window string
+		override, channel    bool
+		want                 []string
+	}{
+		{name: "representative reset", actual: fable, window: "7d_oi", want: []string{fable, sibling}},
+		{name: "overage alone", actual: fable, window: "Overage", want: []string{fable}},
+		{name: "unrelated model", actual: opus, window: "7d_oi", want: []string{opus}},
+		{name: "shared five hours", actual: fable, window: "5h", channel: true},
+		{name: "shared week", actual: fable, window: "7d", channel: true},
+		{name: "configured rule wins", actual: fable, window: "7d_oi", override: true, want: []string{fable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set(prefix+"Status", "rejected")
+				w.Header().Set(prefix+"7d-Status", "allowed")
+				w.Header().Set(prefix+"Representative-Claim", "seven_day_overage_included")
+				w.Header().Set(prefix+"Reset", strconv.FormatInt(reset, 10))
+				if tc.window != "Overage" {
+					w.Header().Set(prefix+"7d_oi-Status", "rejected")
+				}
+				w.Header().Set(prefix+tc.window+"-Status", "rejected")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}`)
+			}))
+			defer upstream.Close()
+			channel := testChannel{name: "claude", upstreamProtocol: "anthropic", authType: model.AuthTypeAnthropicOAuth,
+				oauthCredential: anthropicProxyTestCredential(t, "primary-token"),
+				modelEntries:    []model.ModelEntry{{Model: fable}, {Model: sibling}, {Model: opus}},
+			}
+			if tc.override {
+				channel.cooldownDetectionRules = &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+					Enabled: true, Name: "fixed", StatusCodes: []int{429}, Scope: model.CooldownScopeModel, Mode: model.CooldownModeFixed, CooldownSeconds: 60,
+				}}}
+			}
+			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: upstream.URL})
+			response := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
+				"model": tc.actual, "max_tokens": 64, "messages": []map[string]string{{"role": "user", "content": "hello"}},
+			}, nil)
+			if response.Code != http.StatusTooManyRequests {
+				t.Fatalf("status=%d, body=%s", response.Code, response.Body)
+			}
+			channels, err := env.store.GetAllChannelCooldowns(t.Context())
+			if err != nil || (len(channels) > 0) != tc.channel {
+				t.Fatalf("channel cooldowns=%v, want channel=%v, err=%v", channels, tc.channel, err)
+			}
+			models, err := env.store.GetAllModelCooldowns(t.Context())
+			if err != nil || len(models[1]) != len(tc.want) {
+				t.Fatalf("model cooldowns=%v, want %v, err=%v", models, tc.want, err)
+			}
+			for _, name := range tc.want {
+				until := models[1][name]
+				if tc.override {
+					if remaining := time.Until(until); remaining < 58*time.Second || remaining > time.Minute {
+						t.Errorf("configured cooldown=%v, want 60s", remaining)
+					}
+				} else if until.Unix() != reset {
+					t.Errorf("%s reset=%v, want %d", name, until, reset)
+				}
+			}
+		})
 	}
 }
 

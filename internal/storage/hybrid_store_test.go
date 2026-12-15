@@ -420,6 +420,15 @@ func TestHybridStore_ChannelFinalStateConvergesToPrimary(t *testing.T) {
 		t.Fatalf("模型冷却终态不一致: local=(%d,%d) primary=(%d,%d)",
 			localUntil, localDuration, primaryUntil, primaryDuration)
 	}
+	until := time.Now().Truncate(time.Second).Add(2 * time.Minute)
+	if err := hybrid.ExtendModelCooldowns(ctx, created.ID, []string{"batch-model-a", "batch-model-b"}, until); err != nil {
+		t.Fatalf("ExtendModelCooldowns: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		cooldowns, err := primary.GetAllModelCooldowns(ctx)
+		return err == nil && cooldowns[created.ID]["batch-model-a"].Equal(until) &&
+			cooldowns[created.ID]["batch-model-b"].Equal(until)
+	})
 }
 
 func TestHybridStore_OAuthQuotaCostConvergesWithoutReplicaDoubleCount(t *testing.T) {
