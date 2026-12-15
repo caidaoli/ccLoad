@@ -6,6 +6,7 @@
 package chat_completions
 
 import (
+	"context"
 	"strings"
 
 	"ccLoad/internal/protocol/cliproxy/common"
@@ -39,17 +40,27 @@ const (
 // Returns:
 //   - []byte: The transformed request data in Claude Code API format
 func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertOpenAIRequestToClaude(modelName, inputRawJSON, stream, false)
+	return ConvertOpenAIRequestToClaudeWithContext(context.Background(), modelName, inputRawJSON, stream)
+}
 
+// ConvertOpenAIRequestToClaudeWithContext honors system placement pinned by the caller.
+func ConvertOpenAIRequestToClaudeWithContext(ctx context.Context, modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
+	return convertOpenAIRequestToClaude(ctx, modelName, inputRawJSON, stream, false)
 }
 
 // ConvertOpenAIRequestToClaudeWithCompat preserves assistant reasoning content
 // as an unsigned thinking block for configured compatibility endpoints.
 func ConvertOpenAIRequestToClaudeWithCompat(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertOpenAIRequestToClaude(modelName, inputRawJSON, stream, true)
+	return ConvertOpenAIRequestToClaudeWithCompatContext(context.Background(), modelName, inputRawJSON, stream)
 }
 
-func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream, preserveEmptyThinkingBlocks bool) ([]byte, error) {
+// ConvertOpenAIRequestToClaudeWithCompatContext also honors system placement
+// pinned by the caller.
+func ConvertOpenAIRequestToClaudeWithCompatContext(ctx context.Context, modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
+	return convertOpenAIRequestToClaude(ctx, modelName, inputRawJSON, stream, true)
+}
+
+func convertOpenAIRequestToClaude(ctx context.Context, modelName string, inputRawJSON []byte, stream, preserveEmptyThinkingBlocks bool) ([]byte, error) {
 	rawJSON := inputRawJSON
 	var drops common.UserTurnDrops
 
@@ -169,31 +180,31 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 		emittedToolResults := map[string]struct{}{}
 
 		messageAccumulator := common.NewClaudeMessageAccumulator(int(root.Get("messages.#").Int()))
+		topLevelSystem := common.ClaudeTopLevelSystemItemsFor(ctx, modelName)
+		conversationStarted := false
 		messages.ForEach(func(_, message ojson.Result) bool {
 			role := message.Get("role").String()
 			contentResult := message.Get("content")
 
 			switch role {
 			// Developer messages rank with system messages in OpenAI's instruction
-			// hierarchy, so both become top-level Claude system blocks. Dropping the
-			// developer role, as this translator used to, silently removed operator
-			// instructions from the upstream request.
+			// hierarchy. Leading instructions become top-level system blocks.
 			case "system", "developer":
-				systemStart := len(systemBlocks)
+				var blocks [][]byte
 				if contentResult.Exists() && contentResult.Type == ojson.String && strings.TrimSpace(contentResult.String()) != "" {
 					textPart := []byte(`{"type":"text","text":""}`)
 					textPart, _ = ojson.SetBytes(textPart, "text", contentResult.String())
 					textPart = common.AttachCacheControl(textPart, message)
-					systemBlocks = append(systemBlocks, textPart)
+					blocks = append(blocks, textPart)
 				} else if contentResult.Exists() && contentResult.IsArray() {
 					contentResult.ForEach(func(_, part ojson.Result) bool {
 						if part.Get("type").String() == "text" {
 							txt := part.Get("text").String()
 							if strings.TrimSpace(txt) == "" {
-								if part.Get("cache_control").Exists() && len(systemBlocks) > systemStart {
-									prevIdx := len(systemBlocks) - 1
-									if !ojson.GetBytes(systemBlocks[prevIdx], "cache_control").Exists() {
-										systemBlocks[prevIdx] = common.AttachCacheControl(systemBlocks[prevIdx], part)
+								if part.Get("cache_control").Exists() && len(blocks) > 0 {
+									prevIdx := len(blocks) - 1
+									if !ojson.GetBytes(blocks[prevIdx], "cache_control").Exists() {
+										blocks[prevIdx] = common.AttachCacheControl(blocks[prevIdx], part)
 									}
 								}
 								return true
@@ -201,19 +212,25 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 							textPart := []byte(`{"type":"text","text":""}`)
 							textPart, _ = ojson.SetBytes(textPart, "text", txt)
 							textPart = common.AttachCacheControl(textPart, part)
-							systemBlocks = append(systemBlocks, textPart)
+							blocks = append(blocks, textPart)
 						}
 						return true
 					})
 					// Message-level cache_control applies to the last system block from this message.
-					if message.Get("cache_control").Exists() && len(systemBlocks) > systemStart {
-						lastIdx := len(systemBlocks) - 1
-						if !ojson.GetBytes(systemBlocks[lastIdx], "cache_control").Exists() {
-							systemBlocks[lastIdx] = common.AttachCacheControl(systemBlocks[lastIdx], message)
+					if message.Get("cache_control").Exists() && len(blocks) > 0 {
+						lastIdx := len(blocks) - 1
+						if !ojson.GetBytes(blocks[lastIdx], "cache_control").Exists() {
+							blocks[lastIdx] = common.AttachCacheControl(blocks[lastIdx], message)
 						}
 					}
 				}
+				if conversationStarted && !topLevelSystem {
+					messageAccumulator.QueueSystemTurn(blocks)
+				} else {
+					systemBlocks = append(systemBlocks, blocks...)
+				}
 			case "user", "assistant":
+				conversationStarted = true
 				contentBlocks := make([][]byte, 0, 4)
 				if preserveEmptyThinkingBlocks && role == "assistant" {
 					if reasoningContent := message.Get("reasoning_content"); reasoningContent.Type == ojson.String && strings.TrimSpace(reasoningContent.String()) != "" {
@@ -295,6 +312,7 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 				messageAccumulator.Append(msg)
 
 			case "tool":
+				conversationStarted = true
 				// Handle tool result messages conversion
 				rawID := message.Get("tool_call_id").String()
 				toolCallID := util.SanitizeClaudeToolID(rawID)
@@ -331,6 +349,7 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 		})
 
 		messageBlocks = messageAccumulator.Messages()
+		systemBlocks = append(systemBlocks, messageAccumulator.UnemittedSystemBlocks()...)
 	}
 
 	responseFormat := root.Get("response_format")

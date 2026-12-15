@@ -49,7 +49,7 @@ var hubReleases = [...]struct {
 	version    string ///< Version published in the Hub manifest.
 	changelist string ///< Changelist reported by this release's build metadata.
 }{
-	{"2.39.0", "1038497264"},
+	{"2.40.0", "1042482837"},
 }
 
 /**
@@ -639,7 +639,10 @@ func (s *Service) FetchAvailableModels(ctx context.Context, baseURL string, cred
 		return nil, err
 	} else if host != "" {
 		catalog, _, err := s.FetchAICodeCatalog(ctx, baseURL, credential)
-		return catalog.Models, err
+		if err != nil {
+			return nil, err
+		}
+		return catalog.availableModelIDs(), nil
 	}
 
 	if credential == nil || strings.TrimSpace(credential.AccessToken) == "" {

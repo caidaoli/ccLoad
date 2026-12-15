@@ -30,6 +30,11 @@ import (
 var errAntigravityContinuationAccountChanged = errors.New("aicode: account changed during inference")
 
 /**
+ * @brief Canonical thinking level field in the flat AICode payload.
+ */
+const aicodeThinkingLevelPath = "generationConfig.thinkingConfig.thinkingLevel"
+
+/**
  * @brief Determine if every configured inference endpoint uses a scoped AICode grant.
  * @param urls Effective channel URLs after the global provider override.
  * @return True only for a nonempty list of official AICode endpoints.
@@ -265,7 +270,7 @@ func canonicalizeAICodeAliases(body []byte, prefix string, fields [][2]string) [
  * @return Error for an unsupported field or a conflict introduced by BodyRules.
  */
 func normalizeAICodeRequestEnums(body []byte, beforeRules bool) ([]byte, error) {
-	const levelPath = "request.generationConfig.thinkingConfig.thinkingLevel"
+	const levelPath = "request." + aicodeThinkingLevelPath
 	const budgetPath = "request.generationConfig.thinkingConfig.thinkingBudget"
 	const modePath = "request.toolConfig.functionCallingConfig.mode"
 	levels := []string{"THINKING_LEVEL_UNSPECIFIED", "LOW", "MEDIUM", "HIGH", "MINIMAL"}
@@ -440,13 +445,21 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 	if err != nil {
 		return aicodeDiscoveryError(req, err)
 	}
-	name := gjson.GetBytes(raw, "model").String()
-	idx := slices.IndexFunc(catalog.Models, func(id string) bool { return strings.EqualFold(id, name) })
-	if idx < 0 {
-		return aicodeHTTPFailure(req, http.StatusNotFound, fmt.Sprintf("aicode: model %q is absent from the account catalog", name), time.Time{}), nil
-	}
-	name = catalog.Models[idx]
+	requestedModel := gjson.GetBytes(raw, "model").String()
 	flat := []byte(gjson.GetBytes(raw, "request").Raw)
+	level := gjson.GetBytes(flat, aicodeThinkingLevelPath).Str
+	name, variant := catalog.ResolveModel(requestedModel, level)
+	if name == "" {
+		return aicodeHTTPFailure(req, http.StatusNotFound, fmt.Sprintf("aicode: model %q is absent from the account catalog", requestedModel), time.Time{}), nil
+	}
+	if level != "" && variant != "" && variant != "tiered" {
+		if variant == "xhigh" || variant == "max" {
+			// The model ID selects this effort. The v1alpha enum has no equivalent.
+			flat = deleteJSONPath(flat, aicodeThinkingLevelPath)
+		} else {
+			flat = setJSONValue(flat, aicodeThinkingLevelPath, strings.ToUpper(variant))
+		}
+	}
 	exp := catalog.Experiences[strings.ToLower(name)]
 	if exp != "" {
 		flat = setJSONValue(flat, "aicode.experience", exp)

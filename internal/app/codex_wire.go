@@ -174,6 +174,7 @@ func prepareCodexOAuthResponsesBody(
 	body, _ = codexresponses.ConvertOpenAIResponsesRequestToCodex(
 		gjson.GetBytes(body, "model").String(), body, true,
 	)
+	body = normalizeCodexInputAudio(body)
 	// The normalizer fills max_output_tokens from legacy fields, after the
 	// shared Codex clamp has already run.
 	body = clampCodexMaxOutputTokens(body)

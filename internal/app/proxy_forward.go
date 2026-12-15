@@ -3179,6 +3179,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 		// Antigravity 的重放信封不含 stream 字段，流式意图保留在转换计划中。
 		upstreamStreaming = plan.Streaming
 	}
+	ctx = anthropicTranslationFor(cfg, baseURL, plan).apply(ctx)
 	reqCtx := newRequestContextForStreaming(ctx, upstreamStreaming, s.resolveProtocolTimeouts(plan))
 	if isCodeBuddyChatRequest(cfg, plan.UpstreamProtocol) || isQoderChatRequest(cfg, plan.UpstreamProtocol) || isAccioChatRequest(cfg, plan.UpstreamProtocol) || openCodeFree {
 		reqCtx.isStreaming = plan.Streaming
@@ -3237,10 +3238,10 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 					)
 				}
 			}
-			translatedBody = preserveResponsesTopLevelSystemItems(cfg, baseURL, plan.ClientProtocol, plan.UpstreamProtocol, translatedBody)
 			translationSource := translatedBody
 			var err error
-			translatedBody, err = s.protocolRegistry.TranslateRequest(
+			translatedBody, err = s.protocolRegistry.TranslateRequestWithContext(
+				reqCtx.ctx,
 				plan.ClientProtocol,
 				plan.UpstreamProtocol,
 				plan.RequestModel(),

@@ -1,14 +1,19 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	clauderesponses "ccLoad/internal/protocol/cliproxy/claude/openai/responses"
+	"ccLoad/internal/protocol/cliproxy/common"
 	cliproxysignature "ccLoad/internal/protocol/cliproxy/signature"
 	cliproxyutil "ccLoad/internal/protocol/cliproxy/util"
 
@@ -16,47 +21,71 @@ import (
 )
 
 /**
- * @brief 将 Responses 系统项按原顺序前置，使不支持中途 system 的 Anthropic wire 保持顶层指令契约。
- * @param cfg 当前渠道配置。
- * @param target 本次实际选择的上游地址。
- * @param client 客户端协议。
- * @param upstream 上游协议。
- * @param body 尚未转换的 Responses 请求正文。
- * @return 仅调整 input 系统项位置后的请求正文。
+ * @brief Claude 会话中途添加工具所需的两个第一方 beta 标记。
  */
-func preserveResponsesTopLevelSystemItems(cfg *model.Config, target string, client, upstream protocol.Protocol, body []byte) []byte {
-	if client != protocol.Codex || upstream != protocol.Anthropic ||
-		(!isOpenCodeAPIKeyEndpoint(cfg, target) && !cfg.UsesZAIOAuth()) {
-		return body
-	}
-	return prependResponsesSystemItems(body)
+const (
+	anthropicToolChangesBeta = "mid-conversation-tool-changes-2026-07-01" ///< 允许会话期间修改工具集。
+	anthropicInlineToolsBeta = "inline-tools-2026-09-15"                  ///< 允许原位声明新工具。
+)
+
+/**
+ * @brief 按实际出站目标选择 Claude 的会话中途指令与工具声明格式。
+ */
+type anthropicTranslationPolicy struct {
+	topLevelSystem bool ///< 网关只接受顶层系统指令。
+	inlineTools    bool ///< 第一方支持会话中途新增工具。
 }
 
 /**
- * @brief 前置 Responses 系统项，保持系统指令和其余会话项各自的原始顺序。
- * @param body 尚未转换的 Responses 请求正文。
- * @return 前置系统项后的正文；没有需要移动的系统项时返回原正文。
+ * @brief 让请求和响应转换使用同一套工具名称与声明位置。
+ * @param ctx 当前路由尝试的上下文。
+ * @return 携带目标兼容策略的上下文，默认策略沿用原上下文。
  */
-func prependResponsesSystemItems(body []byte) []byte {
-	input := gjson.GetBytes(body, "input")
-	if !input.IsArray() {
-		return body
+func (p anthropicTranslationPolicy) apply(ctx context.Context) context.Context {
+	if p.topLevelSystem {
+		return common.WithClaudeTopLevelSystemItems(ctx, true)
 	}
-	var systemItems, otherItems []string
-	moved := false
-	for _, item := range input.Array() {
-		switch strings.ToLower(strings.TrimSpace(item.Get("role").String())) {
-		case "system", "developer":
-			systemItems = append(systemItems, item.Raw)
-			moved = moved || len(otherItems) > 0
-		default:
-			otherItems = append(otherItems, item.Raw)
+	if p.inlineTools {
+		return clauderesponses.WithInlineAdditionalTools(ctx, true)
+	}
+	return ctx
+}
+
+/**
+ * @brief 根据渠道和实际模型判断能否保留会话中途的系统项和工具。
+ * @param cfg 本次请求的渠道。
+ * @param target 本次选中的上游 URL。
+ * @param plan 协议和模型映射。
+ * @return 当前目标的转换策略，其他协议返回零值。
+ */
+func anthropicTranslationFor(cfg *model.Config, target string, plan protocol.TransformPlan) anthropicTranslationPolicy {
+	if plan.UpstreamProtocol != protocol.Anthropic || (plan.ClientProtocol != protocol.Codex && plan.ClientProtocol != protocol.OpenAI) {
+		return anthropicTranslationPolicy{}
+	}
+	if isOpenCodeAPIKeyEndpoint(cfg, target) || cfg.UsesZAIOAuth() {
+		return anthropicTranslationPolicy{topLevelSystem: true}
+	}
+	if plan.ClientProtocol != protocol.Codex {
+		return anthropicTranslationPolicy{}
+	}
+	endpoint, err := url.Parse(target)
+	if err != nil || !isOfficialAnthropicURL(endpoint) {
+		return anthropicTranslationPolicy{}
+	}
+	name := anthropicCanonicalModelName(plan.RequestModel())
+	sonnet5 := anthropicModelMatchesFamily(name, "claude-sonnet-5") && !anthropicModelMatchesFamily(name, "claude-sonnet-5-5")
+	if sonnet5 || cliproxyutil.IsClaudeLegacySystemReminderModel(name) {
+		return anthropicTranslationPolicy{}
+	}
+	if rules := cfg.HeaderRules(); len(rules) != 0 {
+		headers := http.Header{"Anthropic-Beta": {anthropicToolChangesBeta + "," + anthropicInlineToolsBeta}}
+		applyHeaderRules(headers, rules)
+		betas := strings.Split(normalizedAnthropicBetaHeader(headers), ",")
+		if !slices.Contains(betas, anthropicToolChangesBeta) || !slices.Contains(betas, anthropicInlineToolsBeta) {
+			return anthropicTranslationPolicy{}
 		}
 	}
-	if !moved {
-		return body
-	}
-	return setJSONRaw(body, "input", joinJSONRaw(append(systemItems, otherItems...)))
+	return anthropicTranslationPolicy{inlineTools: true}
 }
 
 // Anthropic 线协议改写全程以 []byte 为唯一表示：gjson 读、sjson 就地写。
@@ -216,6 +245,52 @@ func anthropicToolNeedsSchemaFallback(tool gjson.Result) bool {
 }
 
 /**
+ * @brief 工具定义在原始请求中的位置，供 schema 和别名改写共用。
+ */
+type anthropicToolDeclaration struct {
+	path string       ///< 指向工具定义对象的路径。
+	tool gjson.Result ///< 原始工具定义，保留字节偏移。
+}
+
+/**
+ * @brief 按顶层工具、会话中途工具的顺序收集声明。
+ * @param body Anthropic 请求正文。
+ * @return 供本次请求改写的声明，无工具时为空。
+ */
+func anthropicToolDeclarations(body []byte) []anthropicToolDeclaration {
+	var declarations []anthropicToolDeclaration
+	if tools := gjson.GetBytes(body, "tools"); tools.IsArray() {
+		for i, tool := range tools.Array() {
+			declarations = append(declarations, anthropicToolDeclaration{"tools." + strconv.Itoa(i), tool})
+		}
+	}
+	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
+		for i, message := range messages.Array() {
+			content := message.Get("content")
+			if !content.IsArray() {
+				continue
+			}
+			for j, part := range content.Array() {
+				if part.Get("type").Str == "tool_addition" && part.Get("tool.type").Str == "tool_definition" {
+					path := fmt.Sprintf("messages.%d.content.%d.tool.definition", i, j)
+					declarations = append(declarations, anthropicToolDeclaration{path, part.Get("tool.definition")})
+				}
+			}
+		}
+	}
+	return declarations
+}
+
+/**
+ * @brief 检查会话中途的工具定义，供工具选择和第一方 beta 头共用。
+ * @param body Anthropic 请求正文。
+ * @return system 消息中有具名工具定义时返回 true。
+ */
+func hasAnthropicInlineTools(body []byte) bool {
+	return gjson.GetBytes(body, `messages.#(role=="system")#.content.#(type=="tool_addition").tool.definition.name`).Get("#").Int() > 0
+}
+
+/**
  * @brief 把 input_schema 含 Claude 拒收属性名的工具改写为开放对象描述形态。
  * @param body 转换后的 Anthropic 请求正文。
  * @return 需要回退的工具被保留并改写后的正文；无可回退工具时返回原正文。
@@ -226,32 +301,11 @@ func anthropicToolNeedsSchemaFallback(tool gjson.Result) bool {
  * @note 在渠道 BodyRules 之前调用，用户规则可以覆盖 description。
  */
 func normalizeAnthropicToolPropertyNames(body []byte) []byte {
-	var paths []string
-	if tools := gjson.GetBytes(body, "tools"); tools.IsArray() {
-		for i, tool := range tools.Array() {
-			if anthropicToolNeedsSchemaFallback(tool) {
-				paths = append(paths, fmt.Sprintf("tools.%d", i))
-			}
+	for _, declaration := range anthropicToolDeclarations(body) {
+		path, tool := declaration.path, declaration.tool
+		if !anthropicToolNeedsSchemaFallback(tool) {
+			continue
 		}
-	}
-	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
-		for messageIndex, message := range messages.Array() {
-			content := message.Get("content")
-			if !content.IsArray() {
-				continue
-			}
-			for partIndex, part := range content.Array() {
-				if jsonStringValue(part.Get("type")) != "tool_addition" || jsonStringValue(part.Get("tool.type")) != "tool_definition" {
-					continue
-				}
-				if anthropicToolNeedsSchemaFallback(part.Get("tool.definition")) {
-					paths = append(paths, fmt.Sprintf("messages.%d.content.%d.tool.definition", messageIndex, partIndex))
-				}
-			}
-		}
-	}
-	for _, path := range paths {
-		tool := gjson.GetBytes(body, path)
 		var description strings.Builder
 		if existing := jsonStringValue(tool.Get("description")); strings.TrimSpace(existing) != "" {
 			description.WriteString(existing)
@@ -339,10 +393,14 @@ func countAnthropicCacheControls(body []byte) int {
  * @return 移除无工具选择及旧模型强制工具思考冲突后的正文。
  */
 func normalizeAnthropicToolChoice(body []byte) []byte {
-	if tools := gjson.GetBytes(body, "tools"); !tools.IsArray() || jsonMemberCount(tools) == 0 {
-		body = deleteJSONPath(body, "tool_choice")
+	choice := gjson.GetBytes(body, "tool_choice")
+	if !choice.Exists() {
+		return body
 	}
-	choiceType := strings.ToLower(strings.TrimSpace(jsonStringValue(gjson.GetBytes(body, "tool_choice.type"))))
+	if !gjson.GetBytes(body, "tools.0").Exists() && !hasAnthropicInlineTools(body) {
+		return deleteJSONPath(body, "tool_choice")
+	}
+	choiceType := strings.ToLower(strings.TrimSpace(jsonStringValue(choice.Get("type"))))
 	if choiceType != "any" && choiceType != "tool" {
 		return body
 	}

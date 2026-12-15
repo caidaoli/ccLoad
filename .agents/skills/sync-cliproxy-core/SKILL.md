@@ -12,7 +12,7 @@ description: 把 ccLoad 对齐到 CLIProxyAPI 上游版本：同步转换核心�
 
 保持 ccLoad Registry 和 provider wire 契约，不引入上游运行时系统。
 
-- 默认调用 `$sync-cliproxy-core` 时，自动固定上游最新稳定版本，并在同一次操作中完成两个域的比较、集成、来源更新和验证；用户明确指定 commit/tag 时使用指定目标。
+- 默认调用 `$sync-cliproxy-core` 时，自动固定 CLIProxyAPI 官方最新稳定版本，并在同一次操作中完成两个域的比较、集成、来源更新和验证。指定 tag 或 commit 时也只接受官方稳定版本。
 - 需要上游某个具体修复时，同步到包含它的稳定 tag，按完整流程处理该版本区间。不要在基线之外挑拣移植后只在 `UPSTREAM.md` 追加「targeted ports」：这样基线会停滞，区间内其余修复无人审查。
 - 仅审计时保持只读：固定比较目标、核对来源与 manifest、列出两个域的差异和验证结果，不进入集成变更或更新来源步骤；未指定比较目标时使用 `UPSTREAM.md` 已记录的 commit。
 - 阅读或编辑本技能本身不执行同步。
@@ -41,19 +41,24 @@ description: 把 ccLoad 对齐到 CLIProxyAPI 上游版本：同步转换核心�
 
 ### 2. 固定目标
 
-- 上游 checkout：本机存在 `~/Source/go/CLIProxyAPI` 时优先使用，否则在临时目录克隆 `UPSTREAM.md` 记录的仓库。core、provider 生产源码与测试必须全部来自这个 checkout 的同一个 commit。
-- 用户指定 commit/tag 时，解析成完整不可变 commit SHA。
-- 用户未指定目标或只说“同步最新”时，以当前记录 tag 去掉 `MAJOR.MINOR.PATCH` 后的前缀作为稳定 tag 系列（记录为 `fork/vX.Y.Z` 时系列为 `fork/v`），按语义版本选最高版本并解引用为 commit；忽略预发布 tag，禁止按字典序或提交时间猜版本：
+- 只从 `UPSTREAM.md` 的 `Repository` 指定的官方仓库 `https://github.com/router-for-me/CLIProxyAPI` 解析稳定标签。优先复用 `~/Source/go/CLIProxyAPI`，缺失时在临时目录克隆官方仓库。即使本地 checkout 的 origin 指向 fork，也从官方 URL 获取标签。core、provider 生产源码与测试必须全部来自这个 checkout 的同一个 commit。
+- 仅接受完整匹配 `vX.Y.Z` 的标签。默认按语义版本取最高版本，排除 fork 和预发布标签。指定标签时从同一份官方列表精确匹配；指定 commit 时用 `git ls-remote --tags "$repo" 'refs/tags/v*'` 核对官方稳定标签解引用后的 SHA（附注标签取 `^{}` 行），并与获取后的 commit 再次比对。找不到匹配项就停止。
+- 以下示例使用本机 checkout。临时克隆时将 `upstream` 设为克隆目录，指定目标时将 `tag` 设为上一步核实的官方标签。
 
 ```bash
-repo=<UPSTREAM.md 的 Repository>; series=<tag 系列>; upstream=<上游 checkout>
-tag="$(git ls-remote --tags --refs "$repo" "refs/tags/${series}*" | sed 's#.*refs/tags/##' \
-  | grep -E "^${series}[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -1)"
+set -euo pipefail
+upstream="$HOME/Source/go/CLIProxyAPI"
+repo="$(sed -nE 's#^- Repository: `([^`]+)`$#\1#p' internal/protocol/cliproxy/UPSTREAM.md)"
+[[ "$repo" == https://github.com/router-for-me/CLIProxyAPI ]]
+tag="$(git ls-remote --tags --refs "$repo" 'refs/tags/v*' \
+  | sed -nE 's#^[[:xdigit:]]+[[:space:]]+refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' \
+  | sort -V | tail -1)"
+[[ -n "$tag" ]]
 git -C "$upstream" fetch --no-tags "$repo" "refs/tags/$tag:refs/tags/$tag"
-git -C "$upstream" rev-parse "$tag^{commit}"
+git -C "$upstream" rev-parse "refs/tags/$tag^{commit}"
 ```
 
-- 记录并同步解引用后的 commit，而不是 annotated tag object；报告目标和变化范围后直接继续，不等待确认。无法确定 tag 系列、找不到稳定 tag 或 tag 无法解析为 commit 时停止并说明原因，禁止退回到浮动分支 HEAD。
+- 记录官方标签和解引用后的完整 commit SHA，报告目标和变化范围后直接继续，不等待确认。来源不符、找不到稳定标签、获取失败或无法解析为 commit 时停止并说明原因，禁止退回本地标签、fork 或浮动分支 HEAD。
 - 若目标 SHA 与当前同步 SHA 相同，不改写 `UPSTREAM.md` 的同步日期；运行确定性审计和验证后报告已是最新版本。
 
 ### 3. 快照比较范围
@@ -87,7 +92,7 @@ git -C "$upstream" rev-parse "$tag^{commit}"
 
 ### 6. 更新来源记录
 
-- 只有 core 和全部已登记 provider 的生产源码、对应测试、生产接线都完成后，才一次性更新 `internal/protocol/cliproxy/UPSTREAM.md` 的完整 commit、标签说明和同步日期。
+- 只有 core 和全部已登记 provider 的生产源码、对应测试、生产接线都完成后，才一次性更新 `internal/protocol/cliproxy/UPSTREAM.md` 的完整 commit、官方标签和同步日期。沿用现有的 ``(official `vX.Y.Z`)`` 格式，完整验证会核对 checkout 中该标签解引用后的 commit。
 - 逐文件审完差异后，用脚本重算 core manifest 的全部 blob 行，不要手算：
 
 ```bash

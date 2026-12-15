@@ -521,21 +521,23 @@ fi
 
 module_source_path=""
 if [[ -f "$upstream_doc" ]]; then
-  if ! grep -Fq -- "- Repository: \`https://github.com/caidaoli/CLIProxyAPI\`" "$upstream_doc"; then
-    fail "UPSTREAM.md repository is missing or unexpected"
+  repository="$(sed -nE 's#^- Repository: `([^`]+)`$#\1#p' "$upstream_doc")"
+  if [[ "$repository" != https://github.com/router-for-me/CLIProxyAPI ]]; then
+    fail "UPSTREAM.md must name the official router-for-me/CLIProxyAPI repository"
   fi
   module_source_path="$(sed -nE 's#^- Module source path: `([^`]+)`$#\1#p' "$upstream_doc")"
   if [[ ! "$module_source_path" =~ ^github\.com/router-for-me/CLIProxyAPI/v[0-9]+$ ]]; then
     fail "UPSTREAM.md module source path is missing or unexpected"
   fi
 
-  commit_count="$(grep -Ec "^- Last synchronized commit: \`[0-9a-f]{40}\`" "$upstream_doc" || true)"
-  commit_line="$(grep -E "^- Last synchronized commit: \`[0-9a-f]{40}\`" "$upstream_doc" || true)"
-  if [[ "$commit_count" != "1" ]]; then
-    fail "UPSTREAM.md must record one full 40-character commit SHA"
-    synchronized_commit=""
+  commit_line="$(grep -F -- '- Last synchronized commit:' "$upstream_doc" || true)"
+  release_pattern='^- Last synchronized commit: `([0-9a-f]{40})` \(official `(v[0-9]+\.[0-9]+\.[0-9]+)`\)$'
+  if [[ "$commit_line" =~ $release_pattern ]]; then
+    synchronized_commit="${BASH_REMATCH[1]}"
+    synchronized_tag="${BASH_REMATCH[2]}"
   else
-    synchronized_commit="$(printf '%s\n' "$commit_line" | sed -E "s/.*\`([0-9a-f]{40})\`.*/\\1/")"
+    fail "UPSTREAM.md must record one full commit SHA and its official vX.Y.Z tag"
+    synchronized_commit=""
   fi
 
   date_count="$(grep -Ec "^- Synchronized at: \`[0-9]{4}-[0-9]{2}-[0-9]{2}\`$" "$upstream_doc" || true)"
@@ -611,6 +613,9 @@ if [[ -n "$upstream_repo" ]]; then
   elif ! git -C "$upstream_repo" cat-file -e "${synchronized_commit}^{commit}" 2>/dev/null; then
     fail "recorded commit $synchronized_commit is absent from $upstream_repo"
   elif [[ -n "$provider_test_lister_bin" ]]; then
+    if ((require_providers)) && [[ "$(git -C "$upstream_repo" rev-parse --verify "refs/tags/$synchronized_tag^{commit}")" != "$synchronized_commit" ]]; then
+      fail "upstream tag $synchronized_tag does not resolve to $synchronized_commit"
+    fi
     upstream_module_path="$(git -C "$upstream_repo" show "${synchronized_commit}:go.mod" | awk '$1 == "module" { print $2 }')"
     if [[ "$module_source_path" != "$upstream_module_path" ]]; then
       fail "UPSTREAM.md module source path differs from the recorded commit: expected $upstream_module_path"

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -8,12 +9,30 @@ import (
 	"ccLoad/internal/protocol/cliproxy/util"
 )
 
+type claudeTopLevelSystemItemsContextKey struct{}
+
+// WithClaudeTopLevelSystemItems pins system placement for one translated request.
+func WithClaudeTopLevelSystemItems(ctx context.Context, topLevel bool) context.Context {
+	return context.WithValue(ctx, claudeTopLevelSystemItemsContextKey{}, topLevel)
+}
+
+// ClaudeTopLevelSystemItemsFor returns the pinned placement or uses the
+// destination model's support for mid-conversation system turns.
+func ClaudeTopLevelSystemItemsFor(ctx context.Context, modelName string) bool {
+	if topLevel, ok := ctx.Value(claudeTopLevelSystemItemsContextKey{}).(bool); ok {
+		return topLevel
+	}
+	return util.IsClaudeLegacySystemReminderModel(modelName)
+}
+
 // ClaudeMessageAccumulator groups consecutive Claude messages by role.
 type ClaudeMessageAccumulator struct {
-	messages     [][]byte
-	role         string
-	content      [][]byte
-	toolUseParts [][]byte
+	messages           [][]byte
+	role               string
+	content            [][]byte
+	toolUseParts       [][]byte
+	pendingSystemTurns [][][]byte
+	leftoverSystem     [][]byte
 }
 
 // NewClaudeMessageAccumulator creates an accumulator sized for the expected messages.
@@ -67,6 +86,14 @@ func (a *ClaudeMessageAccumulator) Flush() {
 		_ = messageDoc.Set("role", a.role)
 		_ = messageDoc.SetRawBytes("content", JoinRawArray(parts))
 		a.messages = append(a.messages, messageDoc.Bytes())
+		if a.role == "user" {
+			for _, blocks := range a.pendingSystemTurns {
+				systemDoc := ojson.NewDoc([]byte(`{"role":"system","content":[]}`))
+				_ = systemDoc.SetRawBytes("content", JoinRawArray(blocks))
+				a.messages = append(a.messages, systemDoc.Bytes())
+			}
+			a.pendingSystemTurns = nil
+		}
 	}
 	a.role = ""
 	a.content = nil
@@ -76,7 +103,25 @@ func (a *ClaudeMessageAccumulator) Flush() {
 // Messages flushes the final turn and returns all accumulated messages.
 func (a *ClaudeMessageAccumulator) Messages() [][]byte {
 	a.Flush()
+	for _, blocks := range a.pendingSystemTurns {
+		a.leftoverSystem = append(a.leftoverSystem, blocks...)
+	}
+	a.pendingSystemTurns = nil
 	return a.messages
+}
+
+// QueueSystemTurn takes ownership of the system message's blocks and emits
+// the turn after the current or next complete user turn.
+func (a *ClaudeMessageAccumulator) QueueSystemTurn(blocks [][]byte) {
+	if len(blocks) > 0 {
+		a.pendingSystemTurns = append(a.pendingSystemTurns, blocks)
+	}
+}
+
+// UnemittedSystemBlocks returns blocks with no eligible user turn after
+// Messages. Callers can preserve those instructions in the top-level system.
+func (a *ClaudeMessageAccumulator) UnemittedSystemBlocks() [][]byte {
+	return a.leftoverSystem
 }
 
 // AlignClaudeToolResults orders tool_result blocks by the preceding tool_use IDs,

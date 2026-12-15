@@ -504,13 +504,8 @@ func finalizeAnthropicClaudeCodeMessagesBodyForCaller(
 		messagePrefixCount = len(prefix)
 	}
 
-	tools := gjson.GetBytes(body, "tools")
-	if !tools.IsArray() {
+	if !gjson.GetBytes(body, "tools").IsArray() {
 		body = setJSONRaw(body, "tools", "[]")
-		tools = gjson.GetBytes(body, "tools")
-	}
-	if jsonMemberCount(tools) == 0 {
-		body = deleteJSONPath(body, "tool_choice")
 	}
 	body, err := injectAnthropicClaudeCodeMetadata(body, cfg, apiKey, headers)
 	if err != nil {
@@ -2630,8 +2625,15 @@ func applyAnthropicFirstPartyTransportHeaders(req *http.Request) {
  * @note 先于渠道 HeaderRules 执行。自定义网关、探针和标题 helper 沿用各自的头。
  */
 func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, incoming http.Header, callerWire anthropicCallerWire) {
-	if !isOfficialAnthropicURL(req.URL) || gjson.GetBytes(body, "max_tokens").Int() == 1 ||
-		anthropicIsTitleHelperRequest(body) || callerWire.haikuHelper != anthropicHaikuHelperNone {
+	if !isOfficialAnthropicURL(req.URL) {
+		return
+	}
+	inline := !callerWire.nativeClaudeCode && hasAnthropicInlineTools(body)
+	if gjson.GetBytes(body, "max_tokens").Int() == 1 || anthropicIsTitleHelperRequest(body) || callerWire.haikuHelper != anthropicHaikuHelperNone {
+		if inline {
+			injectAnthropicBetaFlag(req, anthropicToolChangesBeta)
+			injectAnthropicBetaFlag(req, anthropicInlineToolsBeta)
+		}
 		return
 	}
 	subagent := callerWire.nativeClaudeCode && anthropicIsSubagentRequest(incoming, body)
@@ -2659,6 +2661,9 @@ func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, inc
 	modelName := anthropicCanonicalModelName(jsonStringValue(gjson.GetBytes(body, "model")))
 	progress := anthropicModelPreservesThinking(modelName) || anthropicModelMatchesFamily(modelName, "claude-sonnet-5")
 	tokens := []string{"tool-provenance-2026-10-26"}
+	if inline {
+		tokens = append(tokens, anthropicToolChangesBeta, anthropicInlineToolsBeta)
+	}
 	if callerWire.nativeClaudeCode {
 		tokens = append(tokens, "prompt-caching-scope-2026-01-05")
 		if !cliproxyutil.IsClaudeLegacySystemReminderModel(modelName) &&
@@ -2714,6 +2719,7 @@ func insertAnthropicFirstPartyBeta(betas []string, token string) []string {
 		"claude-code-20250219", "oauth-2025-04-20", "context-1m-2025-08-07", "interleaved-thinking-2025-05-14",
 		"redact-thinking-2026-02-12", "context-management-2025-06-27", "prompt-caching-scope-2026-01-05",
 		"mid-conversation-system-2026-04-07", "per-turn-control-2026-07-01", "timing-2026-09-09",
+		anthropicToolChangesBeta, anthropicInlineToolsBeta,
 		"tool-provenance-2026-10-26", "thinking-token-count-2026-05-13", "advanced-tool-use-2025-11-20",
 		"mid-conversation-system-clear-at-2026-08-21", "effort-2025-11-24", "thinking-binding-controls-2026-08-01",
 		"thinking-display-updates-2026-08-18", "fast-mode-2026-02-01", "extended-cache-ttl-2025-04-11",

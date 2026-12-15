@@ -35,7 +35,7 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 
 }
 
-// convertOpenAIRequestToCodex also reports a file or audio part Responses cannot
+// convertOpenAIRequestToCodex also reports a file, audio or video part Responses cannot
 // receive when it leaves a user turn with nothing to send.
 func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
 	rawJSON := inputRawJSON
@@ -345,6 +345,10 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 								} else {
 									drops.Drop(t)
 								}
+							}
+						case "video_url":
+							if role == "user" {
+								drops.Drop(t)
 							}
 						}
 					}

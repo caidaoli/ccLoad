@@ -72,33 +72,36 @@ func isAnthropicClientToolDeclaration(tool gjson.Result) bool {
 	return tool.IsObject() && (!toolType.Exists() || jsonStringValue(toolType) == "custom")
 }
 
-// aliasAnthropicMCPToolNames 给 tools 中每个客户端工具分配 MCP 别名，并改写 tool_choice
-// 与 messages 里引用这些工具的块；已是合法 MCP 名的工具透传。type=custom 一并去掉：
-// Claude Code 的 MCP 工具声明不带 type。
+/**
+ * @brief 为顶层和会话中途的客户端工具分配 MCP 别名，并同步改写工具选择和历史引用。
+ * @param body Anthropic 请求正文。
+ * @param secret 渠道与账号共享的稳定密钥。
+ * @return 按 Claude Code 形态改写的请求，已存在的 MCP 名和服务端工具名保持原样。
+ * @return 本次响应的别名还原表，无需还原时为 nil。
+ */
 func aliasAnthropicMCPToolNames(body []byte, secret string) ([]byte, anthropicMCPToolAliases) {
-	tools := gjson.GetBytes(body, "tools")
-	if !tools.IsArray() || len(anthropicMCPAliasWords) == 0 {
+	tools := anthropicToolDeclarations(body)
+	if len(tools) == 0 || len(anthropicMCPAliasWords) == 0 {
 		return body, nil
 	}
 	reserved := make(map[string]bool)
 	protected := make(map[string]bool)
-	tools.ForEach(func(_, tool gjson.Result) bool {
+	for _, declaration := range tools {
+		tool := declaration.tool
 		name := jsonStringValue(tool.Get("name"))
 		reserved[name] = true
 		if !isAnthropicClientToolDeclaration(tool) {
 			protected[name] = true
 		}
-		return true
-	})
+	}
 
 	server := anthropicMCPAliasServer(secret)
 	forward := make(map[string]string)
 	var edits []jsonValueEdit
-	index := -1
-	tools.ForEach(func(_, tool gjson.Result) bool {
-		index++
+	for _, declaration := range tools {
+		path, tool := declaration.path, declaration.tool
 		if !isAnthropicClientToolDeclaration(tool) {
-			return true
+			continue
 		}
 		nameResult := tool.Get("name")
 		name := jsonStringValue(nameResult)
@@ -111,7 +114,6 @@ func aliasAnthropicMCPToolNames(body []byte, secret string) ([]byte, anthropicMC
 				log.Printf("[WARN] Anthropic MCP 工具别名已耗尽，保留原名: %q", name)
 			}
 		}
-		path := "tools." + strconv.Itoa(index)
 		if tool.Get("type").Exists() {
 			raw := deleteJSONPath([]byte(tool.Raw), "type")
 			if aliased {
@@ -121,8 +123,7 @@ func aliasAnthropicMCPToolNames(body []byte, secret string) ([]byte, anthropicMC
 		} else if aliased {
 			edits = append(edits, jsonValueEdit{path: path + ".name", value: nameResult, raw: jsonEscapedString(alias)})
 		}
-		return true
-	})
+	}
 	if len(edits) == 0 {
 		return body, nil
 	}

@@ -1028,7 +1028,7 @@ func streamChatNativeWithFirstContent(c *gin.Context, body io.Reader, onFirstCon
 func streamChatTranslated(c *gin.Context, resp *http.Response, requestPlan *channelTestRequestPlan, testReq *testutil.TestChannelRequest, s *Server, onFirstContent func(), sr *chatStreamResult) error {
 	var state any
 	frontendState := &thinktag.Parser{}
-	ctx := c.Request.Context()
+	ctx := requestPlan.anthropicTranslation.apply(c.Request.Context())
 	requestPlan.debugCapture.captureTranslatedResponseMeta(resp.StatusCode, resp.Header)
 
 	src := resp.Body

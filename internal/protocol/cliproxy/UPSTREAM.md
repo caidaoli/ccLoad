@@ -1,11 +1,9 @@
 # CLIProxyAPI translator provenance
 
-- Repository: `https://github.com/caidaoli/CLIProxyAPI`
+- Repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `60c4f9a7395c20c140d244740a766158137efbae` (official `v8.1.23`)
-- Snapshot target repository: `https://github.com/router-for-me/CLIProxyAPI`
-- Stable fork tag series: `fork/v` (no new fork release is claimed)
-- Synchronized at: `2026-12-13`
+- Last synchronized commit: `466d4c96b57575601b078317a09e5ee12a142f54` (official `v8.1.27`)
+- Synchronized at: `2026-12-15`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -23,6 +21,15 @@ verification compares the previous immutable commit with the commit above and
 fails on every unclassified or unstamped core change. The manifest deliberately
 does not carry a second commit or date; the previous commit is anchored to the
 version of this file stored in Git `HEAD` before the synchronization edits.
+
+## Core snapshot
+
+The four-protocol snapshot maps `internal/translator` to
+`internal/protocol/cliproxy`. Pure helpers from `internal/signature`,
+`internal/thinking`, `internal/util` and `internal/client/codex/apply-patch`
+live under `signature`, `thinking`, `util` and `applypatch` respectively.
+The synchronized delta includes nine sources and seven tests. The dynamic
+Claude Chat registration and two OpenAI Interactions files remain excluded.
 
 ## Maintained integration differences
 
@@ -86,6 +93,11 @@ paid-credit admission remain per channel and credential.
 - Local catalog entries preserve configured models and describe the app's
   supported single-segment output, thinking capabilities and media types.
   Routing and account entitlement remain app concerns.
+- Codex reasoning modes stay distinct from ordered effort levels. The app
+  applies client version limits and leaves active Persistent requests alone.
+  Vertex argument streaming remains opt-in through native requests or channel
+  body rules. Interrupted calls fail explicitly and late signatures retain
+  their standalone carrier when the adjacent call cannot be identified.
 
 ## Provider adapter snapshot
 
@@ -106,26 +118,75 @@ Antigravity is the first eligible provider adapter:
 
 ## Runtime review
 
-The official `v8.1.22..v8.1.23` interval contains three non-merge commits.
-One runtime change was ported, one was covered and one was inapplicable.
-There are no rejected or deferred ports.
+The official `v8.1.23..v8.1.27` interval has 48 non-merge commits. Two
+documentation commits and one Git store test are outside the review scope.
+Of the 45 runtime commits, seven were ported, eight were covered, 29 were
+inapplicable and one conflicted with a local contract. No ports are pending.
 
-- Ported `d059100f2`. The embedded registry separates Codex modes from
-  ordered levels. `internal/app/proxy_codex_models.go` intersects route
-  capabilities, applies client version limits and supplies the GPT-6.3 Astra
-  budget and instructions. Native Responses already preserves `disabled` in
-  both baseline and configuration updates. `reasoning_state.go` skips
-  automatic effort decisions for active Persistent requests. Local unknown
-  effort passthrough and the existing web-search capability remain intact.
-- Covered `60c4f9a73`. Vertex argument streaming is opt-in via native
-  requests or explicit channel body rules, verified in `vertex_wire_test.go`.
-  The upstream credential switch and its protocol-specific filtering have
-  no equivalent configuration here. The conversion snapshot now handles
-  array appends and parallel argument fragments. An interrupted call still
-  fails explicitly. Late signatures that cannot be attached to an adjacent
-  call use the existing standalone carrier to prevent incorrect replay.
-- Inapplicable `4cadbf1e4`. ccLoad has no per-model Vertex API key YAML
-  context-length setting. Model windows continue to use the app catalog.
+### Ported
+
+- `ce9abb592` preserves the cached prompt prefix for Chat-to-Claude system
+  and developer turns in `claude/openai/chat-completions`. The app selects
+  top-level placement for OpenCode and Z.ai in `anthropic_request.go`.
+- `4f105a70e` keeps eligible Responses tools at their point of introduction
+  in `claude/openai/responses`. The request and JSON/SSE response converters
+  share the same policy. `anthropic_wire.go` adds the two required first-party
+  betas. Ineligible models, gateways and header rules that remove a required
+  beta use top-level tools. Tool choice and OAuth aliases cover both locations.
+- `1d54b2d58` preserves grammar hints when a custom tool needs a function
+  bridge. `internal/app/proxy_codex_models.go` exposes native grammar support
+  to Pi only when every route for a model supports it.
+- `4c9f73cde` intersects declared audio input support across the same
+  model's actual routes in `proxy_codex_models.go`, including aliases.
+- `3401d71e7` converts inline audio into a sibling `audio_url` for ChatGPT
+  Codex OAuth HTTP, compact and WebSocket payloads in `codex_input_audio.go`.
+  API-key requests keep their existing representation.
+- `99df9c6de` resolves bare Gemini family IDs against the authorized AICode
+  catalog in `internal/antigravityauth/aicode_catalog.go` and selects the
+  matching experience in `internal/app/antigravity_aicode.go`. Exact IDs
+  win. Cloud Code v1internal retains channel-selected model bindings.
+- `78cea79d3` updates the Hub fallback in `internal/antigravityauth/service.go`
+  to 2.40.0 with changelist 1042482837.
+
+### Covered
+
+- `57bf18124` and `f01bcc8f7` use the existing Claude wire gzip policy
+  in `anthropic_wire.go` and injected xAI login client in
+  `internal/xaiauth/service.go`, respectively.
+- `9a737bfa4` and `38397e40c` correspond to Codex HTTP and prompt-cache
+  normalization in `codex_wire.go` and authoritative refresh persistence
+  in `codex_credentials.go` and `internal/storage/sql/codex_refresh_journal.go`.
+- `c3c60b9d6` and `5fb04c4c1` are covered by ccLoad's failure classification,
+  per-key cooldowns, selection and session affinity in `internal/cooldown`,
+  `key_selector.go` and `session_affinity.go`.
+- `762ad7c36` and `8c4728797` match the existing GPT-5.5 catalog without
+  audio and the absence of automatic image-tool insertion for Muse.
+
+### Inapplicable
+
+- 13 upstream SDK exports, file credential handling, OAuth helpers and
+  configuration refactors (`4c365e1bd`, `5a7c4a436`, `4481f7901`, `0b7bcbd21`,
+  `677f175aa`, `e9a10936b`, `4fe407069`, `5446ef0d5`, `6544ed867`, `51ed56021`,
+  `bfb0697f7`, `2c267f3e0`, `599adaa53`). ccLoad owns channel configuration,
+  SQL credential storage and OAuth grants.
+- Five management, YAML, plugin, Docker and benchmark changes
+  (`26179c491`, `b3849b339`, `cc6a59b37`, `2966ab11c`, `29d894c63`).
+- Three Devin and Meta changes (`f087ce0c8`, `22b2f790b`, `b1230f96e`).
+- Three opt-in HTTP-to-WebSocket changes (`ad0d73a23`, `9316c9a2f`,
+  `39c5cfcec`). Native downstream WebSocket sessions already propagate
+  cancellation in `proxy_responses_websocket.go`.
+- Three Home and SDK credential-feedback changes (`283de4e64`, `a3055755c`,
+  `d48653e10`). ccLoad has no shared Home feedback or restored SDK model states.
+- Two SDK-specific error policies (`47db84b61`, `7936d66dc`). The aggregate
+  auth selection error and request-scoped 403 continue rules have no local
+  equivalent. Existing validation and account-denial handling stays in effect.
+
+### Rejected
+
+- `19e651fa5` would reject an entire Chat-to-Codex request for any video
+  part. `codex/openai/chat-completions/codex_openai_request.go` applies
+  the Registry's user-turn rule instead. A video-only user turn fails
+  conversion, while a mixed turn keeps its representable content.
 
 ## Synchronized tests
 

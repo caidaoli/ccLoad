@@ -138,6 +138,8 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 
 要让单个 Antigravity 渠道使用 AICode v1alpha，在该渠道的 Gemini 上游 URL 填 `https://aicode.googleapis.com`。全局 `ANTIGRAVITY_URL` 非空时优先于渠道 URL。个人账号须通过 Google 的付费许可检查。企业账号使用 `https://businessaicode.googleapis.com`，导入的凭据须包含 `quota_project` 和 `auth_mode`（`business_licensed_enterprise` 或 `business_agent_platform_paygo`）。在渠道页面获取模型，从该账号的目录中选择。若 Google 拒绝 `auth/aicode`，请用同一 OAuth 客户端重新授权该渠道。首段使用仅限 AICode 的令牌；Google 要求续接时，ccLoad 用同一账号访问 Cloud Code。额度查询也走 Cloud Code。
 
+AICode 渠道可以选择 Gemini 家族名，让 ccLoad 按请求的 `thinkingLevel` 选择账号可用的变体。账号目录有完全匹配的模型 ID 时优先使用该模型。要固定变体，直接选择具体 ID。账号缺少该变体时，请求会失败。
+
 `request_body_memory_budget_bytes` 由所有进行中的 HTTP 代理请求共用，计入保留至 handler 完成的正文缓冲、读取扩容瞬间的新旧缓冲，以及按请求内容编码预留的解码工作区。预算不足返回 HTTP 503 和 `Retry-After: 1`；单请求体积超限仍返回 413。即使未超过单请求上限，请求仍可能超过共享预算。默认 512 MiB 可按部署内存调整。该预算不含协议改写、响应或 WebSocket 会话记录（已有独立预算），也不是进程总堆内存上限。
 
 分协议超时按“实际转发到的上游协议”生效：协议转换后转发到 OpenAI，就读取 `openai_*_timeout`；对应值为 `0` 时回退全局超时。

@@ -180,18 +180,19 @@ func (s *Server) HandleChannelWebsocketProbe(c *gin.Context) {
  * @brief 保存单次渠道测试中选定的客户端和上游请求参数，供 HTTP 与流式入口共用。
  */
 type channelTestRequestPlan struct {
-	clientProtocol    string
-	upstreamProtocol  string
-	upstreamStreaming bool
-	codeBuddyOAuth    bool
-	openCodeFree      bool
-	apiKey            string
-	xaiOAuth          bool
-	xaiConversationID string
-	clientTester      testutil.ChannelTester
-	clientURL         string
-	clientHeaders     http.Header
-	fullURL           string
+	anthropicTranslation anthropicTranslationPolicy ///< 响应回译沿用请求的 Claude 工具与系统项策略。
+	clientProtocol       string
+	upstreamProtocol     string
+	upstreamStreaming    bool
+	codeBuddyOAuth       bool
+	openCodeFree         bool
+	apiKey               string
+	xaiOAuth             bool
+	xaiConversationID    string
+	clientTester         testutil.ChannelTester
+	clientURL            string
+	clientHeaders        http.Header
+	fullURL              string
 	// endpointPath 是下游端点路径，协议族判定一律用它，不能用 fullURL 的完整
 	// 路径——渠道基础 URL 带子路径时两者不等，见 downstreamEndpointPath。
 	endpointPath              string
@@ -700,10 +701,9 @@ func (s *Server) buildChannelTestRequestPlan(
 			transformPlan.Streaming,
 		)
 	} else {
-		transformPlan.TranslatedBody = preserveResponsesTopLevelSystemItems(
-			cfgForBuild, upstreamURL, transformPlan.ClientProtocol, transformPlan.UpstreamProtocol, transformPlan.TranslatedBody,
-		)
-		translatedBody, err = s.protocolRegistry.TranslateRequest(
+		plan.anthropicTranslation = anthropicTranslationFor(cfgForBuild, upstreamURL, transformPlan)
+		translatedBody, err = s.protocolRegistry.TranslateRequestWithContext(
+			plan.anthropicTranslation.apply(context.Background()),
 			transformPlan.ClientProtocol,
 			transformPlan.UpstreamProtocol,
 			transformPlan.RequestModel(),
@@ -2456,7 +2456,7 @@ func (s *Server) parseTestNonStreamResponse(
 		}
 		if (requestPlan.clientProtocol != requestPlan.upstreamProtocol || requestPlan.antigravityOAuth) && len(bodyBytes) > 0 {
 			translatedBody, translateErr := s.protocolRegistry.TranslateResponseNonStream(
-				ctx,
+				requestPlan.anthropicTranslation.apply(ctx),
 				protocol.Protocol(requestPlan.upstreamProtocol),
 				protocol.Protocol(requestPlan.clientProtocol),
 				testReq.Model,
@@ -2965,6 +2965,7 @@ func (s *Server) parseTestTranslatedSSEResponse(
 	result map[string]any,
 ) map[string]any {
 	recorder := httptest.NewRecorder()
+	ctx = requestPlan.anthropicTranslation.apply(ctx)
 	translatedWriter := http.ResponseWriter(recorder)
 	if requestPlan.debugCapture != nil {
 		translatedWriter = requestPlan.debugCapture.wrapTranslatedResponseWriter(recorder)

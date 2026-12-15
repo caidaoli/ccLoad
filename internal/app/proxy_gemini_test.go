@@ -238,6 +238,28 @@ func TestProxyGemini_CodexModelsReasoningModes(t *testing.T) {
 		}
 		return serveHTTP(t, router, req)
 	}
+	t.Run("input capabilities across routes", func(t *testing.T) {
+		for _, version := range []string{"pi", "0.177.0"} {
+			response := request(t, version, "")
+			var catalog struct {
+				Models []struct {
+					Slug    string   `json:"slug"`
+					Grammar *bool    `json:"supports_openai_grammar_tools"`
+					Input   []string `json:"input_modalities"`
+				} `json:"models"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil || len(catalog.Models) == 0 {
+				t.Fatalf("catalog: %s, err=%v", response.Body, err)
+			}
+			for _, entry := range catalog.Models {
+				audio := slices.Contains([]string{"gpt-6.3-astra", "native-alias", "pro-astra-alias", "public-api-alias"}, entry.Slug)
+				grammar := entry.Slug != "mixed-protocol-alias" && entry.Slug != "undeclared-alias" && entry.Slug != "gpt-4o"
+				if slices.Contains(entry.Input, "audio") != audio || (entry.Grammar != nil) != (version == "pi") || (entry.Grammar != nil && *entry.Grammar != grammar) {
+					t.Errorf("version=%s model=%+v, want audio=%v grammar=%v", version, entry, audio, grammar)
+				}
+			}
+		}
+	})
 	t.Run("ETag", func(t *testing.T) {
 		before := request(t, "0.176.9", "")
 		etag := before.Header().Get("ETag")

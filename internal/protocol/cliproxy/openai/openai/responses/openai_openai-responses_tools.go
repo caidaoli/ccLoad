@@ -7,6 +7,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 
 	applypatch "ccLoad/internal/protocol/cliproxy/applypatch"
+	"ccLoad/internal/protocol/cliproxy/util"
 )
 
 // responsesToolDeclaration is one Responses tool declaration paired with the
@@ -289,12 +290,11 @@ func convertResponsesCustomToolToOpenAIChat(tool ojson.Result, overrideName stri
 	}
 	chatTool := []byte(`{"type":"function","function":{"name":"","description":"","parameters":{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}}}`)
 	chatTool, _ = ojson.SetBytes(chatTool, "function.name", name)
-	if description := responsesToolDescription(tool); description != "" {
-		chatTool, _ = ojson.SetBytes(chatTool, "function.description", description)
-	}
 	if applypatch.IsCustomTool(tool) {
 		chatTool, _ = ojson.SetBytes(chatTool, "function.description", applypatch.Description(tool))
 		chatTool, _ = ojson.SetRawBytes(chatTool, "function.parameters", applypatch.Parameters())
+	} else if description := util.ResponsesCustomToolDescription(tool); description != "" {
+		chatTool, _ = ojson.SetBytes(chatTool, "function.description", description)
 	}
 	return chatTool, true
 }

@@ -69,6 +69,21 @@ func (r *Registry) RegisterStreamResponse(from, to Protocol, fn ResponseStreamTr
 
 // TranslateRequest converts one request body from a client protocol into the upstream protocol.
 func (r *Registry) TranslateRequest(from, to Protocol, model string, rawJSON []byte, stream bool) ([]byte, error) {
+	return r.TranslateRequestWithContext(context.Background(), from, to, model, rawJSON, stream)
+}
+
+/**
+ * @brief 将本次路由选定的策略传递给请求转换器。
+ * @param ctx 请求与响应共享的转换上下文。
+ * @param from 客户端协议。
+ * @param to 上游协议。
+ * @param model 实际请求模型。
+ * @param rawJSON 客户端正文。
+ * @param stream 是否请求流式响应。
+ * @return 上游正文，同协议沿用原文。
+ * @return 未注册转换器时返回查找错误，转换失败时返回 *RequestTranslationError。
+ */
+func (r *Registry) TranslateRequestWithContext(ctx context.Context, from, to Protocol, model string, rawJSON []byte, stream bool) ([]byte, error) {
 	if from == to {
 		return rawJSON, nil
 	}
@@ -76,7 +91,7 @@ func (r *Registry) TranslateRequest(from, to Protocol, model string, rawJSON []b
 	if !ok {
 		return nil, fmt.Errorf("no request transform registered: %s -> %s", from, to)
 	}
-	translated, err := fn(model, rawJSON, stream)
+	translated, err := fn(ctx, model, rawJSON, stream)
 	if err != nil {
 		return nil, &RequestTranslationError{From: from, To: to, Err: err}
 	}

@@ -38,7 +38,7 @@ func TestCodexToolSearchIsEnabledForOpenAIAndGeminiBridges(t *testing.T) {
 		]
 	}`)
 
-	translated, err := cliproxyCodexRequestToOpenAI("gpt-5.4", raw, false)
+	translated, err := cliproxyCodexRequestToOpenAI(t.Context(), "gpt-5.4", raw, false)
 	if err != nil {
 		t.Fatalf("OpenAI bridge rejected client tool_search: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestCodexToolSearchIsEnabledForOpenAIAndGeminiBridges(t *testing.T) {
 		t.Fatalf("unexpected translated search function %q: %s", got, translated)
 	}
 
-	geminiTranslated, err := cliproxyCodexRequestToGemini("gpt-5.4", raw, false)
+	geminiTranslated, err := cliproxyCodexRequestToGemini(t.Context(), "gpt-5.4", raw, false)
 	if err != nil {
 		t.Fatalf("Gemini bridge rejected client tool_search: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestCodexToolSearchIsEnabledForOpenAIAndGeminiBridges(t *testing.T) {
 	if got := gjson.GetBytes(geminiTranslated, "contents.0.parts.0.functionCall.name").String(); got != "tool_search" {
 		t.Fatalf("Gemini bridge dropped tool_search history: %s", geminiTranslated)
 	}
-	if _, err := cliproxyCodexRequestToAnthropic("gpt-5.4", raw, false); err == nil || !strings.Contains(err.Error(), "tool_search") {
+	if _, err := cliproxyCodexRequestToAnthropic(t.Context(), "gpt-5.4", raw, false); err == nil || !strings.Contains(err.Error(), "tool_search") {
 		t.Fatalf("Anthropic bridge should reject unimplemented tool_search, got %v", err)
 	}
 }
@@ -84,7 +84,7 @@ func TestCodexCompactionIsDroppedForOpenAIChatBridge(t *testing.T) {
 		]
 	}`)
 
-	translated, err := cliproxyCodexRequestToOpenAI("gpt-5.6-sol", raw, true)
+	translated, err := cliproxyCodexRequestToOpenAI(t.Context(), "gpt-5.6-sol", raw, true)
 	if err != nil {
 		t.Fatalf("OpenAI bridge rejected representable request with compaction metadata: %v", err)
 	}

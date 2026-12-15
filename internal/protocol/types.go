@@ -241,8 +241,16 @@ func (p TransformPlan) ResponseModel() string {
 	return p.ActualModel
 }
 
-// RequestTransform rewrites one client request body into the upstream protocol shape.
-type RequestTransform func(model string, rawJSON []byte, stream bool) ([]byte, error)
+/**
+ * @brief 按本次路由的能力将请求转换为上游协议。
+ * @param ctx 本次请求与响应共用的转换策略。
+ * @param model 实际上游模型。
+ * @param rawJSON 客户端请求正文。
+ * @param stream 是否请求流式响应。
+ * @return 上游协议正文。
+ * @return 请求不合法或目标协议无法表达时的转换错误。
+ */
+type RequestTransform func(ctx context.Context, model string, rawJSON []byte, stream bool) ([]byte, error)
 
 // ResponseStreamTransform rewrites one upstream streaming event into client-facing chunks.
 type ResponseStreamTransform func(ctx context.Context, model string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) ([][]byte, error)

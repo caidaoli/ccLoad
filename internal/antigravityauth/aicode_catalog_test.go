@@ -159,7 +159,7 @@ func TestServiceFetchAvailableModelsUsesScopedAICodeGrant(t *testing.T) {
 	service.DailyAPIBaseURL = AICodeAPIBaseURL
 	account := &Credential{AccessToken: "broad-token", RefreshToken: "account-grant"}
 	models, err := service.FetchAvailableModels(t.Context(), service.DailyAPIBaseURL, account)
-	if err != nil || !slices.Equal(models, []string{"flash-extra", "gemini-4-carbon-high"}) {
+	if err != nil || !slices.Equal(models, []string{"flash-extra", "gemini-4-carbon", "gemini-4-carbon-high"}) {
 		t.Fatalf("catalog = %v, err = %v", models, err)
 	}
 	project, err := service.FetchProjectID(t.Context(), account.AccessToken)
@@ -168,6 +168,32 @@ func TestServiceFetchAvailableModelsUsesScopedAICodeGrant(t *testing.T) {
 	}
 	if len(paths) != 4 {
 		t.Fatalf("requests = %v", paths)
+	}
+}
+
+/**
+ * @brief Resolve only authorized Gemini families and preserve explicitly selected variants.
+ * @param t Test context.
+ */
+func TestAICodeCatalogResolveModel(t *testing.T) {
+	catalog := AICodeCatalog{
+		Models:      []string{"gemini-a-low", "Gemini-A-High", "gemini-b", "gemini-b-high", "gemini-c-tiered", "gemini-d-high", "other-high"},
+		unavailable: map[string]struct{}{"gemini-d": {}},
+	}
+	for _, tc := range []struct{ model, level, want, suffix string }{
+		{"gemini-a", "LOW", "gemini-a-low", "low"},
+		{"gemini-a", "MEDIUM", "Gemini-A-High", "high"},
+		{"GEMINI-A", "", "Gemini-A-High", "high"},
+		{"gemini-a-low", "HIGH", "gemini-a-low", ""},
+		{"gemini-a-max", "", "", ""},
+		{"gemini-b", "HIGH", "gemini-b", ""},
+		{"gemini-c", "LOW", "gemini-c-tiered", "tiered"},
+		{"gemini-d", "HIGH", "", ""},
+		{"other", "HIGH", "", ""},
+	} {
+		if got, suffix := catalog.ResolveModel(tc.model, tc.level); got != tc.want || suffix != tc.suffix {
+			t.Errorf("ResolveModel(%q, %q) = %q, %q, want %q, %q", tc.model, tc.level, got, suffix, tc.want, tc.suffix)
+		}
 	}
 }
 

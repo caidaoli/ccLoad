@@ -300,7 +300,8 @@ func downgradeRejectedAnthropicTool(body []byte, path, message string) ([]byte, 
 				return nil, false
 			}
 		}
-		if !gjson.GetBytes(updated, "tools").Exists() || gjson.GetBytes(updated, "tool_choice.name").String() == toolName {
+		if gjson.GetBytes(updated, "tool_choice.name").String() == toolName ||
+			(!gjson.GetBytes(updated, "tools").Exists() && !hasAnthropicInlineTools(updated)) {
 			updated, err = sjson.DeleteBytes(updated, "tool_choice")
 			if err != nil {
 				return nil, false

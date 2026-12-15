@@ -43,7 +43,9 @@
 - Gemini 工具回放接受驼峰与蛇形字段混用。签名扫描跳过空别名，结果与调用按原顺序配对。
 - Responses 转 Chat、Claude、Gemini 的 JSON 和 SSE 均保留可见的拒绝说明。仅在 `output_item.done` 或终态提供的正文也要补齐，可见片段按内容索引输出并去重。兼容事件 `response.done` 按内层 `response.status` 判定终态。HTTP 聚合与 WebSocket 桥接优先采用 JSON 的 `type`，缺失时读取 SSE 的 `event:`。已输出正文后再收到上游失败时，给客户端发送对应协议的错误事件。前置索引有缺口时暂存后续片段，普通有序流即时转发。原生 Responses 继续透传。
 - Claude、Codex 转 Gemini 的工具帧即时发出，`finishReason` 只随整条响应的终态发送。Gemini、Antigravity 转 Claude 时，同一调用在后续帧补充的 `functionCall.args` 字段组成一个 JSON 对象，工具调用期间收到的签名随该块结束交付。
-- Responses 转 Claude 时，支持中途系统消息的模型将会话开始后的纯文本 system/developer 项放在下一个输出的 user／完整工具结果组之后，保留缓存前缀、内容块和 cache_control；初始 instructions、旧模型、不支持的内容及无可放置 user 回合的项保持顶层路径。模型判定由 cliproxy/util 与 app 共用；API Key Haiku 仅实际携带中途 system 时补对应 beta，OpenCode 与 Z.ai Anthropic wire 在转换前保持原顶层路径。不导入上游 executor 上下文。
+- Chat 和 Responses 转 Claude 时，支持中途系统消息的模型将会话开始后的纯文本 system/developer 项放在下一个输出的 user 或完整工具结果组之后，保留缓存前缀、内容块和 cache_control。初始指令、旧模型、不支持的内容及无可放置 user 回合的项沿用顶层路径。API Key Haiku 仅实际携带中途 system 时补对应 beta。OpenCode 与 Z.ai 在转换前指定顶层策略。参照 CLIProxyAPI `ce9abb592`。
+- Responses 转第一方 Claude 时，符合条件的历史 `additional_tools` 在原位置生成 `tool_addition`，工具声明按当时的可见范围解释。请求与 JSON、SSE 回译共享转换策略。工具搜索仍遵守已有协议限制。参照 CLIProxyAPI `4f105a70e`。
+- Responses 自定义工具桥接为函数时，将 grammar 语言和定义保留在描述中，`apply_patch` 保持原有参数和补丁内容。参照 CLIProxyAPI `1d54b2d58`。
 - Responses 并行工具结果之间的 developer/system 提醒不能拆散同一批结果；按 call_id 恢复调用顺序并保留图片附件，提醒放到结果组之后；不得跨越真实 user/assistant 回合、新工具调用或 reasoning 边界收集结果，也不得把孤立结果跨提醒搬移。
 - Gemini 工具参数转换为 JSON Schema 时，将 minLength/maxLength、minItems/maxItems、minProperties/maxProperties 的规范非负整数字符串转为 JSON 数字。转 Claude、Codex 或 OpenAI Chat 时，将 Schema 节点的字符串 `type` 转为小写，将 protobuf 数字类型 1–7 转为对应的 JSON Schema 类型名，保留联合类型数组、布尔子模式、名为 `type` 的属性及 const、default、enum、examples 和扩展元数据中的字面值。普通 Gemini 同协议请求仍遵循原样透传契约。
 - 清理 Gemini 工具 Schema 时去掉子模式中字符串 `required` 数组的重复名称，保留首次出现顺序和实例数据。

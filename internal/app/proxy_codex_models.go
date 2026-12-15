@@ -39,6 +39,8 @@ var (
  * @brief 一个公开 Responses 模型的路由元数据。
  */
 type codexModelMetadata struct {
+	audioInput       bool            ///< 所有候选路由都声明音频输入。
+	grammarTools     bool            ///< 所有候选均能原生处理自定义语法工具。
 	serviceTiers     json.RawMessage ///< 路由声明的服务等级，未知时为 nil。
 	contextWindow    int             ///< 所有候选路由共同支持的上下文窗口，未知时为 0。
 	reasoningLevels  []string        ///< 实际路由共同可用的等级。
@@ -102,11 +104,16 @@ func (s *Server) filterCodexResponsesModels(channels []*model.Config, visibleMod
 						defaultEffort, _ = cursorCatalogValue(cursor.DefaultEfforts, cursorModel)
 					}
 					entry, seen := metadata[modelID]
+					audio, grammar := route.inputCapabilities(actualModel, cfg)
 					if !seen {
-						entry = codexModelMetadata{serviceTiers: declared, contextWindow: window, defaultEffort: defaultEffort, cursorOnly: cfg.UsesCursorOAuth()}
+						entry.audioInput, entry.grammarTools = audio, grammar
+						entry.serviceTiers, entry.contextWindow = declared, window
+						entry.defaultEffort, entry.cursorOnly = defaultEffort, cfg.UsesCursorOAuth()
 						entry.multiAgentEffort = multiAgentEffort
 						targets[modelID] = actualModel
 					} else {
+						entry.audioInput = entry.audioInput && audio
+						entry.grammarTools = entry.grammarTools && grammar
 						entry.cursorOnly = entry.cursorOnly && cfg.UsesCursorOAuth()
 						if entry.multiAgentEffort != multiAgentEffort {
 							entry.multiAgentEffort = ""
@@ -147,6 +154,36 @@ func (s *Server) filterCodexResponsesModels(channels []*model.Config, visibleMod
 type codexResponsesRoute struct {
 	url      model.ChannelURL
 	upstream protocol.Protocol
+}
+
+/**
+ * @brief 仅公布目录和实际路由都支持的输入能力。
+ * @param actualModel 解析别名后的上游模型。
+ * @param cfg 本次候选路由所属渠道。
+ * @return 该模型声明音频输入且转换链支持时为 true。
+ * @return 原生 Codex 路由匹配官方 freeform 工具模板时为 true。
+ */
+func (route codexResponsesRoute) inputCapabilities(actualModel string, cfg *model.Config) (audio, grammar bool) {
+	switch route.upstream {
+	case protocol.Codex:
+		if !cfg.UsesCodexOAuth() && cfg.GetAuthType() != model.AuthTypeAPIKey {
+			return false, false
+		}
+		// Freeform templates in the official Codex client catalog.
+		switch actualModel {
+		case "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-reserve", "gpt-6.1-terra", "gpt-6.1-sol",
+			"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review", "gpt-5.5":
+			grammar = true
+		}
+	case protocol.Gemini:
+		if cfg.UsesAntigravityOAuth() {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+	info := cliproxyregistry.LookupModelInfo(actualModel, string(route.upstream))
+	return info != nil && slices.Contains(info.InputModalities, "audio"), grammar
 }
 
 func (s *Server) codexResponsesRoutes(cfg *model.Config) []codexResponsesRoute {
@@ -285,6 +322,7 @@ func codexResponsesTextModel(modelID string) bool {
  */
 func handleListCodexModels(c *gin.Context, modelIDs []string, multiAgent bool, metadata map[string]codexModelMetadata) {
 	version := strings.TrimSpace(c.Query("client_version"))
+	pi := version == "pi"
 	if i := strings.IndexAny(version, "-+"); i >= 0 {
 		version = version[:i]
 	}
@@ -294,7 +332,11 @@ func handleListCodexModels(c *gin.Context, modelIDs []string, multiAgent bool, m
 	persistent := !valid || semver.Compare(version, "v0.177.0") >= 0
 	models := make([]map[string]any, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
-		models = append(models, codexModelDescriptor(modelID, multiAgent, extended, persistent, metadata[modelID]))
+		entry := codexModelDescriptor(modelID, multiAgent, extended, persistent, metadata[modelID])
+		if pi {
+			entry["supports_openai_grammar_tools"] = metadata[modelID].grammarTools
+		}
+		models = append(models, entry)
 	}
 	body, err := json.Marshal(struct {
 		Models []map[string]any `json:"models"`
@@ -367,6 +409,9 @@ func codexModelDescriptor(modelID string, multiAgent, extended, persistent bool,
 	inputModalities := []string{"text"}
 	if supportsImage {
 		inputModalities = append(inputModalities, "image")
+	}
+	if metadata.audioInput {
+		inputModalities = append(inputModalities, "audio")
 	}
 	messages := map[string]any{
 		"instructions_template":  "You are a coding assistant. Follow the user's instructions and any applicable repository guidance.",

@@ -32,9 +32,90 @@ const (
  * @brief Account-authorized AICode model IDs and their explicit agent experience mappings.
  */
 type AICodeCatalog struct {
-	Models      []string          ///< Exact upstream model identifiers.
-	Experiences map[string]string ///< Agent experience by normalized model ID.
-	UserTier    string            ///< Verified consumer license tier; empty on business routes.
+	Models      []string            ///< Exact upstream model identifiers.
+	Experiences map[string]string   ///< Agent experience by normalized model ID.
+	UserTier    string              ///< Verified consumer license tier; empty on business routes.
+	unavailable map[string]struct{} ///< Explicitly restricted model identifiers.
+}
+
+/**
+ * @brief Preference order when the account lacks the requested thinking variant.
+ */
+var geminiFamilyVariants = [...]string{"high", "medium", "xhigh", "low", "max", "minimal", "tiered"}
+
+/**
+ * @brief Resolve a model using only the current account's AICode catalog.
+ * @param modelID Upstream model selected by the channel.
+ * @param thinkingLevel Normalized v1alpha level supplied by the prepared request, or empty.
+ * @return Exact authorized catalog ID, or empty if this account has no eligible model.
+ * @return Variant suffix if a missing Gemini family ID was resolved, otherwise empty.
+ */
+func (c AICodeCatalog) ResolveModel(modelID, thinkingLevel string) (string, string) {
+	modelID = strings.ToLower(strings.TrimSpace(modelID))
+	lookup := func(target string) string {
+		if idx := slices.IndexFunc(c.Models, func(id string) bool { return strings.EqualFold(id, target) }); idx >= 0 {
+			return c.Models[idx]
+		}
+		return ""
+	}
+	if id := lookup(modelID); id != "" {
+		return id, ""
+	}
+	if _, blocked := c.unavailable[modelID]; blocked {
+		return "", ""
+	}
+	if !strings.HasPrefix(modelID, "gemini-") || modelID == "gemini-" || geminiVariantFamily(modelID) != "" {
+		return "", ""
+	}
+	if level := strings.ToLower(thinkingLevel); level != "" {
+		if id := lookup(modelID + "-" + level); id != "" {
+			return id, level
+		}
+	}
+	for _, variant := range geminiFamilyVariants {
+		if id := lookup(modelID + "-" + variant); id != "" {
+			return id, variant
+		}
+	}
+	return "", ""
+}
+
+/**
+ * @brief Find the family of a concrete Gemini thinking variant.
+ * @param modelID Lowercase model ID.
+ * @return Family without the recognized suffix, or empty.
+ */
+func geminiVariantFamily(modelID string) string {
+	sep := strings.LastIndexByte(modelID, '-')
+	if sep <= len("gemini-") || !strings.HasPrefix(modelID, "gemini-") {
+		return ""
+	}
+	family, suffix := modelID[:sep], modelID[sep+1:]
+	if !slices.Contains(geminiFamilyVariants[:], suffix) {
+		return ""
+	}
+	return family
+}
+
+/**
+ * @brief Generate selectable family IDs backed by concrete available models.
+ * @return Sorted model IDs for discovery, including resolvable family names.
+ */
+func (c AICodeCatalog) availableModelIDs() []string {
+	modelIDs := make(map[string]string, len(c.Models))
+	for _, id := range c.Models {
+		modelIDs[strings.ToLower(id)] = id
+	}
+	for _, modelID := range c.Models {
+		family := geminiVariantFamily(strings.ToLower(modelID))
+		if family == "" || modelIDs[family] != "" || geminiVariantFamily(family) != "" {
+			continue
+		}
+		if _, blocked := c.unavailable[family]; !blocked {
+			modelIDs[family] = family
+		}
+	}
+	return slices.Sorted(maps.Values(modelIDs))
 }
 
 /**
@@ -434,7 +515,7 @@ func parseAICodeCatalog(body []byte) (AICodeCatalog, error) {
 	if len(modelExperiences) == 0 {
 		return AICodeCatalog{}, errors.New("aicode: model catalog has no authorized agent experience")
 	}
-	return AICodeCatalog{Models: slices.Sorted(maps.Values(allowed)), Experiences: modelExperiences}, nil
+	return AICodeCatalog{Models: slices.Sorted(maps.Values(allowed)), Experiences: modelExperiences, unavailable: denied}, nil
 }
 
 /**

@@ -3539,6 +3539,101 @@ func TestProxy_AnthropicLegacyModelRejectsMidConversationSystemLocally(t *testin
 }
 
 /**
+ * @brief 验证中途工具的声明位置、beta、工具选择及 OAuth 别名往返。
+ * @param t 当前测试上下文。
+ */
+func TestProxy_ResponsesAnthropicInlineTools(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, endpoint, modelName              string
+		inline, oauth, mixed, stripBeta, probe bool
+	}{
+		{name: "first party", endpoint: "https://api.anthropic.com", modelName: "claude-opus-5-5", inline: true},
+		{name: "probe", endpoint: "https://api.anthropic.com", modelName: "claude-opus-5-5", inline: true, probe: true},
+		{name: "OAuth", endpoint: "https://api.anthropic.com", modelName: "claude-haiku-5-5", inline: true, oauth: true},
+		{name: "OAuth mixed", endpoint: "https://api.anthropic.com", modelName: "claude-haiku-5-5", inline: true, oauth: true, mixed: true},
+		{name: "beta removed", endpoint: "https://api.anthropic.com", modelName: "claude-opus-5-5", stripBeta: true},
+		{name: "gateway", endpoint: "https://gateway.example.com", modelName: "claude-opus-5-5"},
+		{name: "legacy", endpoint: "https://api.anthropic.com", modelName: "claude-sonnet-4-5"},
+		{name: "Sonnet 5", endpoint: "https://api.anthropic.com", modelName: "claude-sonnet-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := testChannel{name: "inline", upstreamProtocol: "anthropic", models: tc.modelName, apiKey: "sk-ant-test"}
+			if tc.oauth {
+				channel.authType = model.AuthTypeAnthropicOAuth
+				channel.oauthCredential = anthropicProxyTestCredential(t, "oauth-inline-token")
+			}
+			if tc.stripBeta {
+				channel.customRequestRules = &model.CustomRequestRules{Headers: []model.CustomHeaderRule{{
+					Name: "Anthropic-Beta", Action: model.RuleActionRemove, Value: "inline-tools-2026-09-15",
+				}}}
+			}
+			env := setupProxyTestEnv(t, []testChannel{channel}, map[int]string{0: tc.endpoint})
+			var attempts atomic.Int32
+			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				body, err := readTestUpstreamRequestBody(r)
+				if err != nil {
+					return nil, err
+				}
+				wire := gjson.ParseBytes(body)
+				addition := wire.Get(`messages.#(role=="system").content.#(type=="tool_addition").tool.definition.name`)
+				top := wire.Get(`tools.#(name=="lookup")`)
+				name := "lookup"
+				if tc.oauth {
+					name = addition.Str
+					if !strings.HasPrefix(name, "mcp__") || wire.Get("tool_choice.name").Str != name {
+						t.Errorf("tool aliases do not match: %s", body)
+					}
+					if tc.mixed && attempts.Add(1) == 1 {
+						if other := wire.Get("tools.0.name").Str; !strings.HasPrefix(other, "mcp__") || other == name {
+							t.Errorf("expected a distinct top-level alias: %s", body)
+						}
+						return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}},
+							Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"invalid_request_error","message":"tools.0.input_schema: Invalid schema"}}`))}, nil
+					}
+					if wire.Get("tools.0").Exists() {
+						t.Errorf("unexpected top-level tool after repair: %s", body)
+					}
+				}
+				if !wire.Get("tool_choice.disable_parallel_tool_use").Bool() {
+					t.Errorf("missing parallel tool restriction: %s", body)
+				}
+				if (addition.Str == name) != tc.inline || top.Exists() == tc.inline {
+					t.Errorf("unexpected tool placement: %s", body)
+				}
+				betas := strings.Split(normalizedAnthropicBetaHeader(r.Header), ",")
+				for _, beta := range []string{"mid-conversation-tool-changes-2026-07-01", "inline-tools-2026-09-15"} {
+					if slices.Contains(betas, beta) != tc.inline {
+						t.Errorf("unexpected betas: %v", betas)
+					}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"id":"msg_inline","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":%q,"input":{}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}`, name)))}, nil
+			})}
+			request := map[string]any{
+				"model":               tc.modelName,
+				"parallel_tool_calls": false,
+				"tool_choice":         map[string]any{"type": "function", "name": "lookup"},
+				"input": []any{
+					map[string]any{"role": "user", "content": "query"},
+					map[string]any{"type": "additional_tools", "tools": []any{map[string]any{"type": "function", "name": "lookup", "parameters": map[string]any{"type": "object"}}}},
+				},
+			}
+			if tc.probe {
+				request["max_output_tokens"] = 1
+			}
+			if tc.mixed {
+				request["tools"] = []any{map[string]any{"type": "function", "name": "other", "parameters": map[string]any{"type": "object"}}}
+			}
+			response := doProxyRequest(t, env.engine, "/v1/responses", request, nil)
+			if response.Code != http.StatusOK || gjson.GetBytes(response.Body.Bytes(), `output.#(type=="function_call").name`).Str != "lookup" {
+				t.Fatalf("status=%d response=%s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+/**
  * @brief 验证 Responses 中途指令在 Anthropic 真实出站保持历史缓存前缀及旧模型兼容路径。
  * @param t 当前测试上下文。
  */
@@ -25215,6 +25310,7 @@ func TestProxy_MultimodalFallbackAcrossProtocols(t *testing.T) {
  */
 func TestProxy_AntigravityAICode(t *testing.T) {
 	for _, tc := range []struct {
+		familyVariant                 bool
 		name, endpoint, multiResponse string
 		streaming, reject             bool
 		unauthorizedLeg               int
@@ -25222,6 +25318,7 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 		policyDenied, replaceAccount  bool
 	}{
 		{name: "unary", endpoint: "generateContent"},
+		{name: "account family variant", endpoint: "generateContent", familyVariant: true},
 		{name: "stream", endpoint: "streamGenerateContent", streaming: true},
 		{name: "scoped unauthorized", endpoint: "generateContent", reject: true},
 		{name: "refresh first frame of scoped leg", endpoint: "streamGenerateContent", streaming: true, unauthorizedLeg: 1},
@@ -25283,6 +25380,9 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 					out = `{"licenses":[{"userTier":"paid-tier"}]}`
 				case "/v1alpha:fetchConfig":
 					out = `{"availableExperiences":[{"name":"exp","model":{"modelId":"gemini-3-flash"},"surfaceConfig":{"clientModelEnumName":"MODEL_GOOGLE_GEMINI_2_5_PRO"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["exp"]}}}`
+					if tc.familyVariant {
+						out = strings.Replace(out, modelID, modelID+"-high", 1)
+					}
 				case "/v1alpha:" + tc.endpoint:
 					scopedAttempts++
 					wire, err := io.ReadAll(req.Body)
@@ -25296,6 +25396,9 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 					}
 					if gjson.GetBytes(wire, "request").Exists() || gjson.GetBytes(wire, "model").Exists() {
 						t.Error("v1alpha oneof/envelope conflict")
+					}
+					if tc.familyVariant && gjson.GetBytes(wire, "generationConfig.thinkingConfig.thinkingLevel").Str != "HIGH" {
+						t.Errorf("expected the granted high variant: %s", wire)
 					}
 					if scopedAttempts == 1 {
 						scopedWire = wire
@@ -25380,6 +25483,9 @@ func TestProxy_AntigravityAICode(t *testing.T) {
 			}
 			if tc.multiResponse != "" {
 				request["generationConfig"] = map[string]any{"candidateCount": 2}
+			}
+			if tc.familyVariant {
+				request["generationConfig"] = map[string]any{"thinkingConfig": map[string]any{"thinkingLevel": "LOW"}}
 			}
 			response := doProxyRequest(t, env.engine, "/v1beta/models/"+modelID+":"+tc.endpoint, request, nil)
 			mu.Lock()

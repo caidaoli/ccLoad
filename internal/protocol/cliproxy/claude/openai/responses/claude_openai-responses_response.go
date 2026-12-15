@@ -951,14 +951,24 @@ func (st *claudeToResponsesState) finalizeAssistantMessageWithStatus(status stri
 	return out
 }
 
-func newClaudeToResponsesState(requestJSON []byte, toolSearch bool) *claudeToResponsesState {
+func newClaudeToResponsesState(requestJSON []byte, toolSearch, inlineAdditionalTools bool) *claudeToResponsesState {
 	root := ojson.ParseBytes(requestJSON)
-	winners := responsesToolWinners(root, toolSearch)
+	var winners map[string]responsesToolDescriptor
+	var toolNames claudeToolNames
+	if inlineAdditionalTools {
+		descriptors := responsesToolDescriptors(root, toolSearch)
+		firstConversationIdx := responsesFirstConversationItemIndex(root)
+		winners = responsesActiveToolWinnersForRequest(root, descriptors, firstConversationIdx)
+		toolNames = buildClaudeToolNames(root, toolSearch)
+	} else {
+		winners = responsesToolWinners(root, toolSearch)
+		toolNames = buildClaudeToolNamesWithWinners(root, winners, toolSearch)
+	}
 	return &claudeToResponsesState{
 		ToolSearch:              toolSearch,
 		RequestEcho:             extractResponsesRequestEcho(root),
 		ToolWinners:             winners,
-		ToolNames:               buildClaudeToolNamesWithWinners(root, winners, toolSearch),
+		ToolNames:               toolNames,
 		ApplyPatchCalls:         make(map[string]*translatorcommon.ApplyPatchCallState),
 		FuncItemAdded:           make(map[int]bool),
 		FuncArgsSent:            make(map[int]int),
@@ -981,7 +991,7 @@ func newClaudeToResponsesState(requestJSON []byte, toolSearch bool) *claudeToRes
 // ConvertClaudeResponseToOpenAIResponses converts Claude SSE to OpenAI Responses SSE events.
 func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
-		*param = newClaudeToResponsesState(pickRequestJSON(originalRequestRawJSON, requestRawJSON), ClientToolSearchEnabledFor(ctx))
+		*param = newClaudeToResponsesState(pickRequestJSON(originalRequestRawJSON, requestRawJSON), ClientToolSearchEnabledFor(ctx), inlineAdditionalToolsFor(ctx))
 	}
 	st := (*param).(*claudeToResponsesState)
 	if st.ToolInputError() != nil || st.CompletedEmitted {
@@ -1603,7 +1613,7 @@ func buildClaudeErrorResponsesObject(root ojson.Result) []byte {
 	return errObj
 }
 
-func convertClaudeMessageToOpenAIResponsesNonStream(modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any, toolSearch bool) []byte {
+func convertClaudeMessageToOpenAIResponsesNonStream(modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any, toolSearch, inlineAdditionalTools bool) []byte {
 	root := ojson.ParseBytes(rawJSON)
 	if root.Get("type").String() != "message" || !root.Get("content").IsArray() {
 		return nil
@@ -1625,7 +1635,7 @@ func convertClaudeMessageToOpenAIResponsesNonStream(modelName string, originalRe
 	out, _ = ojson.SetBytes(out, "model", responseModel)
 
 	reqBytes := pickRequestJSON(originalRequestRawJSON, requestRawJSON)
-	st := newClaudeToResponsesState(reqBytes, toolSearch)
+	st := newClaudeToResponsesState(reqBytes, toolSearch, inlineAdditionalTools)
 	st.ResponseID = responseID
 	st.CompletedEmitted = true
 	if param != nil {
@@ -1725,7 +1735,7 @@ func convertClaudeMessageToOpenAIResponsesNonStream(modelName string, originalRe
 // ConvertClaudeResponseToOpenAIResponsesNonStream aggregates Claude SSE into a single OpenAI Responses JSON.
 func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) []byte {
 	if ojson.GetBytes(rawJSON, "type").String() == "message" {
-		return convertClaudeMessageToOpenAIResponsesNonStream(modelName, originalRequestRawJSON, requestRawJSON, rawJSON, param, ClientToolSearchEnabledFor(ctx))
+		return convertClaudeMessageToOpenAIResponsesNonStream(modelName, originalRequestRawJSON, requestRawJSON, rawJSON, param, ClientToolSearchEnabledFor(ctx), inlineAdditionalToolsFor(ctx))
 	}
 	// Aggregate Claude SSE lines into a single OpenAI Responses JSON (non-stream)
 	// We follow the same aggregation logic as the streaming variant but produce
@@ -1752,7 +1762,7 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, modelN
 	}
 
 	reqBytes := pickRequestJSON(originalRequestRawJSON, requestRawJSON)
-	st := newClaudeToResponsesState(reqBytes, ClientToolSearchEnabledFor(ctx))
+	st := newClaudeToResponsesState(reqBytes, ClientToolSearchEnabledFor(ctx), inlineAdditionalToolsFor(ctx))
 	if param != nil {
 		*param = st
 	}
