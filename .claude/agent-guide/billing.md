@@ -19,6 +19,7 @@
 - **原生决策内置价格**（2026-12-12 核对，`model_pricing_catalog.go`）。以下按每百万输入 token 计价，决策输出免费。
   - [TypeSafe Jev](https://docs.typesafe.ai/models) 1.13 和 1.14 均为 $0.042。
   - [Nace Drex](https://console.nace.ai/docs/drex/reference/pricing) 默认为 $0.04，含 `drex-latest`、[旧别名及退役 ID](https://console.nace.ai/docs/drex/reference/models)。`drex-max-finance` 以更长前缀匹配 $0.03。
+  - SubQ Snap 1.3 按常规文本输入价 $0.04 估算，输出免费。包括 `subq-snap-1.3`、`subq-snap-latest` 及已转发到 1.3 的 `subq-snap-1.2`、`subq-snap-1.1`、`subq-snap-preview`。图片输入标价为每百万 token $0.08，ccLoad 将输入统一按文本价估算，限时免费期间的实扣也可能与估算不同。[官方价格](https://subq.ai/snap) · [发布说明](https://docs.subq.ai/using-the-api/release-notes/)
   - [vLLM-SR System One](https://app.vllm-sr.ai/v1/systemone/models) 的 D3 和 Vela3 系列按[官方托管服务](https://app.vllm-sr.ai/terms)记为免费，仅限研究评估，有配额限制。
   - [Gemini Decision 1](https://aistudio.google.com/docs/pricing#gemini-decision) 付费层为 $0.10。
   - [阿里云 decision-model](https://www.alibabacloud.com/help/en/model-studio/decision-model-stable) 为 $0.042。仅精确匹配正式版模型名。合法输入用量存在且省略输出计数时仍是已知费用。

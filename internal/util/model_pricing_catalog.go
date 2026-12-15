@@ -809,6 +809,8 @@ var basePricing = map[string]ModelPricing{
 	// https://console.nace.ai/docs/drex/reference/pricing（退役 ID 按接替版本收费）
 	"drex":             {InputPrice: 0.04, OutputPrice: 0},
 	"drex-max-finance": {InputPrice: 0.03, OutputPrice: 0},
+	// https://subq.ai/snap（按常规文本输入价估算）
+	"subq-snap-1.3": {InputPrice: 0.04, OutputPrice: 0},
 	// https://app.vllm-sr.ai/terms（官方托管的研究评估 API 免费，受配额限制）
 	"vllm-sr/d3":    {InputPrice: 0, OutputPrice: 0},
 	"vllm-sr/vela3": {InputPrice: 0, OutputPrice: 0},
@@ -819,6 +821,11 @@ var basePricing = map[string]ModelPricing{
 var modelAliases = map[string]string{
 	// https://console.nace.ai/docs/drex/reference/models
 	"nacedm-latest": "drex",
+	// https://docs.subq.ai/using-the-api/release-notes/
+	"subq-snap-latest":  "subq-snap-1.3",
+	"subq-snap-1.2":     "subq-snap-1.3",
+	"subq-snap-1.1":     "subq-snap-1.3",
+	"subq-snap-preview": "subq-snap-1.3",
 
 	// Claude别名
 	"claude-sonnet-4-5-20250929": "claude-sonnet-4-5",
@@ -1087,16 +1094,25 @@ func cloneModelPricing(pricing ModelPricing) ModelPricing {
 	return pricing
 }
 
+/**
+ * @brief 为允许按前缀匹配的模型价格建立索引。
+ * @param pricing 模型价格目录。
+ * @param aliases 模型别名与价格条目的映射。
+ * @return 按首字节分组且优先匹配长前缀的索引。
+ */
 func buildPrefixBuckets(pricing map[string]ModelPricing, aliases map[string]string) map[byte][]modelPrefixMatch {
 	matches := make([]modelPrefixMatch, 0, len(pricing)+len(aliases))
 	for id := range pricing {
-		// 阿里云正式版价格仅适用于完整模型名，预览版计费规则不同。
-		if id == "decision-model" && !pricing[id].isCustom {
+		// 阿里云正式版与 SubQ Snap 1.3 的内置价格适用于明确登记的模型名。
+		if (id == "decision-model" || id == "subq-snap-1.3") && !pricing[id].isCustom {
 			continue
 		}
 		matches = append(matches, modelPrefixMatch{prefix: id, target: id})
 	}
 	for alias, target := range aliases {
+		if target == "subq-snap-1.3" {
+			continue
+		}
 		matches = append(matches, modelPrefixMatch{prefix: alias, target: target})
 	}
 	sort.Slice(matches, func(i, j int) bool {
