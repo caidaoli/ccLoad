@@ -1606,6 +1606,7 @@ const runtimeMetricDomains = [
       { key: 'masked_custom', labelKey: 'settings.runtimeMetrics.metric.privacyMaskedCustom' },
       { key: 'restored_placeholders', labelKey: 'settings.runtimeMetrics.metric.privacyRestored' },
       { key: 'unrestored_placeholders', labelKey: 'settings.runtimeMetrics.metric.privacyUnrestored' },
+      { key: 'unrecognized_marker_responses', labelKey: 'settings.runtimeMetrics.metric.privacyUnrecognizedMarkerResponses' },
       { key: 'blocked_requests', labelKey: 'settings.runtimeMetrics.metric.privacyBlocked' },
       { key: 'dictionary_scopes', labelKey: 'settings.runtimeMetrics.metric.privacyDictionaryScopes' },
       { key: 'dictionary_entries', labelKey: 'settings.runtimeMetrics.metric.privacyDictionaryEntries' },

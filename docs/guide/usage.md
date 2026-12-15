@@ -220,7 +220,11 @@ ccLoad restores visible reasoning text for display. On subsequent requests, retu
 
 With debug logging enabled, logs contain only placeholders, never the replaced values. The debug log dialog highlights placeholders and summarizes, at the top, how many values were masked in the upstream request, how often they occur, and their types.
 
-To check that masking is working, open the **Privacy redaction** group in **Settings → View Runtime Status**. It shows whether masking is enabled, how many requests were masked, the average masking time, replacements per category (secrets, personal info, custom words, custom rules), restored and unrestored placeholders, requests blocked by masking failures, and the mapping dictionary's tokens, entries, and size. In the log table, a purple 🛡 badge at the top right of the **Message** column means that attempt actually sent placeholders upstream; the number is the total of replaced values, and hovering shows the categories. Counts cover distinct values actually sent upstream and never include original values; runtime status counts accumulate for this process and reset on restart.
+The **Privacy redaction** group in **Settings → View Runtime Status** shows whether masking is enabled, how many requests were masked, average masking time, replacements per category, placeholder restoration counts, requests blocked by masking failures, and the mapping dictionary's tokens, entries, and size. Counts accumulate for this process and reset on restart.
+
+**Restored placeholders** counts each successful restoration in the response. **Unrestored placeholders** counts complete placeholders with a confirmed restoration failure, once per distinct placeholder in a request or WebSocket turn. Unknown markers and incomplete prefixes, such as markers from code examples or expired placeholders, pass through as received. **Responses with unrecognized markers** counts each request or turn containing such a marker once.
+
+In the log table, a purple 🛡 badge in the **Message** column means that attempt sent placeholders upstream. The badge counts distinct replaced values. Hover over it to see the categories.
 
 In message text, ccLoad masks credentials in authorization headers, quoted curl `-H` and `--header` arguments, Cookie and Set-Cookie. Recognized long credentials stay masked when the same caller repeats them alone. Short values and Digest signatures require context to avoid matching ordinary words. Actual HTTP authentication headers remain unchanged.
 

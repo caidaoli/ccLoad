@@ -30,6 +30,22 @@ func privacyOutputTestSession(t *testing.T) *privacy.Session {
 	return privacy.NewEngine().Session(t.Name(), policy)
 }
 
+/**
+ * @brief 核对输出端观测的还原次数、不同失败标记数和未知标记状态。
+ * @param t 测试上下文。
+ * @param observer 响应还原观测会话。
+ * @param restored 成功还原的出现次数。
+ * @param failed 确认未能还原的不同占位符数。
+ * @param unknown 响应中是否有未知标记。
+ */
+func assertPrivacyObservations(t *testing.T, observer *privacy.Session, restored, failed uint64, unknown bool) {
+	t.Helper()
+	r, f, u := observer.RestoredTokens(), observer.UnrestoredTokens(), observer.HasUnrecognizedMarkers()
+	if r != restored || f != failed || u != unknown {
+		t.Fatalf("restored=%d failed=%d unknown=%t, want %d/%d/%t", r, f, u, restored, failed, unknown)
+	}
+}
+
 func privacyOutputTestToken(t *testing.T, session *privacy.Session, secret string) string {
 	t.Helper()
 	// A tool payload's secret field supports real multiline credentials too;
@@ -173,6 +189,10 @@ func TestPrivacyResponseWriterRestoresRawGeminiError(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证占位符在任意字节间跨 SSE 事件拆分时可还原且不会误报。
+ * @param t 测试上下文。
+ */
 func TestPrivacyResponseWriterChatSplitEveryPosition(t *testing.T) {
 	session := privacyOutputTestSession(t)
 	secret := "owner@example.com"
@@ -195,9 +215,7 @@ func TestPrivacyResponseWriterChatSplitEveryPosition(t *testing.T) {
 			if err := writer.Finish(); err != nil {
 				t.Fatal(err)
 			}
-			if got := writer.observer.UnrestoredTokens(); got != 0 {
-				t.Fatalf("valid split placeholder counted as unrestored: %d", got)
-			}
+			assertPrivacyObservations(t, writer.observer, 1, 0, false)
 			events := privacyOutputTestEvents(t, recorder.Body.String())
 			if len(events) != 3 || events[0].Get("choices.0.delta.content").String()+events[1].Get("choices.0.delta.content").String() != "before "+secret+" after" {
 				t.Fatalf("split delta was not restored: %s", recorder.Body.String())
@@ -524,6 +542,27 @@ func TestPrivacyResponseWriterFlushInvalidPlaceholderPrefix(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 纯文本事件须真正写回还原值，原值中的换行不能变成新的事件或控制字段。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterRestoresPlainSSE(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	token := privacyOutputTestToken(t, session, "line one\r\nevent: literal\r\r data: literal")
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, session)
+	writer.Header().Set("Content-Type", "text/event-stream")
+	wire := "id: 7\r\nevent: note\r\ndata:before " + token + "  \r\ndata:  after\r\n\r\n"
+	privacyOutputTestWrite(t, writer, wire, 7)
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	want := "id: 7\r\nevent: note\r\ndata:before line one\r\ndata:event: literal\r\ndata:\r\ndata:  data: literal  \r\ndata:  after\r\n\r\n"
+	if got := recorder.Body.String(); got != want || writer.observer.RestoredTokens() != 1 || writer.observer.HasUnrecognizedMarkers() {
+		t.Fatalf("event=%q, restored=%d, unknown=%t", got, writer.observer.RestoredTokens(), writer.observer.HasUnrecognizedMarkers())
+	}
+}
+
 func TestPrivacyResponseWriterPreservesUnchangedSSE(t *testing.T) {
 	for _, text := range []string{"ordinary text", `ordinary \u0026 \u4f60 {{CCLOAD_EMAIL_0123456789abcdef}}`} {
 		session := privacyOutputTestSession(t)
@@ -544,8 +583,10 @@ func TestPrivacyResponseWriterPreservesUnchangedSSE(t *testing.T) {
  */
 func TestPrivacyResponseWriterGeminiThoughts(t *testing.T) {
 	session := privacyOutputTestSession(t)
-	secret := "owner@example.com"
+	const secret = "owner@example.com"
+	const opaque = "{{CCLOAD_EMAIL_0123456789abcdef}}"
 	token := privacyOutputTestToken(t, session, secret)
+	session.CountSent([]byte(token))
 	signature := "opaque-thought-signature"
 	gemini := func(parts ...map[string]any) string {
 		return "data: " + privacyOutputTestJSON(t, map[string]any{
@@ -559,7 +600,7 @@ func TestPrivacyResponseWriterGeminiThoughts(t *testing.T) {
 		gemini(map[string]any{"text": token[12:], "thought": true, "thoughtSignature": signature}, map[string]any{"text": token[15:]}) +
 		signedPart +
 		gemini(map[string]any{"text": "前段 " + token[:7], "thought": true, "thoughtSignature": signature}) +
-		gemini(map[string]any{"text": "", "thought": true, "thoughtSignature": token}) +
+		gemini(map[string]any{"text": "", "thought": true, "thoughtSignature": opaque}) +
 		gemini(map[string]any{"text": token[7:] + " and " + token, "thought": true, "thought_signature": signature}) +
 		"data: {\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\"}]}\n\n"
 	recorder := httptest.NewRecorder()
@@ -579,7 +620,7 @@ func TestPrivacyResponseWriterGeminiThoughts(t *testing.T) {
 	if got := events[1].Get("candidates.0.content.parts.0.text").String() + events[2].Get("candidates.0.content.parts.1.text").String(); got != "答复 "+secret {
 		t.Fatalf("answer = %q", got)
 	}
-	if got := events[5].Get("candidates.0.content.parts.0"); got.Get("text").String() != "" || got.Get("thoughtSignature").String() != token {
+	if got := events[5].Get("candidates.0.content.parts.0"); got.Get("text").String() != "" || got.Get("thoughtSignature").String() != opaque {
 		t.Fatalf("signature-only part changed: %s", got.Raw)
 	}
 	if got := events[2].Get("candidates.0.content.parts.0"); got.Get("text").String() != token[12:] || got.Get("thoughtSignature").String() != signature {
@@ -602,9 +643,7 @@ func TestPrivacyResponseWriterGeminiThoughts(t *testing.T) {
 			t.Fatalf("event %d signed thought replay = (%q, %q, %v)", signed.event, originalSignature, originalText, err)
 		}
 	}
-	if restored, unrestored := writer.observer.RestoredTokens(), writer.observer.UnrestoredTokens(); restored != 4 || unrestored != 1 {
-		t.Fatalf("token observations = (%d, %d), want (4, 1)", restored, unrestored)
-	}
+	assertPrivacyObservations(t, writer.observer, 4, 1, false)
 }
 
 /**
@@ -660,9 +699,7 @@ func TestPrivacyResponseWriterGeminiMixedSignatureReplay(t *testing.T) {
 			if len(output) != 2 || output[0].Get("text").String() != independentSecret+" "+prefix || output[1].Get("text").String() != suffix+" "+mixedSecret {
 				t.Fatalf("unexpected visible parts: %v", output)
 			}
-			if restored, unrestored := writer.observer.RestoredTokens(), writer.observer.UnrestoredTokens(); restored != 2 || unrestored != 1 {
-				t.Fatalf("token observations = (%d, %d), want (2, 1)", restored, unrestored)
-			}
+			assertPrivacyObservations(t, writer.observer, 2, 1, false)
 			replay := []byte(`{"contents":[{"role":"model","parts":[` + output[0].Raw + "," + output[1].Raw + `]}]}`)
 			for _, check := range []struct {
 				name        string
@@ -728,9 +765,7 @@ func TestPrivacyResponseWriterVertexJSONChunks(t *testing.T) {
 	if answer != "回答 "+secret+" "+token[:12] {
 		t.Fatalf("answer = %q", answer)
 	}
-	if restored, unrestored := writer.observer.RestoredTokens(), writer.observer.UnrestoredTokens(); restored != 2 || unrestored != 1 {
-		t.Fatalf("token observations = (%d, %d), want (2, 1)", restored, unrestored)
-	}
+	assertPrivacyObservations(t, writer.observer, 2, 0, true)
 	replay := []byte(`{"contents":[{"role":"model","parts":[` + first.Raw + "," + last.Raw + `]}]}`)
 	got, err := maskPrivacyBody(nil, replay, "application/json")
 	if err != nil {
@@ -1126,6 +1161,10 @@ func TestPrivacyResponseWriterPlaceholderResumesAfterToolCall(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证纯文本错误会还原已知占位符，并保留未确认标记。
+ * @param t 测试上下文。
+ */
 func TestPrivacyResponseWriterRestoresPlainTextBody(t *testing.T) {
 	session := privacyOutputTestSession(t)
 	token := privacyOutputTestToken(t, session, "owner@example.com")
@@ -1138,9 +1177,7 @@ func TestPrivacyResponseWriterRestoresPlainTextBody(t *testing.T) {
 	if err := writer.Finish(); err != nil || recorder.Body.String() != "upstream rejected owner@example.com "+unknown {
 		t.Fatalf("plain-text body = %q, %v", recorder.Body.String(), err)
 	}
-	if got := writer.observer.UnrestoredTokens(); got != 1 {
-		t.Fatalf("UnrestoredTokens = %d, want 1", got)
-	}
+	assertPrivacyObservations(t, writer.observer, 1, 0, true)
 }
 
 /**
@@ -1165,9 +1202,7 @@ func TestPrivacyResponseWriterURLPlaceholders(t *testing.T) {
 		if err := writer.Finish(); err != nil || recorder.Body.String() != visible+" "+unknown+" "+secret {
 			t.Fatalf("plain text = %q, %v", recorder.Body.String(), err)
 		}
-		if got := writer.observer.UnrestoredTokens(); got != 1 {
-			t.Fatalf("UnrestoredTokens = %d, want 1", got)
-		}
+		assertPrivacyObservations(t, writer.observer, 2, 0, true)
 	})
 	t.Run("JSON", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
@@ -1403,18 +1438,20 @@ func TestPrivacyResponseWriterExplicitHeaderFlush(t *testing.T) {
 }
 
 /**
- * @brief 验证响应统计包含可见思考里的未还原占位符，跳过协议标识。
+ * @brief 验证 JSON 中已确认占位符按出现次数还原，示例、损坏和截断标记原样保留。
  * @param t 测试句柄。
  */
-func TestPrivacyResponseWriterUnrestoredJSON(t *testing.T) {
+func TestPrivacyResponseWriterUnrecognizedJSON(t *testing.T) {
 	session := privacyOutputTestSession(t)
-	known := privacyOutputTestToken(t, session, "owner@example.com")
+	const secret = "owner@example.com"
+	known := privacyOutputTestToken(t, session, secret)
+	session.CountSent([]byte(known))
 	unknown := "{{CCLOAD_EMAIL_0123456789abcdef}}"
 	damaged, truncated := "{{CCLOAD_EMAIL_bad!}}", "{{CCLOAD_EMAIL_0123"
 	body := privacyOutputTestJSON(t, map[string]any{
 		"id": unknown,
 		"content": []any{
-			map[string]any{"type": "text", "text": known + " " + unknown + " " + unknown + " " + damaged + " " + truncated},
+			map[string]any{"type": "text", "text": known + " " + known + " " + unknown + " " + unknown + " " + damaged + " " + truncated},
 			map[string]any{"type": "thinking", "thinking": unknown},
 		},
 		"arguments": privacyOutputTestJSON(t, map[string]string{"value": unknown}),
@@ -1433,11 +1470,9 @@ func TestPrivacyResponseWriterUnrestoredJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := writer.observer.UnrestoredTokens(); got != 6 {
-		t.Fatalf("UnrestoredTokens = %d, want 6", got)
-	}
+	assertPrivacyObservations(t, writer.observer, 2, 0, true)
 	result := gjson.ParseBytes(recorder.Body.Bytes())
-	if got := result.Get("content.0.text").String(); got != "owner@example.com "+unknown+" "+unknown+" "+damaged+" "+truncated {
+	if got := result.Get("content.0.text").String(); got != secret+" "+secret+" "+unknown+" "+unknown+" "+damaged+" "+truncated {
 		t.Fatalf("unexpected text: %q", got)
 	}
 	if result.Get("id").String() != unknown || result.Get("content.1.thinking").String() != unknown || gjson.Get(result.Get("arguments").String(), "value").String() != unknown {
@@ -1445,7 +1480,11 @@ func TestPrivacyResponseWriterUnrestoredJSON(t *testing.T) {
 	}
 }
 
-func TestPrivacyResponseWriterUnrestoredStream(t *testing.T) {
+/**
+ * @brief 验证 SSE 对各类跨事件未知标记保留原文并报告存在。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterUnrecognizedStream(t *testing.T) {
 	for _, text := range []string{
 		"{{CCLOAD_EMAIL_0123456789abcdef}}",
 		"{{CCLOAD_EMAIL_bad!}}",
@@ -1473,32 +1512,37 @@ func TestPrivacyResponseWriterUnrestoredStream(t *testing.T) {
 				for _, event := range privacyOutputTestEvents(t, recorder.Body.String()) {
 					emitted.WriteString(event.Get("choices.0.delta.content").String())
 				}
-				if emitted.String() != text || writer.observer.UnrestoredTokens() != 1 {
-					t.Fatalf("output=%q count=%d, want %q count=1", emitted.String(), writer.observer.UnrestoredTokens(), text)
+				if emitted.String() != text {
+					t.Fatalf("output=%q, want %q", emitted.String(), text)
 				}
+				assertPrivacyObservations(t, writer.observer, 0, 0, true)
 			})
 		}
 	}
 }
 
-func TestPrivacyResponseWriterUnrestoredTerminalAndOtherFields(t *testing.T) {
+/**
+ * @brief 验证在 SSE 文本和错误字段中识别未知标记，覆盖不同结束方式。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterUnrecognizedTerminalAndOtherFields(t *testing.T) {
 	const unknown = "{{CCLOAD_EMAIL_0123456789abcdef}}"
 	for _, terminal := range []string{"", "data: [DONE]\n\n", "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"} {
 		t.Run(terminal, func(t *testing.T) {
-			writer := newPrivacyResponseWriter(httptest.NewRecorder(), privacyOutputTestSession(t))
-			writer.Header().Set("Content-Type", "text/event-stream")
-			wire := "data: " + privacyOutputTestJSON(t, map[string]any{
-				"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": "{{CCLOAD_EMAIL_"}}},
-				"error":   map[string]string{"message": unknown},
-			}) + "\n\n" + terminal
-			privacyOutputTestWrite(t, writer, wire, 4)
-			for range 2 {
-				if err := writer.Finish(); err != nil {
-					t.Fatal(err)
+			for _, fields := range []map[string]any{
+				{"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": "{{CCLOAD_EMAIL_"}}}},
+				{"error": map[string]string{"message": unknown}},
+			} {
+				writer := newPrivacyResponseWriter(httptest.NewRecorder(), privacyOutputTestSession(t))
+				writer.Header().Set("Content-Type", "text/event-stream")
+				wire := "data: " + privacyOutputTestJSON(t, fields) + "\n\n" + terminal
+				privacyOutputTestWrite(t, writer, wire, 4)
+				for range 2 {
+					if err := writer.Finish(); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			if got := writer.observer.UnrestoredTokens(); got != 2 {
-				t.Fatalf("UnrestoredTokens = %d, want 2", got)
+				assertPrivacyObservations(t, writer.observer, 0, 0, true)
 			}
 		})
 	}
@@ -1510,7 +1554,11 @@ type privacyOutputFailedWriter struct {
 
 func (w privacyOutputFailedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-func TestPrivacyResponseWriterCountsObservedFailedOutput(t *testing.T) {
+/**
+ * @brief 验证还原阶段观测到的未知标记在下游写失败时仍可查询。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterObservesMarkersOnWriteFailure(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(strconv.FormatBool(streaming), func(t *testing.T) {
 			writer := newPrivacyResponseWriter(privacyOutputFailedWriter{httptest.NewRecorder()}, privacyOutputTestSession(t))
@@ -1525,9 +1573,7 @@ func TestPrivacyResponseWriterCountsObservedFailedOutput(t *testing.T) {
 					t.Fatalf("Finish = %v, want closed pipe", err)
 				}
 			}
-			if got := writer.observer.UnrestoredTokens(); got != 1 {
-				t.Fatalf("UnrestoredTokens = %d, want 1 for observed output", got)
-			}
+			assertPrivacyObservations(t, writer.observer, 0, 0, true)
 		})
 	}
 }

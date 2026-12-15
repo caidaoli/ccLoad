@@ -816,7 +816,7 @@ func (c *privacyOutputChannel) scan(pieces []privacyOutputPiece, text string, fi
 			start = len(text) - position
 		}
 		plain := text[position : position+start]
-		c.observer.ObserveUnrestoredPrefixes(plain)
+		c.observer.ObserveUnrecognizedPrefixes(plain)
 		if c.kind == privacyOutputArguments {
 			for index := range len(plain) {
 				if c.escaped {
@@ -838,7 +838,7 @@ func (c *privacyOutputChannel) scan(pieces []privacyOutputPiece, text string, fi
 		}
 		token := text[position:end]
 		if c.kind == privacyOutputGeminiThought && position < tailLength && privacyOutputMixedSignatures(pieces, position, end) {
-			c.observer.ObserveUnrestoredPlaceholder()
+			c.observer.ObserveUnrestoredPlaceholder(token)
 		} else if restored, found := c.observer.RestorePlaceholder(token); found && restored != token {
 			if c.kind == privacyOutputArguments && c.quoted {
 				escaped, _ := json.Marshal(restored)
@@ -992,8 +992,14 @@ func (f *privacyOutputFrame) restore(observer *privacy.Session) ([]byte, error) 
 		return f.wire, nil
 	}
 	if !gjson.ValidBytes(f.data) {
-		observer.RestoreText(string(f.data))
-		return f.wire, nil
+		// JSON 解析视图会裁掉每行两端的空白，纯文本必须按 SSE 规则重新取值。
+		text := string(sseEventData(f.wire))
+		restored := observer.RestoreText(text)
+		if restored == text {
+			return f.wire, nil
+		}
+		restored = strings.ReplaceAll(strings.ReplaceAll(restored, "\r\n", "\n"), "\r", "\n")
+		return privacyOutputEventData(f.wire, []byte(restored)), nil
 	}
 	updated, err := f.restoreJSON(observer)
 	if err != nil {
@@ -1055,9 +1061,12 @@ func (f *privacyOutputFrame) restoreJSON(observer *privacy.Session) ([]byte, err
 	return observer.RestoreJSONWithFields(f.data, fields)
 }
 
-// Replace only data lines. Preserve comments, IDs, event names, retry fields and
-// CRLF framing. Every newline in the rewritten JSON must still have a data:
-// prefix, otherwise SSE would discard the remaining JSON lines.
+/**
+ * @brief 替换 SSE 数据行，保留事件元数据和换行风格。
+ * @param wire 原始事件。
+ * @param data 仅用 LF 分行的还原后数据。
+ * @return 每行都带 data 字段且保留正文前导空格的事件。
+ */
 func privacyOutputEventData(wire, data []byte) []byte {
 	var output bytes.Buffer
 	wrote := false
@@ -1083,6 +1092,9 @@ func privacyOutputEventData(wire, data []byte) []byte {
 				output.WriteString(ending)
 			}
 			output.Write(line[:prefix])
+			if prefix == len("data:") && len(dataLine) > 0 && dataLine[0] == ' ' {
+				output.WriteByte(' ')
+			}
 			output.Write(dataLine)
 		}
 		if bytes.HasSuffix(line, []byte{'\n'}) {

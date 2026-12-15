@@ -793,35 +793,56 @@ func capturePrivacyDiagnostics(t *testing.T) privacyDiagnosticCapture {
 	return capture
 }
 
-func readPrivacyDiagnostic(t *testing.T, capture privacyDiagnosticCapture, wantCount uint64) int64 {
+/**
+ * @brief 验证已结束的请求带可关联且不暴露内容的隐私 WARN。
+ * @param t 测试上下文。
+ * @param capture 已捕获的隐私告警。
+ * @param wantCount 期望的去重占位符数。
+ * @param secret 不应出现在告警中的原始测试值。
+ */
+func assertPrivacyDiagnostic(t *testing.T, capture privacyDiagnosticCapture, wantCount uint64, secret string) {
 	t.Helper()
 	select {
 	case line := <-capture:
-		_, fields, ok := strings.Cut(line, "request_id=")
+		_, fields, ok := strings.Cut(line, "[WARN] privacy response has unrestored placeholders request_id=")
 		var requestID int64
 		var count uint64
 		if !ok {
-			t.Fatalf("missing request_id: %q", line)
+			t.Fatalf("missing WARN or request_id: %q", line)
 		}
 		if n, err := fmt.Sscanf(fields, "%d count=%d", &requestID, &count); err != nil || n != 2 || requestID <= 0 || count != wantCount {
 			t.Fatalf("unexpected diagnostic: %q (%v)", line, err)
 		}
-		if strings.Contains(line, "{{CCLOAD_") || strings.Contains(line, "test-api-key") || strings.Contains(line, "sk-proj-") {
+		if strings.Contains(strings.ToUpper(line), "{{CCLOAD_") || strings.Contains(line, "test-api-key") || strings.Contains(line, secret) {
 			t.Fatalf("diagnostic exposed content: %q", line)
 		}
-		return requestID
-	case <-time.After(5 * time.Second):
+	default:
 		t.Fatal("missing privacy diagnostic")
-		return 0
 	}
 }
 
-func TestPrivacyProxyUnrestoredHTTPDiagnostics(t *testing.T) {
-	const text = "{{CCLOAD_EMAIL_0123456789abcdef}} {{CCLOAD_EMAIL_bad!}} {{CCLOAD_EMAIL_0123"
+/**
+ * @brief 验证 JSON 和 SSE 原样保留未知标记，且每个响应只累计一次。
+ * @param t 测试上下文。
+ */
+func TestPrivacyProxyUnrecognizedHTTPMarkers(t *testing.T) {
+	const secret = "private-build-id"
+	const markers = "{{CCLOAD_EMAIL_0123456789abcdef}} {{CCLOAD_EMAIL_bad!}} {{CCLOAD_EMAIL_0123 {{CCLOAD_"
 	for _, streaming := range []bool{false, true} {
 		t.Run(fmt.Sprint(streaming), func(t *testing.T) {
 			capture := capturePrivacyDiagnostics(t)
-			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				token := gjson.GetBytes(body, "messages.0.content").String()
+				if !strings.HasPrefix(token, "{{CCLOAD_") {
+					t.Errorf("upstream input was not masked: %q", token)
+					return
+				}
+				text := token + " " + token + " " + markers
 				if streaming {
 					w.Header().Set("Content-Type", "text/event-stream")
 					for _, delta := range []string{text[:5], text[5:]} {
@@ -834,8 +855,8 @@ func TestPrivacyProxyUnrestoredHTTPDiagnostics(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": "chatcmpl-observe", "model": "gpt-test", "choices": []any{map[string]any{"index": 0, "message": map[string]string{"role": "assistant", "content": text}, "finish_reason": "stop"}}})
 			}))
-			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-observe", models: "gpt-test"}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true}`})
-			response := privacyRequest(t, env, "/v1/chat/completions", map[string]any{"model": "gpt-test", "stream": streaming, "messages": []any{map[string]string{"role": "user", "content": "hello"}}})
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-observe", models: "gpt-test"}}, map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["private-build-id"]}`})
+			response := privacyRequest(t, env, "/v1/chat/completions", map[string]any{"model": "gpt-test", "stream": streaming, "messages": []any{map[string]string{"role": "user", "content": secret}}})
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -846,23 +867,91 @@ func TestPrivacyProxyUnrestoredHTTPDiagnostics(t *testing.T) {
 					got += event.Get("choices.0.delta.content").String()
 				}
 			}
-			if got != text {
-				t.Fatalf("unrestored text changed: %q", got)
+			if want := secret + " " + secret + " " + markers; got != want {
+				t.Fatalf("visible text=%q, want %q", got, want)
 			}
-			readPrivacyDiagnostic(t, capture, 3)
-			if got := readPrivacyRuntime(t, env.server).UnrestoredPlaceholders; got != 3 {
-				t.Fatalf("unrestored placeholders=%d, want 3", got)
+			if metrics := readPrivacyRuntime(t, env.server); metrics.RestoredPlaceholders != 2 || metrics.UnrestoredPlaceholders != 0 || metrics.UnrecognizedMarkerResponses != 1 {
+				t.Fatalf("privacy metrics=%+v, want restored/unrestored/unrecognized 2/0/1", metrics)
 			}
-			select {
-			case line := <-capture:
-				t.Fatalf("duplicate request diagnostic: %s", line)
-			default:
-			}
+			assertNoPrivacyDiagnostic(t, capture)
 		})
 	}
 }
 
-func TestPrivacyProxyUnrestoredWebsocketDiagnostics(t *testing.T) {
+/**
+ * @brief 验证 Gemini 混签分片无法还原时保留原文，同一占位符写法变体仅警告一次。
+ * @param t 测试上下文。
+ */
+func TestPrivacyProxyGeminiMixedSignaturesUnrestoredDiagnostic(t *testing.T) {
+	const secret = "private-build-id"
+	const modelName = "gemini-3-flash"
+	const signature = "YQ=="
+	capture := capturePrivacyDiagnostics(t)
+	sent := make(chan string, 1)
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		token := gjson.GetBytes(body, "contents.0.parts.0.text").String()
+		if !strings.HasPrefix(token, "{{CCLOAD_") {
+			t.Errorf("upstream input was not masked: %q", token)
+			return
+		}
+		sent <- token
+		variant := strings.ToLower(token)
+		parts := []map[string]any{
+			{"text": token[:12], "thought": true},
+			{"text": token[12:] + " " + variant[:12], "thought": true, "thoughtSignature": signature},
+			{"text": variant[12:] + " " + token, "thought": true},
+			{"text": token},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"candidates": []any{map[string]any{
+			"content": map[string]any{"role": "model", "parts": parts}, "finishReason": "STOP",
+		}}})
+	}))
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "privacy-mixed-signatures", upstreamProtocol: "gemini", models: modelName}},
+		map[int]string{0: upstream.URL}, map[string]string{privacySettingKey: `{"enabled":true,"words":["private-build-id"]}`})
+	response := privacyRequest(t, env, "/v1beta/models/"+modelName+":generateContent", map[string]any{
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": secret}}}},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var token string
+	select {
+	case token = <-sent:
+	default:
+		t.Fatal("upstream did not receive a masked request")
+	}
+	variant := strings.ToLower(token)
+	parts := gjson.GetBytes(response.Body.Bytes(), "candidates.0.content.parts").Array()
+	want := []string{token[:12], token[12:] + " " + variant[:12], variant[12:] + " " + secret, secret}
+	if len(parts) != len(want) {
+		t.Fatalf("parts=%v, want %d parts", parts, len(want))
+	}
+	for i, text := range want {
+		if got := parts[i].Get("text").String(); got != text {
+			t.Fatalf("part %d text=%q, want %q", i, got, text)
+		}
+	}
+	if got := parts[1].Get("thoughtSignature").String(); got != signature {
+		t.Fatalf("original signature=%q, want %q", got, signature)
+	}
+	if metrics := readPrivacyRuntime(t, env.server); metrics.RestoredPlaceholders != 2 || metrics.UnrestoredPlaceholders != 1 || metrics.UnrecognizedMarkerResponses != 0 {
+		t.Fatalf("privacy metrics=%+v, want restored/unrestored/unrecognized 2/1/0", metrics)
+	}
+	assertPrivacyDiagnostic(t, capture, 1, secret)
+	assertNoPrivacyDiagnostic(t, capture)
+}
+
+/**
+ * @brief 验证 Responses 原生和桥接 WS 都按回合报告未知标记，保留增量和终态原文。
+ * @param t 测试上下文。
+ */
+func TestPrivacyProxyUnrecognizedWebsocketMarkers(t *testing.T) {
 	const unknown = "{{CCLOAD_EMAIL_0123456789abcdef}}"
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprint(native), func(t *testing.T) {
@@ -921,7 +1010,6 @@ func TestPrivacyProxyUnrestoredWebsocketDiagnostics(t *testing.T) {
 			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			var previousRequestID int64
 			for turnIndex := 1; turnIndex <= 2; turnIndex++ {
 				request := map[string]any{"type": "response.create", "model": "gpt-test", "input": []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": "hello"}}}}}
 				if turnIndex == 2 {
@@ -953,29 +1041,21 @@ func TestPrivacyProxyUnrestoredWebsocketDiagnostics(t *testing.T) {
 						break
 					}
 				}
-				requestID := readPrivacyDiagnostic(t, capture, 2)
-				if got := readPrivacyRuntime(t, env.server).UnrestoredPlaceholders; got != uint64(2*turnIndex) {
-					t.Fatalf("unrestored placeholders=%d, want %d", got, 2*turnIndex)
+				waitForPrivacyWebsocketTurn(t, conn)
+				if metrics := readPrivacyRuntime(t, env.server); metrics.UnrestoredPlaceholders != 0 || metrics.UnrecognizedMarkerResponses != uint64(turnIndex) {
+					t.Fatalf("privacy metrics=%+v, want unrestored/unrecognized 0/%d", metrics, turnIndex)
 				}
-				if requestID == previousRequestID {
-					t.Fatalf("WS turns reused request_id=%d", requestID)
-				}
-				previousRequestID = requestID
-			}
-			select {
-			case line := <-capture:
-				t.Fatalf("duplicate turn diagnostic: %s", line)
-			default:
+				assertNoPrivacyDiagnostic(t, capture)
 			}
 		})
 	}
 }
 
 /**
- * @brief 验证 HTTP 最终错误归一为 WS error 后仍保留未知占位符并仅记录一次诊断
+ * @brief 验证 HTTP 最终错误归一为 WS error 后仍保留未知占位符并累计一次。
  * @param t 测试上下文
  */
-func TestPrivacyProxyUnrestoredWebsocketFinalErrorDiagnostics(t *testing.T) {
+func TestPrivacyProxyUnrecognizedWebsocketFinalErrorMarkers(t *testing.T) {
 	const unknown = "{{CCLOAD_EMAIL_0123456789abcdef}}"
 	for _, test := range []struct {
 		name, response string
@@ -1011,13 +1091,46 @@ func TestPrivacyProxyUnrestoredWebsocketFinalErrorDiagnostics(t *testing.T) {
 			if !strings.Contains(message, unknown) {
 				t.Fatalf("unrestored error content changed: %s", payload)
 			}
-			readPrivacyDiagnostic(t, capture, 1)
-			select {
-			case line := <-capture:
-				t.Fatalf("duplicate final error diagnostic: %s", line)
-			default:
+			waitForPrivacyWebsocketTurn(t, conn)
+			if metrics := readPrivacyRuntime(t, env.server); metrics.UnrestoredPlaceholders != 0 || metrics.UnrecognizedMarkerResponses != 1 {
+				t.Fatalf("privacy metrics=%+v, want unrestored/unrecognized 0/1", metrics)
 			}
+			assertNoPrivacyDiagnostic(t, capture)
 		})
+	}
+}
+
+/**
+ * @brief 用同一 WS 连接的下一条事件确认上一回合的统计已经完成。
+ * @param t 测试上下文。
+ * @param conn 刚收到回合终态的下游连接。
+ */
+func waitForPrivacyWebsocketTurn(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	if err := conn.WriteJSON(map[string]string{"type": "privacy-test-barrier"}); err != nil {
+		t.Fatal(err)
+	}
+	_, payload, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := gjson.ParseBytes(payload)
+	if event.Get("type").String() != "error" || event.Get("error.code").String() != "unsupported_event" {
+		t.Fatalf("unexpected WS event: %s", payload)
+	}
+}
+
+/**
+ * @brief 验证已结束的请求没有待处理的隐私 WARN。
+ * @param t 测试上下文。
+ * @param capture 已捕获的隐私告警。
+ */
+func assertNoPrivacyDiagnostic(t *testing.T, capture privacyDiagnosticCapture) {
+	t.Helper()
+	select {
+	case line := <-capture:
+		t.Fatalf("unexpected privacy diagnostic: %s", line)
+	default:
 	}
 }
 
@@ -1170,6 +1283,12 @@ func TestPrivacyLogNativeWebsocketCountsOnlyIncrement(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 读取管理端隐私指标并校验 JSON 字段集合。
+ * @param t 测试上下文。
+ * @param srv 提供运行指标的网关。
+ * @return 解码后的隐私指标。
+ */
 func readPrivacyRuntime(t *testing.T, srv *Server) privacyRuntimeMetrics {
 	t.Helper()
 	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/runtime-metrics", nil))
@@ -1179,7 +1298,7 @@ func readPrivacyRuntime(t *testing.T, srv *Server) privacyRuntimeMetrics {
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		t.Fatalf("privacy runtime metrics: %v: %s", err, raw)
 	}
-	for _, key := range []string{"enabled", "masked_requests", "masked_secret", "masked_personal", "masked_word", "masked_custom", "restored_placeholders", "unrestored_placeholders", "blocked_requests", "mask_avg_ns", "dictionary_scopes", "dictionary_entries", "dictionary_bytes"} {
+	for _, key := range []string{"enabled", "masked_requests", "masked_secret", "masked_personal", "masked_word", "masked_custom", "restored_placeholders", "unrestored_placeholders", "unrecognized_marker_responses", "blocked_requests", "mask_avg_ns", "dictionary_scopes", "dictionary_entries", "dictionary_bytes"} {
 		if _, ok := keys[key]; !ok {
 			t.Fatalf("privacy runtime metrics missing %q: %s", key, raw)
 		}

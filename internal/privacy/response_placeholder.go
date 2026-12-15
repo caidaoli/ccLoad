@@ -158,7 +158,7 @@ func (s *Session) responsePlaceholders(text string, syntaxOnly bool) iter.Seq2[i
 				break
 			}
 			if !syntaxOnly {
-				s.ObserveUnrestoredPrefixes(text[start : start+a])
+				s.ObserveUnrecognizedPrefixes(text[start : start+a])
 			}
 			if (!syntaxOnly || text[start+a] != '%') && !yield(start+a, start+b) {
 				return
@@ -167,7 +167,7 @@ func (s *Session) responsePlaceholders(text string, syntaxOnly bool) iter.Seq2[i
 			previous = text[start-1]
 		}
 		if !syntaxOnly {
-			s.ObserveUnrestoredPrefixes(text[start:])
+			s.ObserveUnrecognizedPrefixes(text[start:])
 		}
 	}
 }

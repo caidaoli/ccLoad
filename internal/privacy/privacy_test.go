@@ -1537,18 +1537,29 @@ func BenchmarkToolResultJSONMask(b *testing.B) {
 
 }
 
+/**
+ * @brief 预先还原的字段不再扫描，其余字段仍按响应规则统计。
+ * @param t 测试句柄。
+ */
 func TestRestoreJSONWithFieldsSkipsAlreadyRestoredValues(t *testing.T) {
-	s := newSession(t, privacy.NewEngine(), "restored-fields", enabled()).ObserveRestoration()
+	cfg := enabled()
+	cfg.Words = []string{"sample-text"}
+	request := newSession(t, privacy.NewEngine(), "restored-fields", cfg)
+	known, err := request.MaskText("sample-text")
+	if err != nil || known == "sample-text" {
+		t.Fatalf("masking failed: %v", err)
+	}
+	s := request.ObserveRestoration()
 	missing := "{{CCLOAD_SECRET_0123456789abcdef}}"
-	body := []byte(`{"content":"` + missing + `","other":"` + missing + `"}`)
+	body := []byte(`{"content":"` + known + `","other":"` + missing + `"}`)
 	index := gjson.GetBytes(body, "content").Index
-	replacement := `already "restored" ` + missing
+	replacement := `already "restored" ` + known
 	restored, err := s.RestoreJSONWithFields(body, map[int]string{index: replacement})
 	if err != nil || !json.Valid(restored) {
 		t.Fatalf("RestoreJSONWithFields = %s, %v", restored, err)
 	}
-	if gjson.GetBytes(restored, "content").String() != replacement || gjson.GetBytes(restored, "other").String() != missing || s.UnrestoredTokens() != 1 {
-		t.Fatalf("already restored value was processed twice: %s, missing %d", restored, s.UnrestoredTokens())
+	if gjson.GetBytes(restored, "content").String() != replacement || gjson.GetBytes(restored, "other").String() != missing || s.RestoredTokens() != 0 || s.UnrestoredTokens() != 0 || !s.HasUnrecognizedMarkers() {
+		t.Fatalf("unexpected output or observations: %s, restored %d, unrestored %d", restored, s.RestoredTokens(), s.UnrestoredTokens())
 	}
 	unchanged := []byte(`{ "content": "already\u0020restored" }`)
 	index = gjson.GetBytes(unchanged, "content").Index
@@ -2789,6 +2800,10 @@ func TestCountSentGroupsDistinctSentPlaceholders(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 正常还原按出现次数累计，示例前缀和内部历史还原不影响成功计数。
+ * @param t 测试句柄。
+ */
 func TestRestoredTokensCountsObservedOccurrences(t *testing.T) {
 	s := newSession(t, privacy.NewEngine(), "scope", enabled())
 	p, err := s.MaskText("alice@company.com")
@@ -2797,12 +2812,49 @@ func TestRestoredTokensCountsObservedOccurrences(t *testing.T) {
 	}
 	observer := s.ObserveRestoration()
 	observer.RestoreText(p + " " + p + " {{CCLOAD_broken")
-	if observer.RestoredTokens() != 2 || observer.UnrestoredTokens() != 1 {
-		t.Fatalf("restored %d unrestored %d, want 2 and 1", observer.RestoredTokens(), observer.UnrestoredTokens())
+	if observer.RestoredTokens() != 2 || observer.UnrestoredTokens() != 0 || !observer.HasUnrecognizedMarkers() {
+		t.Fatalf("restored %d unrestored %d, want 2 and 0 with an unrecognized prefix", observer.RestoredTokens(), observer.UnrestoredTokens())
 	}
 	s.RestoreText(p)
 	if s.RestoredTokens() != 0 {
 		t.Fatalf("internal restore counted %d", s.RestoredTokens())
+	}
+}
+
+/**
+ * @brief 按外发时的有效映射区分真实还原失败和示例，过期后同一标记的变体只计一次。
+ * @param t 测试句柄。
+ */
+func TestRestorationTracksSentMappingsAcrossExpiry(t *testing.T) {
+	e := privacy.NewEngine()
+	now := time.Unix(1_700_000_000, 0)
+	privacy.SetClock(e, func() time.Time { return now })
+	s := newSession(t, e, "caller", enabled())
+	observer := s.ObserveRestoration()
+	const original = "alice" + "@example.org"
+	token, err := s.MaskText(original)
+	if err != nil || token == original {
+		t.Fatalf("masking failed: %v", err)
+	}
+	const example = "{{CCLOAD_EMAIL_0123456789abcdef}}"
+	if got := s.CountSent([]byte(token + " " + example)); got.Total() != 1 {
+		t.Fatalf("sent counts = %+v", got)
+	}
+	if got := observer.RestoreText(token); got != original || observer.HasUnrecognizedMarkers() || observer.UnrestoredTokens() != 0 {
+		t.Fatalf("live token was not restored cleanly: %q", got)
+	}
+	other := newSession(t, e, "other", enabled()).ObserveRestoration()
+	if got := other.RestoreText(token); got != token || !other.HasUnrecognizedMarkers() || other.UnrestoredTokens() != 0 {
+		t.Fatal("another caller's token should remain unrecognized")
+	}
+	now = now.Add(25 * time.Hour)
+	encoded := "%7B%7B" + token[2:len(token)-2] + "%7D%7D"
+	if got, found := observer.RestorePlaceholder(encoded); found || got != encoded || observer.UnrestoredTokens() != 1 || observer.HasUnrecognizedMarkers() {
+		t.Fatal("expired sent token should count as one confirmed failure")
+	}
+	repeated := strings.ToUpper(token) + " " + token + " " + example
+	if got := observer.RestoreText(repeated); got != repeated || observer.UnrestoredTokens() != 1 || !observer.HasUnrecognizedMarkers() {
+		t.Fatal("repeated variants or example changed the confirmed failure count")
 	}
 }
 

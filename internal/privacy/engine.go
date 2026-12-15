@@ -135,13 +135,15 @@ type Session struct {
 
 	sent map[string]string // placeholder → category sent upstream, guarded by mu
 
-	observe              bool
-	restored, unrestored atomic.Uint64
-	masking              atomic.Int64        // nanoseconds spent in MaskText and MaskJSON
-	decisionTime         atomic.Int64        ///< 本次业务请求下判档扫描的总耗时。
-	parent               *Session            ///< 判档会话对应的业务会话。
-	pending              map[valueKey]*entry ///< 当前扫描尚未发布的映射，受 Engine.mu 保护。
-	pendingBytes         int                 ///< 暂存值和占位符总字节数。
+	observedRequest *Session            ///< 输出观测会话关联的请求，外发集合可能在观测会话创建后才填入。
+	restored        atomic.Uint64       ///< 成功还原的出现次数。
+	unrestored      map[string]struct{} ///< 已确认来源但未还原的规范占位符，受 mu 保护。
+	unrecognized    atomic.Bool         ///< 本次响应中是否出现来源不明的标记或残缺前缀。
+	masking         atomic.Int64        // nanoseconds spent in MaskText and MaskJSON
+	decisionTime    atomic.Int64        ///< 本次业务请求下判档扫描的总耗时。
+	parent          *Session            ///< 判档会话对应的业务会话。
+	pending         map[valueKey]*entry ///< 当前扫描尚未发布的映射，受 Engine.mu 保护。
+	pendingBytes    int                 ///< 暂存值和占位符总字节数。
 }
 
 // Session returns a request session. policy must not be nil; it stays fixed
@@ -852,15 +854,29 @@ func (s *Session) index(item *entry) {
 	s.known.add(&entry{value: escapeURLComponent(item.value), kind: item.kind, category: item.category, rawURL: true})
 }
 
-// ObserveRestoration returns an independent output observer sharing this scope's
-// dictionary. Internal history restoration on the original session is not counted.
+/**
+ * @brief 为本次响应单独统计还原结果，不计入内部历史还原。
+ * @return 共用当前调用方字典和本轮外发记录的观测会话。
+ */
 func (s *Session) ObserveRestoration() *Session {
-	return &Session{engine: s.engine, scope: s.scope, policy: s.policy, observe: true}
+	return &Session{engine: s.engine, scope: s.scope, policy: s.policy, observedRequest: s}
 }
 
-// UnrestoredTokens counts observed occurrences with the {{CCLOAD_ marker that
-// could not be restored, including damaged and truncated placeholders.
-func (s *Session) UnrestoredTokens() uint64 { return s.unrestored.Load() }
+/**
+ * @brief 统计当前响应中能确认来源的还原失败。
+ * @return 未能还原的不同占位符数，同一标记的多个流式事件只计一次。
+ */
+func (s *Session) UnrestoredTokens() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return uint64(len(s.unrestored))
+}
+
+/**
+ * @brief 检查本次响应是否含有无法确认来源的标记。
+ * @return 发现未知占位符或残缺前缀时为 true。
+ */
+func (s *Session) HasUnrecognizedMarkers() bool { return s.unrecognized.Load() }
 
 // RestoredTokens counts observed placeholder occurrences that were restored.
 func (s *Session) RestoredTokens() uint64 { return s.restored.Load() }
@@ -933,13 +949,46 @@ func (s *Session) RestoreText(text string) string {
 }
 
 /**
- * @brief 记录一次按原文输出的占位符
- * @note 仅更新当前输出观测会话的计数。
+ * @brief 记录因跨越 Gemini 签名边界而必须原样保留的标记。
+ * @param token 已识别的完整占位符，可能来自上游保存的历史。
+ * @note 仅核实本调用方的映射，不续期、不返回原值。
  */
-func (s *Session) ObserveUnrestoredPlaceholder() {
-	if s.observe {
-		s.unrestored.Add(1)
+func (s *Session) ObserveUnrestoredPlaceholder(token string) {
+	key := canonicalPlaceholder(token)
+	e := s.engine
+	e.mu.Lock()
+	held := e.scopes[s.scope]
+	known := held != nil && held.livePlaceholder(key, e.now()) != nil
+	e.mu.Unlock()
+	s.recordUnrestored(key, known)
+}
+
+/**
+ * @brief 仅将字典已确认或本轮实际发出过的映射计为还原失败。
+ * @param key 规范化后的完整占位符。
+ * @param known 当前调用方字典中是否存在有效映射。
+ * @note 未知文本可能来自源码示例，不保存其内容。
+ */
+func (s *Session) recordUnrestored(key string, known bool) {
+	request := s.observedRequest
+	if request == nil {
+		return
 	}
+	if !known {
+		request.mu.RLock()
+		_, known = request.sent[key]
+		request.mu.RUnlock()
+	}
+	if !known {
+		s.unrecognized.Store(true)
+		return
+	}
+	s.mu.Lock()
+	if s.unrestored == nil {
+		s.unrestored = make(map[string]struct{})
+	}
+	s.unrestored[key] = struct{}{}
+	s.mu.Unlock()
 }
 
 /**
@@ -950,18 +999,19 @@ func (s *Session) ObserveUnrestoredPlaceholder() {
  * @note 刷新命中项的空闲时间，在输出观测会话中计数。
  */
 func (s *Session) RestorePlaceholder(token string) (string, bool) {
+	key := canonicalPlaceholder(token)
 	e := s.engine
 	e.mu.Lock()
 	var item *entry
 	if held := e.scopes[s.scope]; held != nil {
-		item = held.resolvePlaceholder(canonicalPlaceholder(token), e.now(), false)
+		item = held.resolvePlaceholder(key, e.now(), false)
 	}
 	e.mu.Unlock()
 	if item == nil {
-		s.ObserveUnrestoredPlaceholder()
+		s.recordUnrestored(key, false)
 		return token, false
 	}
-	if s.observe {
+	if s.observedRequest != nil {
 		s.restored.Add(1)
 	}
 	return restorePlaceholderValue(token, item), true
@@ -984,19 +1034,17 @@ func canonicalPlaceholder(token string) string {
 }
 
 /**
- * @brief 在已跳过的文本中记录旧格式的损坏或截断前缀。
+ * @brief 将未构成完整占位符的前缀归入来源不明的标记。
  * @param text 已解码的文本片段。
  * @note 仅更新输出观测会话。
  */
-func (s *Session) ObserveUnrestoredPrefixes(text string) {
-	if !s.observe {
+func (s *Session) ObserveUnrecognizedPrefixes(text string) {
+	if s.observedRequest == nil || s.unrecognized.Load() {
 		return
 	}
-	count := strings.Count(text, "{{CCLOAD_")
-	if strings.Contains(text, "%7") {
-		count += len(encodedPlaceholderPrefix.FindAllStringIndex(text, -1))
+	if strings.Contains(text, "{{CCLOAD_") || strings.Contains(text, "%7") && encodedPlaceholderPrefix.MatchString(text) {
+		s.unrecognized.Store(true)
 	}
-	s.unrestored.Add(uint64(count))
 }
 
 /**
@@ -1092,15 +1140,17 @@ func (s *Session) restoreMode(text string, escaped, syntaxOnly bool) string {
 		spans = append(spans, [2]int{a, b})
 	}
 	values := s.engine.resolve(s.scope, text, spans, syntaxOnly)
-	if s.observe && !syntaxOnly {
+	if s.observedRequest != nil && !syntaxOnly {
 		resolved := 0
 		for _, span := range spans {
-			if _, ok := values[text[span[0]:span[1]]]; ok {
+			token := text[span[0]:span[1]]
+			if _, ok := values[token]; ok {
 				resolved++
+			} else {
+				s.recordUnrestored(canonicalPlaceholder(token), false)
 			}
 		}
 		s.restored.Add(uint64(resolved))
-		s.unrestored.Add(uint64(len(spans) - resolved))
 	}
 	if len(values) == 0 {
 		return text
@@ -1156,6 +1206,20 @@ func (e *Engine) resolve(scope [32]byte, text string, spans [][2]int, syntaxOnly
 }
 
 /**
+ * @brief 在已锁定的调用方字典中查找有效映射，统计时不续期。
+ * @param token 规范化的占位符。
+ * @param now 当前时间。
+ * @return 有效映射，缺失或过期时为 nil。
+ */
+func (held *scopeValues) livePlaceholder(token string, now time.Time) *entry {
+	item := held.placeholders[token]
+	if item == nil || now.Sub(item.used) >= mappingTTL {
+		return nil
+	}
+	return item
+}
+
+/**
  * @brief 在已锁定的调用方字典中读取有效条目并刷新空闲时间
  * @param token 完整占位符
  * @param now 本次查询的时刻
@@ -1164,8 +1228,8 @@ func (e *Engine) resolve(scope [32]byte, text string, spans [][2]int, syntaxOnly
  * @note 调用方持有 Engine.mu；返回条目的原值不可变。
  */
 func (held *scopeValues) resolvePlaceholder(token string, now time.Time, syntaxOnly bool) *entry {
-	item := held.placeholders[token]
-	if item == nil || syntaxOnly && !item.syntax || now.Sub(item.used) >= mappingTTL {
+	item := held.livePlaceholder(token, now)
+	if item == nil || syntaxOnly && !item.syntax {
 		return nil
 	}
 	item.used, held.used = now, now
@@ -1186,7 +1250,7 @@ func (e *Engine) categories(scope [32]byte, body []byte) map[string]string {
 	out := make(map[string]string)
 	for _, span := range spans {
 		placeholder := body[span[0]:span[1]]
-		if item := held.placeholders[string(placeholder)]; item != nil && now.Sub(item.used) < mappingTTL {
+		if item := held.livePlaceholder(string(placeholder), now); item != nil {
 			out[string(placeholder)] = item.category
 		}
 	}
