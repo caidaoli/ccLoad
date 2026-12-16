@@ -74,9 +74,9 @@ Protocol facts used:
 - Quota supplies `usagePercent` and `refreshCountdownSeconds`, not a dollar
   balance. Subscription absolute quantities and declared unit remain separate.
 
-ccLoad decisions: refresh margin is one minute; omitted refresh expiry becomes
-unknown rather than a fabricated TTL; missing/invalid quota and an empty visible
-chat catalog are errors. Browser OAuth reuses ccLoad's in-memory OAuth manager
+ccLoad uses a one-minute refresh margin for proxy requests. An omitted refresh
+expiry is unknown. Missing or invalid quota and an empty visible chat catalog
+are errors. Browser OAuth reuses ccLoad's in-memory OAuth manager
 and validates identity before persisting credentials. HTTP 403 is normalized to 401 for credential refresh.
 Control-plane errors expose the endpoint path, actual HTTP status and numeric
 business code, while retaining normalized status separately for retry decisions;
@@ -84,6 +84,15 @@ upstream response messages and token-bearing URLs are never exposed.
 Subscription is optional: failures preserve quota unless authentication fails or
 the request context is canceled. No static model fallback, model aliases, SDK-generated
 fingerprints, raw response exposure, or redirect following is added.
+
+Quota queries use the stored access token first, following
+[Agent2Providers Accio WASM v0.1.4](https://github.com/ProvidersPlugin/Agent2Providers/blob/wasm-accio-v0.1.4/wasm/accio/src/usage.rs#L178-L187).
+Only an authentication rejection with a refresh token available triggers one
+refresh and one retry. When a refresh reports a conflicting user ID, ccLoad
+checks the returned access token against the original account via userinfo
+before saving. A GLOBAL account on 2026-12-16 returned both tokens unchanged
+with a later expiry and a conflicting ID. Userinfo confirmed the original
+account, and both quota and subscription succeeded before and after renewal.
 
 Inference uses `POST /api/adk/llm/generateContent?sg_k=md5(request_id)` with
 body `token`, `message_id`, `tenant=accio-agent`, `iai_tag=phoenix-desktop`,

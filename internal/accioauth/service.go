@@ -225,7 +225,13 @@ func (s *Service) CompleteIdentity(ctx context.Context, credential *Credential) 
 	return c, nil
 }
 
-// Refresh rotates tokens without mutating the imported credential on failure.
+/**
+ * @brief 轮换 Accio 令牌，刷新返回的账号标识冲突时用新访问令牌向 userinfo 核实归属。
+ * @param ctx 刷新与身份核验共用的请求上下文。
+ * @param credential 待刷新的凭据，原值保持不变。
+ * @return 已验证的新凭据，失败时为 nil。
+ * @return 缺少刷新令牌时返回 ErrCannotRefresh；请求失败、响应无效或无法确认原账号时返回错误。
+ */
 func (s *Service) Refresh(ctx context.Context, credential *Credential) (*Credential, error) {
 	c, err := authCopy(credential)
 	if err != nil {
@@ -242,12 +248,6 @@ func (s *Service) Refresh(ctx context.Context, credential *Credential) (*Credent
 	token := authText(data, "accessToken", "access_token")
 	if token == "" {
 		return nil, errors.New("accio refresh response is missing accessToken")
-	}
-	if id := authText(data, "userId", "user_id"); id != "" {
-		if c.UserID != "" && c.UserID != id {
-			return nil, errors.New("accio refreshed token owner does not match credential")
-		}
-		c.UserID = id
 	}
 	c.AccessToken = token
 	if refresh := authText(data, "refreshToken", "refresh_token"); refresh != "" {
@@ -267,6 +267,12 @@ func (s *Service) Refresh(ctx context.Context, credential *Credential) (*Credent
 	c.ExpiresAt, err = authExpiry(expiry)
 	if err != nil {
 		return nil, err
+	}
+	if id := authText(data, "userId", "user_id"); id != "" {
+		if c.UserID != "" && c.UserID != id {
+			return s.CompleteIdentity(ctx, c)
+		}
+		c.UserID = id
 	}
 	if err := c.Normalize(); err != nil {
 		return nil, err

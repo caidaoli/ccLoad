@@ -13,7 +13,8 @@
 - Accio 先将 `system` / `developer` 文本中的 `Claude`、`Codex` 大小写敏感替换为 `Accio`，再复用 `antigravity_sensitive_words`。后者仅处理 `system` / `developer` 消息字符串和 text 内容块；在渠道请求体规则之后、ADK 编码之前插入零宽字符，正常代理与管理测试共用入口。空数组只禁用零宽处理，名称替换仍生效；敏感词配置修改后重启生效。
 - `accio_oauth` 对 Registry 暴露逻辑 OpenAI Chat。支持显式 `region=cn|global` 的 PKCE 网页授权及 canonical/官方 camelCase JSON 凭据导入，无签到；按地区与用户标识账号。重新导入保留模型配置，目录批量导入按身份去重。
 - 网页授权复用 Codex OAuth 管理器的启动、回调、状态、取消及生命周期：国内登录 `www.accio-ai.com/login`，国际登录 `www.accio.com/login`，客户端 `accio-work`；随机本机端口接收 `/auth/callback-accio`，远程部署可提交完整回调 URL。`return_url` 与换码 `redirectUri` 逐字相同；state 一次性消费，PKCE verifier 留在服务端。
-- 国内国际共用 `phoenix-gw.alibaba.com`，`x-package-region` 分别为 `CN` / `GLOBAL`。用户资料 `/api/auth/userinfo` 使用 POST JSON `accessToken`（2026-10-20 实测纠正参考项目 GET 导致的 405）；额度与订阅 GET 使用 query `accessToken`，刷新 POST 使用 body `accessToken/refreshToken`；不携带 Bearer。临期一分钟刷新、401/403 单次刷新、singleflight 与 CAS 保留新凭据及并发额度快照。
+- 国内国际共用 `phoenix-gw.alibaba.com`，`x-package-region` 分别为 `CN` / `GLOBAL`。用户资料 `/api/auth/userinfo` 使用 POST JSON `accessToken`（2026-10-20 实测纠正参考项目 GET 导致的 405）。额度与订阅 GET 使用 query `accessToken`，刷新 POST 使用 body `accessToken/refreshToken`，不携带 Bearer。
+- 代理临期一分钟刷新。管理端查额度和订阅先用现有访问令牌，即使本地已到期也只在上游返回 401/403 且存在刷新令牌时刷新并重查一次。刷新响应的 `userId` / `user_id` 与原账号冲突时，用返回的访问令牌查询 `userinfo`，确认仍是原账号才保存。令牌值相同也可延长有效期。singleflight 合并并发刷新，CAS 保留并发写入的额度快照。
 - 目录 `POST /api/llm/config` 获取可见对话模型，公开 ID 与推理 body 的 `model` 统一使用目录 `modelName`，列表按名称去重、不生成编码重定向，缺少名称的条目跳过。不解析或匹配 `modelCode`，旧编码重定向不兼容；不使用静态别名或兜底模型。目录按渠道/地区/用户缓存一小时并绑定访问令牌指纹，避免换凭据仍用旧能力。
 - `accio_wire.go` 在统一出站边界构造 ADK `/api/adk/llm/generateContent?sg_k=md5(request_id)` 请求；认证 token 仅放实际请求体，逻辑请求留给调试/重试/转换。消息、工具及思考参数转原生字段，思考落点由模型目录 `protocol` 决定。
 - Accio 会话字段 `session_key`、`conversation_id/name` 在跨协议转换后、渠道 BodyRules 前从原始 body 补回；接受驼峰及 `session_id/sessionId` 别名，按原生名优先取首个非空字符串并去首尾空白。非字符串报错；重试不恢复规则已删除的字段，不从头部推导会话。每次 `request_id/message_id` 仍独立生成。

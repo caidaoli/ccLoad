@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -1043,6 +1044,91 @@ func TestAccioImportAndUsage(t *testing.T) {
 	s.HandleImportAccioCredential(c)
 	if w.Code != 400 {
 		t.Fatalf("region mismatch accepted: %d", w.Code)
+	}
+}
+
+/**
+ * @brief 验证 Accio 额度刷新先使用当前令牌，仅在上游拒绝认证时刷新并重试。
+ * @param t 测试上下文。
+ */
+func TestAccioUsageRefreshOnRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		refreshToken        string
+		quotaStatus         int
+		subscriptionRejects bool
+		retryRejects        bool
+		wantRetries         int32
+		wantErrorCode       int
+	}{
+		{name: "expired token accepted", refreshToken: "old-refresh", quotaStatus: http.StatusOK},
+		{name: "subscription rejects then refreshes", refreshToken: "old-refresh", quotaStatus: http.StatusOK, subscriptionRejects: true, wantRetries: 1},
+		{name: "unauthorized without refresh token", quotaStatus: http.StatusUnauthorized, wantErrorCode: http.StatusUnauthorized},
+		{name: "non-authentication error", refreshToken: "old-refresh", quotaStatus: http.StatusTooManyRequests, wantErrorCode: http.StatusTooManyRequests},
+		{name: "retry rejects again", refreshToken: "old-refresh", quotaStatus: http.StatusUnauthorized, retryRejects: true, wantRetries: 1, wantErrorCode: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newInMemoryServer(t)
+			ctx := context.Background()
+			payload, err := (&accioauth.Credential{Region: "global", AccessToken: "old-access", RefreshToken: tc.refreshToken, UserID: "same-user", ExpiresAt: time.Now().Add(-time.Hour).Unix()}).JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := s.store.CreateConfig(ctx, newAccioChannel("quota", payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var queries, retries, refreshes atomic.Int32
+			accioTestClient(s, func(r *http.Request) (*http.Response, error) {
+				token := r.URL.Query().Get("accessToken")
+				switch r.URL.Path {
+				case "/api/entitlement/quota":
+					switch token {
+					case "old-access":
+						queries.Add(1)
+						if tc.quotaStatus != http.StatusOK {
+							return accioTestResponse(r, tc.quotaStatus, `{}`), nil
+						}
+					case "new-access":
+						retries.Add(1)
+						if tc.retryRejects {
+							return accioTestResponse(r, http.StatusUnauthorized, `{}`), nil
+						}
+					default:
+						return nil, errors.New("unexpected Accio quota access token")
+					}
+					return accioTestResponse(r, http.StatusOK, `{"data":{"usagePercent":25}}`), nil
+				case "/api/entitlement/currentSubscription":
+					if tc.subscriptionRejects && token == "old-access" {
+						return accioTestResponse(r, http.StatusOK, `{"success":false,"code":403}`), nil
+					}
+					return accioTestResponse(r, http.StatusOK, `{"data":{"planName":"Pro"}}`), nil
+				case "/api/auth/refresh_token":
+					refreshes.Add(1)
+					return accioTestResponse(r, http.StatusOK, `{"data":{"accessToken":"new-access","userId":"same-user"}}`), nil
+				default:
+					return nil, fmt.Errorf("unexpected Accio request %s %s", r.Method, r.URL.Path)
+				}
+			})
+			usage, err := s.refreshOAuthUsage(ctx, cfg.ID)
+			if queries.Load() != 1 || retries.Load() != tc.wantRetries || refreshes.Load() != tc.wantRetries {
+				t.Errorf("quota attempts with saved token = %d, with rotated token = %d, refresh requests = %d; want 1, %d, %d", queries.Load(), retries.Load(), refreshes.Load(), tc.wantRetries, tc.wantRetries)
+			}
+			if tc.wantErrorCode != 0 {
+				var upstream *accioauth.HTTPError
+				if !errors.As(err, &upstream) || upstream.StatusCode != tc.wantErrorCode {
+					t.Fatalf("usage error = %v, want Accio status %d", err, tc.wantErrorCode)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if usage.PlanType != "Pro" || len(usage.Windows) != 1 || usage.Windows[0].UsedPercent != 25 {
+				t.Fatalf("usage = %+v", usage)
+			}
+		})
 	}
 }
 

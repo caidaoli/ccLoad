@@ -12,8 +12,16 @@ import (
 	"ccLoad/internal/model"
 )
 
+/**
+ * @brief 查询 Accio 额度与订阅，以查询端点的认证结果决定是否刷新令牌。
+ * @param ctx 查询及等待刷新结果的上下文。
+ * @param cfg Accio 渠道及当前已保存的凭据。
+ * @return 额度与可选的订阅信息，失败时为 nil。
+ * @return 凭据解析、查询或刷新失败时返回对应错误，成功时为 nil。
+ * @note 仅在收到归一后的 401 且有刷新令牌时尝试轮换凭据，成功后重新查询一次。
+ */
 func (s *Server) requestAccioUsage(ctx context.Context, cfg *model.Config) (*oauthUsageSummary, error) {
-	c, err := s.accioCredentials.credential(ctx, cfg, false, "")
+	c, err := accioauth.ParseCredential([]byte(cfg.OAuthCredential))
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +29,7 @@ func (s *Server) requestAccioUsage(ctx context.Context, cfg *model.Config) (*oau
 	service.Client = s.getClientForChannel(cfg)
 	usage, err := service.FetchUsage(ctx, c)
 	var endpointErr *accioauth.HTTPError
-	if errors.As(err, &endpointErr) && endpointErr.StatusCode == http.StatusUnauthorized {
+	if c.RefreshToken != "" && errors.As(err, &endpointErr) && endpointErr.StatusCode == http.StatusUnauthorized {
 		c, err = s.accioCredentials.credential(ctx, cfg, true, c.AccessToken)
 		if err == nil {
 			usage, err = service.FetchUsage(ctx, c)

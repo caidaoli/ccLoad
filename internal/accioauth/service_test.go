@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -268,7 +269,7 @@ func TestIdentityAndRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.DeviceID != "desktop-test" || fresh.SGCookie != "session=rotated; companion=value" || fresh.AccessToken != "new-access" || fresh.RefreshToken != "new-refresh" || fresh.ExpiresAt != 1800000000 || fresh.OAuthUsage != "saved" {
+	if fresh.DeviceID != "desktop-test" || fresh.SGCookie != "session=rotated; companion=value" || fresh.AccessToken != "new-access" || fresh.RefreshToken != "new-refresh" || fresh.ExpiresAt != 1800000000 || fresh.OAuthUsage != "saved" || fresh.UserID != "42" {
 		t.Fatalf("invalid refreshed credential: %#v", fresh)
 	}
 	if original.UserID != "" || original.AccessToken != "old+access" || profile.AccessToken != "old+access" || profile.SGCookie != "session=original" {
@@ -284,8 +285,73 @@ func TestIdentityAndRefresh(t *testing.T) {
 	if _, err := s.CompleteIdentity(context.Background(), profile); err == nil {
 		t.Fatal("accepted mismatched identity")
 	}
-	if _, err := s.Refresh(context.Background(), profile); err == nil {
-		t.Fatal("accepted mismatched refreshed identity")
+}
+
+/**
+ * @brief 刷新响应的账号标识冲突时，以新令牌查询的用户身份核对原账号。
+ * @param t 测试上下文。
+ */
+func TestRefreshConflictingUserID(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		idField         string
+		access          string
+		refresh         string
+		profileResponse string
+		wantError       bool
+	}{
+		{"expiry extended without rotation", "userId", "old-access", "old-refresh", `{"data":{"userId":"42"}}`, false},
+		{"rotated tokens verified", "user_id", "new-access", "new-refresh", `{"data":{"user":{"id":42}}}`, false},
+		{"different owner", "userId", "new-access", "new-refresh", `{"data":{"user":{"id":"other"}}}`, true},
+		{"missing owner", "userId", "new-access", "new-refresh", `{"data":{"user":{}}}`, true},
+		{"lookup rejected", "userId", "new-access", "new-refresh", `{"success":false,"code":"401"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var profileCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/auth/refresh_token":
+					_, _ = fmt.Fprintf(w, `{"data":{"accessToken":%q,"refreshToken":%q,"expiresAt":1800000000000,%q:"other"}}`, tc.access, tc.refresh, tc.idField)
+				case "/api/auth/userinfo":
+					profileCalls.Add(1)
+					assertAccioRequestHeaders(t, r, "GLOBAL", "application/json")
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					if r.Method != http.MethodPost || r.URL.RawQuery != "" || !reflect.DeepEqual(body, map[string]string{"accessToken": tc.access}) {
+						t.Errorf("invalid profile request: %s %s %#v", r.Method, r.URL, body)
+					}
+					_, _ = fmt.Fprint(w, tc.profileResponse)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			s := NewService(server.Client())
+			s.BaseURL = server.URL
+			original := &Credential{Region: "global", UserID: "42", AccessToken: "old-access", RefreshToken: "old-refresh", ExpiresAt: 1}
+			before := *original
+			fresh, err := s.Refresh(context.Background(), original)
+			if *original != before {
+				t.Error("input credential was mutated")
+			}
+			if calls := profileCalls.Load(); calls != 1 {
+				t.Errorf("userinfo requests = %d, want 1", calls)
+			}
+			if tc.wantError {
+				if err == nil || fresh != nil {
+					t.Fatalf("expected refresh rejection, got credential %#v and error %v", fresh, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fresh.UserID != "42" || fresh.AccessToken != tc.access || fresh.RefreshToken != tc.refresh || fresh.ExpiresAt != 1800000000 {
+				t.Fatalf("invalid refreshed credential: %#v", fresh)
+			}
+		})
 	}
 }
 
@@ -298,11 +364,16 @@ func TestRefreshOmittedFields(t *testing.T) {
 		"rotated cookie": `{"data":{"accessToken":"new","sgcookie":"session=rotated"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) }))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/auth/refresh_token" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+				_, _ = fmt.Fprint(w, body)
+			}))
 			defer server.Close()
 			s := NewService(server.Client())
 			s.BaseURL = server.URL
-			c, err := s.Refresh(context.Background(), &Credential{Region: "global", AccessToken: "old", RefreshToken: "refresh", SGCookie: "session=original", ExpiresAt: 1})
+			c, err := s.Refresh(context.Background(), &Credential{Region: "global", UserID: "42", AccessToken: "old", RefreshToken: "refresh", SGCookie: "session=original", ExpiresAt: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -310,7 +381,7 @@ func TestRefreshOmittedFields(t *testing.T) {
 			if name == "rotated cookie" {
 				wantCookie = "session=rotated"
 			}
-			if c.RefreshToken != "refresh" || c.SGCookie != wantCookie || c.ExpiresAt != 0 {
+			if c.RefreshToken != "refresh" || c.SGCookie != wantCookie || c.ExpiresAt != 0 || c.UserID != "42" {
 				t.Fatalf("omitted fields mishandled: %#v", c)
 			}
 		})
