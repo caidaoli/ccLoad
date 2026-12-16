@@ -38,7 +38,7 @@ def native_fixture(cli="2.1.314", sdk="0.128.0", node="26.12.1"):
     ).encode()
 
 
-def aot_fixture(sdk=b"0.128.0", extra_literals=()):
+def aot_fixture(sdk=b"0.128.0", extra_literals=(), *, split=False, code=None):
     """Minimal arm64 Bun image with independent string, literal, name and shape tables."""
     header = bytearray(0x240)
     header[:8] = b"BUNAOT01"
@@ -49,12 +49,23 @@ def aot_fixture(sdk=b"0.128.0", extra_literals=()):
         strings.extend(value)
         return struct.pack("<I", ref)
 
-    values = [
-        b"2.1.346 (Claude Code)", b"claude-cli/2.1.346 (external, ", b"node_version:26.12.1",
-        b"0.111.0", b"other_request_refused", sdk, b"browser:", b"other:", b"x32",
-        b"OpenBSD", b"MacOS", b"Other:", b"FreeBSD", *([b"config"] * 17),
-        b"anthropic-sdk-typescript/", *extra_literals,
-    ]
+    if split:
+        values = [
+            b"2.1.347 (Claude Code)", b"0.111.0", sdk, b"env-login", b"Anthropic/JS ",
+            b"browser:", b"other:", b"OpenBSD", b"Other:", b"FreeBSD", b"x32",
+            b"claude-cli/2.1.347 (external, ", b"other_request_refused", *([b"config"] * 16),
+            b"anthropic-sdk-typescript/", b"node_version:26.12.1", b"9.9.9",
+        ]
+        if code is None:
+            code = sdk_code()
+    else:
+        values = [
+            b"2.1.346 (Claude Code)", b"claude-cli/2.1.346 (external, ", b"node_version:26.12.1",
+            b"0.111.0", b"other_request_refused", sdk, b"browser:", b"other:", b"x32",
+            b"OpenBSD", b"MacOS", b"Other:", b"FreeBSD", *([b"config"] * 17),
+            b"anthropic-sdk-typescript/",
+        ]
+    values.extend(extra_literals)
     refs = [descriptor(value, 7) for value in reversed(values)]
     literals = b"".join(reversed(refs))
     keys = (b"Arch", b"Lang", b"OS", b"Package-Version", b"Runtime", b"Runtime-Version")
@@ -62,15 +73,45 @@ def aot_fixture(sdk=b"0.128.0", extra_literals=()):
     shape = struct.pack("<II8x", 6, 1) + b"".join(
         struct.pack("<I8x", 0x20000000 | index) for index in reversed(range(6))
     )
+    if split:
+        # Allocation 2 refers to class 1, whose template precedes the six keys.
+        table = bytearray(0xC0)
+        table[:4] = b"CYPD"
+        struct.pack_into("<II", table, 0x54, 0x80, 2)
+        struct.pack_into("<II", table, 0x6C, 0x90, 3)
+        struct.pack_into("<I", table, 0x84, 0xB0)
+        table[0x90 + 2 * 6] = 1
+        table.extend(shape)
+        struct.pack_into("<I", table, 0xC0 + 16 + 3 * 12 + 8, 0x18)
+        shape = table
     struct.pack_into("<I", header, 0x23C, len(values))
     for field, table in ((0xD8, strings), (0xE8, literals), (0xF8, names), (0x120, shape)):
         struct.pack_into("<II", header, field, len(header), len(table))
         header.extend(table)
     struct.pack_into("<Q", header, 0x28, len(header))
+    if code:
+        struct.pack_into("<Q", header, 0x40, len(code))
+        header.extend(code)
     return (b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + bytes(56)
             + b"nodejsVersion\x0026.12.1\x00wordSize\x00"
             + b"headersUrl\x00https://nodejs.org/download/release/v26.12.1/node-v26.12.1-headers.tar.gz\x00"
             + header)
+
+
+def sdk_code(version=2, slot=0x80, allocation=2):
+    """Arm64 fixture with a literal initializer and a Stainless header constructor."""
+    words = [
+        0x91418351, 0xB8607A30, 0x34000070, 0x8B100F20,  # string lookup
+        0xF951DF4B, 0xB8A9596C, 0x8B0C016B, 0xF85F016C,  # object allocation
+        0xD2800000 | version << 5, 0xF2A00000, 0x97FFFFF6,  # load literal into x0
+        0xD1400F51, 0xF9004220,  # str x0, [x17, #0x80]
+        0xD1400F40, 0xF9400000 | (slot // 8) << 10,  # read global into x0
+        0xD2800009 | allocation << 5, 0xF2A00009, 0xAA0003E1, 0x97FFFFF2,
+        0xD2800062, 0xF2A00002, 0x94000004, 0xD343FC42,
+        0xB8010002, 0xF8018001,  # store Lang and Package-Version
+        0x91418351, 0xB8627A30, 0x34000070, 0x8B100F22,  # Lang lookup via x2
+    ]
+    return struct.pack(f"<{len(words)}I", *words)
 
 
 class ClaudeProfileCLITest(unittest.TestCase):
@@ -159,6 +200,61 @@ class ClaudeProfileCLITest(unittest.TestCase):
             "missing SDK identity": complete.replace(b"anthropic-sdk-typescript/", b"x" * 25),
             "missing header": complete.replace(b"X-Stainless-Package-Version", b"X-Stainless-Unknown-Version"),
             "unreferenced header names": complete[:-72] + bytes(72),
+        }
+        for name, data in variants.items():
+            with self.subTest(name=name):
+                self.binary.write_bytes(data)
+                result = self.run_cli("--apply")
+                self.assert_kept(result)
+                self.assertIn("WARNING", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_ordered_aot_can_also_contain_the_js_prefix(self):
+        self.binary.write_bytes(aot_fixture(extra_literals=[b"Anthropic/JS "]))
+        result = self.run_cli("--check")
+        self.assert_kept(result)
+        self.assertIn("Extracted: CLI 2.1.346, SDK 0.128.0, Node v26.12.1", result.stdout)
+
+    def test_split_aot_uses_the_version_assigned_to_the_stainless_header(self):
+        for index, expected in [(2, "0.139.2"), (1, "0.111.0")]:
+            with self.subTest(index=index):
+                self.binary.write_bytes(aot_fixture(b"0.139.2", split=True, code=sdk_code(index)))
+                result = self.run_cli("--check")
+                self.assert_kept(result)
+                self.assertIn(f"Extracted: CLI 2.1.347, SDK {expected}, Node v26.12.1", result.stdout)
+        result = self.run_cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.source.read_bytes(), BASELINE.replace(
+            b"2.1.313", b"2.1.347").replace(b"0.127.0", b"0.111.0").replace(b"v26.11.0", b"v26.12.1"))
+
+    def test_split_aot_unproven_sdk_keeps_entire_baseline(self):
+        complete = aot_fixture(split=True)
+
+        def change_word(old, new):
+            return complete.replace(struct.pack("<I", old), struct.pack("<I", new))
+
+        variants = {
+            "missing code": aot_fixture(split=True, code=b""),
+            "truncated code": complete[:-1],
+            "unrelated code outside section": aot_fixture(split=True, code=b"") + sdk_code(),
+            "different globals": aot_fixture(split=True, code=sdk_code(slot=0x88)),
+            "wrong class": aot_fixture(split=True, code=sdk_code(allocation=1)),
+            "invalid shape": aot_fixture(split=True, code=sdk_code(allocation=3)),
+            "truncated classes": complete.replace(struct.pack("<II", 0x80, 2), struct.pack("<II", 0x80, 999)),
+            "wrong field": change_word(0xF8018001, 0xF8020001),
+            "second store x0": aot_fixture(
+                split=True, code=sdk_code() + struct.pack("<II", 0xD1400F51, 0xF9004220)),
+            "second store x1": aot_fixture(
+                split=True, code=sdk_code() + struct.pack("<II", 0xD1400F51, 0xF9004221)),
+            "invalid branch": change_word(0x97FFFFF6, 0x97FFFF00),
+            "invalid Lang branch": change_word(0x94000004, 0x97FFFF00),
+            "wrong Lang loader": change_word(0xB8627A30, 0xB8607A30),
+            "not a version": aot_fixture(split=True, code=sdk_code(version=3)),
+            "invalid index": aot_fixture(split=True, code=sdk_code(version=65535)),
+            "missing prefix": complete.replace(b"Anthropic/JS ", b"x" * 13),
+            "ambiguous prefix": aot_fixture(split=True, extra_literals=[b"Anthropic/JS "]),
+            "wrong loader": change_word(0xB8607A30, 0),
+            "missing header": complete.replace(b"X-Stainless-Package-Version", b"X-Stainless-Unknown-Version"),
         }
         for name, data in variants.items():
             with self.subTest(name=name):

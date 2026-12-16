@@ -99,8 +99,97 @@ def native_image(path, product):
             yield data
 
 
+def aot_sdk_index(data, begin, size, shapes, shape_size, header):
+    """Trace the arm64 Stainless Package-Version assignment back to a literal ID."""
+    end = begin + size
+    if not size or size % 4 or end > len(data):
+        raise UnknownProfile("invalid Bun AOT code section")
+    if shape_size < 0x74 or data[shapes:shapes + 4] != b"CYPD":
+        raise UnknownProfile("unsupported AOT object table")
+
+    # CYPD maps each six-byte allocation record to a class (low 24 bits),
+    # then to a template with a 16-byte prefix before the property list.
+    classes, class_count = struct.unpack_from("<II", data, shapes + 0x54)
+    records, record_count = struct.unpack_from("<II", data, shapes + 0x6C)
+    if classes + class_count * 4 > shape_size or records + record_count * 6 > shape_size:
+        raise UnknownProfile("truncated AOT object table")
+    package_offset, = struct.unpack_from("<I", data, header + 16 + 3 * 12 + 8)
+    if package_offset != 0x18:
+        raise UnknownProfile("unsupported AOT Package-Version field")
+
+    def immediate(pc, register):
+        """Decode a MOVZ/MOVK pair loading a 32-bit ID into xN."""
+        low, high = struct.unpack_from("<II", data, pc)
+        if low & 0xFFE0001F != 0xD2800000 | register or high & 0xFFE0001F != 0xF2A00000 | register:
+            return None
+        return (low >> 5 & 0xFFFF) | (high >> 5 & 0xFFFF) << 16
+
+    def call_target(pc):
+        # BL encodes a signed 26-bit displacement in instruction words.
+        call, = struct.unpack_from("<I", data, pc)
+        target = pc + ((call & 0x1FFFFFF) - (call & 0x2000000)) * 4
+        if call >> 26 != 0b100101 or target < begin or target + 16 > end:
+            raise UnknownProfile("invalid AOT SDK call")
+        return struct.unpack_from("<4I", data, target)
+
+    def literal_cache(pc, register):
+        """Check the lookup via xN and return the cache page relative to x26."""
+        page, load, miss, expand = call_target(pc)
+        if (page & 0xFFC003FF != 0x91400351 or load != 0xB8607A30 | (register << 16)
+                or miss & 0xFF00001F != 0x34000010 or expand != 0x8B100F20 | register):
+            raise UnknownProfile("unrecognized AOT SDK literal loader")
+        return page
+
+    # The header constructor passes the shape ID in x9 and preserves the
+    # global value in x1 across allocation. It writes Lang and Package-Version
+    # with stur w2, [x0, #0x10] and stur x1, [x0, #0x18], respectively.
+    tail = struct.pack("<3I", 0xD343FC42, 0xB8010002, 0xF8018001)
+    slots = set()
+    for match in re.compile(re.escape(tail)).finditer(data, begin, end):
+        pos = match.start() - 36
+        if pos < begin or (pos - begin) % 4:
+            continue
+        index = immediate(pos + 8, 9)
+        if index is None or index >= record_count:
+            continue
+        entry = shapes + records + index * 6
+        class_id = int.from_bytes(data[entry:entry + 3], "little")
+        if class_id >= class_count:
+            continue
+        template, = struct.unpack_from("<I", data, shapes + classes + class_id * 4)
+        if shapes + template + 16 != header:
+            continue
+        sub, load, move = struct.unpack_from("<II8xI", data, pos)
+        if (sub & 0xFFC003FF != 0xD1400340 or load & 0xFFC003FF != 0xF9400000
+                or move != 0xAA0003E1 or immediate(pos + 24, 2) is None
+                or call_target(pos + 20) != (0xF951DF4B, 0xB8A9596C, 0x8B0C016B, 0xF85F016C)):
+            raise UnknownProfile("unrecognized AOT Stainless constructor")
+        slots.add((sub & 0x3FFC00, load & 0x3FFC00, literal_cache(pos + 32, 2)))
+    if len(slots) != 1:
+        raise UnknownProfile("missing or ambiguous AOT Package-Version assignment")
+
+    # Match sub x17, x26, #page / str xN, [x17, #offset] for any source
+    # register. Only one initializer is allowed and it must store x0.
+    page, offset, cache = slots.pop()
+    base = struct.pack("<I", 0xD1400351 | page)
+    pos = None
+    for match in re.compile(re.escape(base)).finditer(data, begin, end - 4):
+        store, = struct.unpack_from("<I", data, match.end())
+        if (match.start() - begin) % 4 or store & 0xFFFFFFE0 != 0xF9000220 | offset:
+            continue
+        if pos is not None or store & 31:
+            raise UnknownProfile("ambiguous or unsupported AOT SDK initializer")
+        pos = match.start()
+    if pos is None or pos - 12 < begin:
+        raise UnknownProfile("missing AOT SDK initializer")
+    index = immediate(pos - 12, 0)
+    if index is None or literal_cache(pos - 4, 0) != cache:
+        raise UnknownProfile("unrecognized AOT SDK initializer")
+    return index
+
+
 def aot_profile(data, start):
-    """Read the Bun AOT literal pool and object shapes verified in Claude Code 2.1.346."""
+    """Read the Bun AOT layouts verified in Claude Code 2.1.346 and 2.1.347."""
     if (data[:8] != b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" or start + 0x240 > len(data)
             or data.find(b"BUNAOT01", start + 8) != -1
             or any(pattern.search(data) for pattern in PATTERNS.values())):
@@ -135,34 +224,24 @@ def aot_profile(data, start):
     def literal(index):
         return read_string(literals + index * 4, 7)
 
-    # Match the SDK's ordered platform constants, not neighboring bytes in
-    # the deduplicated pool, which also contains versions of unrelated packages.
-    platforms = (b"browser:", b"other:", b"x32", b"OpenBSD", b"MacOS", b"Other:", b"FreeBSD")
     anchors = {
         "CLI": re.compile(rb"(" + VERSION + rb") \(Claude Code\)"),
         "CLI UA": re.compile(rb"claude-cli/(" + VERSION + rb") \(external, "),
         "node agent": re.compile(rb"node_version:(" + VERSION + rb")"),
     }
     seen = {}
+    markers = {}
     for i in range(count):
         value = literal(i)
         for name, pattern in anchors.items():
             match = pattern.fullmatch(value)
             if match and seen.setdefault(name, match[1]) != match[1]:
                 raise UnknownProfile("conflicting AOT " + name + " versions")
-        if value != b"other_request_refused":
-            continue
-        # In this layout the SDK version precedes the platform labels and
-        # 17 config/identity literals, followed by the SDK's User-Agent prefix.
-        if i + 26 >= count or "SDK" in seen:
-            raise UnknownProfile("incomplete or ambiguous AOT SDK constants")
-        sdk = literal(i + 1)
-        if (not re.fullmatch(VERSION, sdk)
-                or tuple(literal(i + j) for j in range(2, 9)) != platforms
-                or literal(i + 26) != b"anthropic-sdk-typescript/"):
-            raise UnknownProfile("unrecognized AOT SDK constants")
-        seen["SDK"] = sdk
-    if "SDK" not in seen or not anchors.keys() <= seen.keys():
+        if value in (b"other_request_refused", b"Anthropic/JS ", b"anthropic-sdk-typescript/"):
+            if value in markers:
+                raise UnknownProfile("ambiguous AOT SDK constants")
+            markers[value] = i
+    if not anchors.keys() <= seen.keys():
         raise UnknownProfile("missing Claude AOT version anchors")
     if seen["CLI"] != seen["CLI UA"]:
         raise UnknownProfile("inconsistent AOT CLI and User-Agent versions")
@@ -173,11 +252,37 @@ def aot_profile(data, start):
         b"Arch", b"Lang", b"OS", b"Package-Version", b"Runtime", b"Runtime-Version"
     )]
     shape = re.compile(rb"\x06\0\0\0\x01\0\0\0.{8}((?:...\x20.{8}){6})", re.DOTALL)
+    header = None
     for match in shape.finditer(data, shapes, shapes + shape_size):
         ids = [key & 0xFFFFFF for key, in struct.iter_unpack("<I8x", match[1])]
         if max(ids) < name_size // 8 and [read_string(names + i * 8, 8) for i in ids] == headers:
-            return seen
-    raise UnknownProfile("missing AOT Stainless header object")
+            if header is not None:
+                raise UnknownProfile("ambiguous AOT Stainless header object")
+            header = match.start()
+    if header is None:
+        raise UnknownProfile("missing AOT Stainless header object")
+
+    refused = markers.get(b"other_request_refused")
+    typescript = markers.get(b"anthropic-sdk-typescript/")
+    if refused is None or typescript is None:
+        raise UnknownProfile("missing AOT SDK constants")
+    platforms = (b"browser:", b"other:", b"x32", b"OpenBSD", b"MacOS", b"Other:", b"FreeBSD")
+    if typescript == refused + 26 and tuple(literal(refused + j) for j in range(2, 9)) == platforms:
+        # 2.1.346 stores the SDK version and platform labels together.
+        index = refused + 1
+    elif b"Anthropic/JS " in markers:
+        # 2.1.347 deduplicates literals across modules. The arm64 code
+        # immediately after the metadata binds the version to the header.
+        code_size, = struct.unpack_from("<Q", data, start + 0x40)
+        index = aot_sdk_index(data, start + size, code_size, shapes, shape_size, header)
+    else:
+        raise UnknownProfile("unrecognized AOT SDK constants")
+    if index >= count:
+        raise UnknownProfile("invalid AOT SDK literal index")
+    seen["SDK"] = literal(index)
+    if not re.fullmatch(VERSION, seen["SDK"]):
+        raise UnknownProfile("invalid AOT SDK version")
+    return seen
 
 
 def extract_profile(path):
