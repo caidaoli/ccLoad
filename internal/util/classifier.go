@@ -387,13 +387,14 @@ var genericRequestErrorMarkers = map[string]struct{}{
 
 /**
  * @brief 判断上游是否因请求内容本身拒绝生成：内容策略拦截或托管生图的请求参数错误。
+ * @param statusCode HTTP 或流内错误状态，未携带状态的错误帧传 0。
  * @param responseBody HTTP 错误正文或 SSE/WebSocket 错误帧。
  * @return error、response.error、body.error 或顶层的 code 为策略拦截码、type 为
- * image_generation_user_error，或 message 以 OpenAI 官方拦截文案开头时返回 true；
+ * image_generation_user_error，或命中已知的 OpenAI、Claude 拒绝文案时返回 true；
  * 任一层带有其他结构化错误码或类型时文案不参与判定。
  * @details 换 Key、模型或渠道都会被同样拒绝；Codex OAuth 没有独立 Key，误判为 Key 级会冷却整个账号池。
  */
-func IsRequestContentRejection(responseBody []byte) bool {
+func IsRequestContentRejection(statusCode int, responseBody []byte) bool {
 	var payload map[string]any
 	if json.Unmarshal(responseBody, &payload) != nil {
 		return false
@@ -422,7 +423,7 @@ func IsRequestContentRejection(responseBody []byte) bool {
 		if !genericCode || !genericType {
 			return false
 		}
-		policyMessage = policyMessage || hasOpenAIPolicyBlockPrefix(detail.Message)
+		policyMessage = policyMessage || isPolicyBlockMessage(statusCode, detail)
 	}
 	return policyMessage
 }
@@ -449,12 +450,18 @@ func requestErrorDetail(container any) sseErrorDetail {
 }
 
 /**
- * @brief 识别 OpenAI 官方的生物、网络安全与安全策略拦截文案。
- * @param text 上游错误说明。
- * @return 去空白后不区分大小写以已知文案开头时为 true；只做前缀匹配，避免回显的提示词误判。
+ * @brief 识别 OpenAI 策略拦截、Anthropic 内容过滤和 CLIProxyAPI 转发的 Claude 拒绝。
+ * @param statusCode HTTP 或流内错误状态，未知时为 0。
+ * @param detail 当前错误容器的类型、错误码与文案。
+ * @return 命中已知整句或前缀时为 true；Claude 文案不能覆盖其他明确的 HTTP 错误状态。
  */
-func hasOpenAIPolicyBlockPrefix(text string) bool {
-	lower := strings.ToLower(strings.TrimSpace(text))
+func isPolicyBlockMessage(statusCode int, detail sseErrorDetail) bool {
+	lower := strings.ToLower(strings.TrimSpace(detail.Message))
+	if lower == "output blocked by content filtering policy" || lower == "claude refusal" ||
+		strings.HasPrefix(lower, "claude refusal (") || strings.HasPrefix(lower, "claude refusal:") {
+		return detail.Type == "invalid_request_error" && detail.Code == "" &&
+			(statusCode == 0 || statusCode == http.StatusBadRequest || statusCode == StatusSSEError)
+	}
 	return strings.HasPrefix(lower, "this content was flagged for possible biological risk.") ||
 		strings.HasPrefix(lower, "this content was flagged for possible cybersecurity risk.") ||
 		strings.HasPrefix(lower, "this request has been flagged for possible cybersecurity risk.") ||
@@ -730,7 +737,7 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 		return HTTPResponseClassification{Level: ErrorLevelClient}
 	}
 	// 内容策略拦截与托管生图参数错误同样只取决于请求内容。
-	if (statusCode == StatusSSEError || statusCode == http.StatusBadRequest) && IsRequestContentRejection(responseBody) {
+	if (statusCode == StatusSSEError || statusCode == http.StatusBadRequest) && IsRequestContentRejection(statusCode, responseBody) {
 		return HTTPResponseClassification{Level: ErrorLevelClient}
 	}
 

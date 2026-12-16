@@ -1687,6 +1687,27 @@ func TestClassifySSEErrorStatus_RequestContentRejection(t *testing.T) {
 }
 
 /**
+ * @brief 验证 Anthropic 拒绝文案只在 SSE 错误没有明确 HTTP 状态时用于推断 400。
+ * @param t 测试上下文。
+ */
+func TestClassifySSEErrorStatus_AnthropicContentRejectionPreservesExplicitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		field string ///< 错误帧使用的顶层状态字段。
+		want  int    ///< 优先于拒绝文案的上游状态。
+	}{
+		{field: "status", want: http.StatusTooManyRequests},
+		{field: "status_code", want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"type":"error",%q:%d,"error":{"type":"invalid_request_error","message":"claude refusal (cyber): blocked"}}`, tc.field, tc.want)
+			if got := classifySSEErrorStatus(body); got != tc.want {
+				t.Fatalf("classifySSEErrorStatus()=%d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+/**
  * @brief 验证错误帧嵌套层级的响应头按外层优先提取，且仍只转发白名单头。
  * @param t 测试上下文。
  */
@@ -1730,37 +1751,65 @@ func TestWebsocketErrorStatusAndHeaders_NestedHeaders(t *testing.T) {
 }
 
 /**
- * @brief 验证内容拒绝的 SSE 错误以 400 返回客户端，不换渠道、不写任何冷却。
+ * @brief 验证内容拒绝的 HTTP 和未提交 SSE 错误以 400 返回客户端，不换渠道、不写冷却。
  * @param t 测试上下文。
  */
-func TestProxy_SSERequestContentRejectionReturns400WithoutRetryOrCooldown(t *testing.T) {
+func TestProxy_RequestContentRejectionReturns400WithoutRetryOrCooldown(t *testing.T) {
 	t.Parallel()
+	/**
+	 * @brief 模拟 Responses 错误前已收到创建事件但未提交下游响应。
+	 */
+	const responseCreated = "data: " + `{"type":"response.created","response":{"id":"resp-blocked","status":"in_progress"}}` + "\n\n"
 	for name, tc := range map[string]struct {
-		event    string
-		codePath string
-		wantCode string
+		upstreamProtocol string            ///< 客户端与上游使用同一协议。
+		upstreamStatus   int               ///< SSE 传输层仍为 HTTP 200。
+		upstreamBody     string            ///< 原始上游正文，SSE 包含事件边界。
+		wantFields       map[string]string ///< 客户端 HTTP 400 正文中应保留的错误字段。
 	}{
 		"bio_policy_error": {
-			event:    `{"type":"error","error":{"code":"bio_policy","type":"invalid_request","message":"This content was flagged for possible biological risk."},"sequence_number":2}`,
-			codePath: "error.code", wantCode: "bio_policy",
+			upstreamProtocol: "codex",
+			upstreamStatus:   http.StatusOK,
+			upstreamBody:     responseCreated + "data: " + `{"type":"error","error":{"code":"bio_policy","type":"invalid_request","message":"This content was flagged for possible biological risk."},"sequence_number":2}` + "\n\n",
+			wantFields:       map[string]string{"error.code": "bio_policy"},
 		},
 		"image_generation_failed": {
-			event:    `{"type":"response.failed","response":{"id":"resp-image","status":"failed","error":{"type":"image_generation_user_error","param":"complexity","message":"Complexity 'medium' is not supported for this image model."}},"sequence_number":4}`,
-			codePath: "response.error.type", wantCode: "image_generation_user_error",
+			upstreamProtocol: "codex",
+			upstreamStatus:   http.StatusOK,
+			upstreamBody:     responseCreated + "data: " + `{"type":"response.failed","response":{"id":"resp-image","status":"failed","error":{"type":"image_generation_user_error","param":"complexity","message":"Complexity 'medium' is not supported for this image model."}},"sequence_number":4}` + "\n\n",
+			wantFields:       map[string]string{"response.error.type": "image_generation_user_error"},
 		},
 		"typeless_policy": {
-			event:    `{"error":{"code":"cyber_policy","message":"blocked"},"sequence_number":7}`,
-			codePath: "error.code", wantCode: "cyber_policy",
+			upstreamProtocol: "codex",
+			upstreamStatus:   http.StatusOK,
+			upstreamBody:     responseCreated + "data: " + `{"error":{"code":"cyber_policy","message":"blocked"},"sequence_number":7}` + "\n\n",
+			wantFields:       map[string]string{"error.code": "cyber_policy"},
+		},
+		"anthropic_http_output_filter": {
+			upstreamProtocol: "anthropic",
+			upstreamStatus:   http.StatusBadRequest,
+			upstreamBody:     `{"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}`,
+			wantFields:       map[string]string{"error.type": "invalid_request_error", "error.message": "Output blocked by content filtering policy"},
+		},
+		"anthropic_sse_claude_refusal": {
+			upstreamProtocol: "anthropic",
+			upstreamStatus:   http.StatusOK,
+			upstreamBody:     "event: error\ndata: " + `{"type":"error","error":{"type":"invalid_request_error","message":"claude refusal (cyber): blocked"}}` + "\n\n",
+			wantFields:       map[string]string{"error.type": "invalid_request_error", "error.message": "claude refusal (cyber): blocked"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			stream := tc.upstreamStatus == http.StatusOK
+			contentType := "application/json"
+			if stream {
+				contentType = "text/event-stream"
+			}
 			var firstCalls, secondCalls atomic.Int32
-			upstream1 := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream1 := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				firstCalls.Add(1)
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = fmt.Fprint(w, "data: "+`{"type":"response.created","response":{"id":"resp-blocked","status":"in_progress"}}`+"\n\n")
-				_, _ = fmt.Fprint(w, "data: "+tc.event+"\n\n")
+				w.Header().Set("Content-Type", contentType)
+				w.WriteHeader(tc.upstreamStatus)
+				_, _ = io.WriteString(w, tc.upstreamBody)
 			}))
 			defer upstream1.Close()
 			upstream2 := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1770,22 +1819,29 @@ func TestProxy_SSERequestContentRejectionReturns400WithoutRetryOrCooldown(t *tes
 			}))
 			defer upstream2.Close()
 
+			path, modelName := "/v1/responses", "gpt-test"
+			requestBody := map[string]any{"model": modelName, "stream": stream, "input": "blocked prompt"}
+			if tc.upstreamProtocol == "anthropic" {
+				path, modelName = "/v1/messages", "claude-test"
+				requestBody = map[string]any{
+					"model": modelName, "stream": stream, "max_tokens": 16,
+					"messages": []map[string]string{{"role": "user", "content": "blocked prompt"}},
+				}
+			}
 			env := setupProxyTestEnv(t, []testChannel{
-				{name: "policy-blocked", upstreamProtocol: "codex", models: "gpt-test", apiKey: "sk-first", priority: 100},
-				{name: "must-not-run", upstreamProtocol: "codex", models: "gpt-test", apiKey: "sk-second", priority: 50},
+				{name: "policy-blocked", upstreamProtocol: tc.upstreamProtocol, models: modelName, apiKey: "sk-first", priority: 100},
+				{name: "must-not-run", upstreamProtocol: tc.upstreamProtocol, models: modelName, apiKey: "sk-second", priority: 50},
 			}, map[int]string{0: upstream1.URL, 1: upstream2.URL})
 
-			w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
-				"model":  "gpt-test",
-				"stream": true,
-				"input":  "blocked prompt",
-			}, nil)
+			w := doProxyRequest(t, env.engine, path, requestBody, nil)
 
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("status=%d, want 400; body=%s", w.Code, w.Body.String())
 			}
-			if got := gjson.GetBytes(w.Body.Bytes(), tc.codePath).String(); got != tc.wantCode {
-				t.Fatalf("%s=%q, want %q; body=%s", tc.codePath, got, tc.wantCode, w.Body.String())
+			for path, want := range tc.wantFields {
+				if got := gjson.GetBytes(w.Body.Bytes(), path).String(); got != want {
+					t.Fatalf("%s=%q, want %q; body=%s", path, got, want, w.Body.String())
+				}
 			}
 			if firstCalls.Load() != 1 || secondCalls.Load() != 0 {
 				t.Fatalf("upstream calls first=%d second=%d, want 1/0", firstCalls.Load(), secondCalls.Load())

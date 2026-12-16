@@ -2734,7 +2734,7 @@ func classifySSEErrorStatusWithEmbeddedStatus(body []byte, status int) int {
 	}
 	// 加密内容失效与 HTTP 400 同属请求语义错误：按 400 才能触发同渠道修复重试，
 	// 冷却也只限当前模型，而不是冷却整个 Key。内容拒绝按 400 才能让客户端看到请求错误。
-	if util.IsContextLengthExceededError(body) || util.IsRequestContentRejection(body) || isInvalidEncryptedContentError(body) {
+	if util.IsContextLengthExceededError(body) || util.IsRequestContentRejection(status, body) || isInvalidEncryptedContentError(body) {
 		return http.StatusBadRequest
 	}
 	if gjson.GetBytes(body, "error.code").String() == responsesWebsocketInterruptedCode {

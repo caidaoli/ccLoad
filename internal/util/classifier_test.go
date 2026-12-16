@@ -1413,6 +1413,10 @@ func TestClassifyHTTPResponseRequestContentRejectionIsClientError(t *testing.T) 
 		{"message_prefix_only", `{"error":{"message":"This content was flagged for possible biological risk. Learn more."}}`},
 		{"string_error_prefix", `{"type":"error","error":"  this request has been flagged for possible cybersecurity risk."}`},
 		{"invalid_prompt_prefix", `{"error":{"code":"invalid_prompt","type":"invalid_request_error","message":"Invalid prompt: we've limited access to this content for safety reasons."}}`},
+		{"anthropic_output_filter", `{"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}`},
+		{"claude_refusal", `{"error":{"type":"invalid_request_error","message":"  Claude Refusal  "}}`},
+		{"claude_refusal_category", `{"error":{"type":"invalid_request_error","message":"claude refusal (cyber): blocked"}}`},
+		{"claude_refusal_explanation", `{"error":{"type":"invalid_request_error","message":"claude refusal: blocked"}}`},
 		{"image_generation_response_failed", `{"type":"response.failed","response":{"status":"failed","error":{"type":"image_generation_user_error","code":"invalid_value","param":"complexity","message":"Complexity 'medium' is not supported for this image model."}}}`},
 		{"image_generation_error_event", `{"type":"error","error":{"type":"image_generation_user_error","param":"complexity","message":"Complexity 'medium' is not supported for this image model."},"sequence_number":9}`},
 	}
@@ -1441,6 +1445,12 @@ func TestClassifyHTTPResponseRequestContentRejectionKeepsOtherFailures(t *testin
 		{"server_error_with_prefix", StatusSSEError, `{"type":"error","error":{"type":"server_error","message":"This content was flagged for possible biological risk."}}`},
 		{"message_contains_phrase", http.StatusBadRequest, `{"error":{"message":"upstream failed: This content was flagged for possible biological risk."}}`},
 		{"generic_invalid_request", http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"Unsupported parameter: foo"}}`},
+		{"anthropic_url_echo", http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"Invalid URL: https://www.anthropic.com/legal/aup"}}`},
+		{"claude_refusal_echo", http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"Invalid value: claude refusal (cyber)"}}`},
+		{"claude_refusal_wrong_type", http.StatusBadRequest, `{"error":{"type":"invalid_request","message":"claude refusal"}}`},
+		{"claude_refusal_with_code", http.StatusBadRequest, `{"error":{"type":"invalid_request_error","code":"invalid_value","message":"claude refusal: blocked"}}`},
+		{"claude_refusal_outer_code", http.StatusBadRequest, `{"code":"model_not_found","error":{"type":"invalid_request_error","message":"claude refusal (cyber)"}}`},
+		{"anthropic_filter_suffix", http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy is not a valid value"}}`},
 		{"generic_invalid_request_sse", StatusSSEError, `{"type":"error","error":{"type":"invalid_request_error","message":"Unsupported parameter: foo"}}`},
 		{"policy_code_on_server_status", http.StatusInternalServerError, `{"error":{"code":"bio_policy"}}`},
 	}
