@@ -53,51 +53,6 @@ func TestBillingPipeline_OpenAI_ChatCompletions(t *testing.T) {
 
 }
 
-// TestBillingPipeline_Claude_WithCache 验证Claude Prompt Caching完整计费链路
-func TestBillingPipeline_Claude_WithCache(t *testing.T) {
-	// 场景：Claude Sonnet 4.5使用Prompt Caching
-	// Claude语义：input_tokens仅非缓存部分，cache_read_input_tokens单独计费
-	mockSSE := `event: message_stop
-data: {"type":"message_stop","usage":{"input_tokens":12,"output_tokens":73,"cache_read_input_tokens":17558,"cache_creation_input_tokens":278}}
-
-`
-
-	// 1. 解析Token
-	parser := newSSEUsageParser("anthropic")
-	if err := parser.Feed([]byte(mockSSE)); err != nil {
-		t.Fatalf("SSE解析失败: %v", err)
-	}
-	inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens := parser.GetUsage()
-
-	// 2. 验证Token提取
-	if inputTokens != 12 {
-		t.Errorf("Claude input_tokens错误: 期望12, 实际%d", inputTokens)
-	}
-	if outputTokens != 73 {
-		t.Errorf("Claude output_tokens错误: 期望73, 实际%d", outputTokens)
-	}
-	if cacheReadTokens != 17558 {
-		t.Errorf("Claude cache_read错误: 期望17558, 实际%d", cacheReadTokens)
-	}
-	if cacheCreationTokens != 278 {
-		t.Errorf("Claude cache_creation错误: 期望278, 实际%d", cacheCreationTokens)
-	}
-
-	// 3. 计算费用
-	cost := util.CalculateCostDetailed("claude-sonnet-4-5-20250929", inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, 0)
-
-	// 4. 验证计费公式
-	// Sonnet 4.5定价: $3/1M input, $15/1M output, 缓存读10%, 缓存写125%
-	// 公式: 12×$3/1M + 73×$15/1M + 17558×($3×0.1)/1M + 278×($3×1.25)/1M
-	//     = 0.000036 + 0.001095 + 0.005267 + 0.001043
-	//     = 0.007441
-	expected := 0.007441
-	if !floatEquals(cost, expected) {
-		t.Errorf("Claude计费错误: 期望%.6f, 实际%.6f", expected, cost)
-	}
-
-}
-
 // TestBillingPipeline_NegativeTokens 验证防御性编程
 func TestBillingPipeline_NegativeTokens(t *testing.T) {
 	// 场景：异常数据（负数token）

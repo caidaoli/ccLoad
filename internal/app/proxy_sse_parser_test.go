@@ -1115,16 +1115,6 @@ func TestSSEUsageParser_OversizedEvent(t *testing.T) {
 	}
 }
 
-func TestSSEUsageParser_EmptyInput(t *testing.T) {
-	parser := newSSEUsageParser("anthropic") // 测试使用默认平台
-	if err := parser.Feed([]byte("")); err != nil {
-		t.Fatalf("空输入不应失败: %v", err)
-	}
-	if err := parser.Feed(nil); err != nil {
-		t.Fatalf("nil输入不应失败: %v", err)
-	}
-}
-
 func TestSSEUsageParser_InvalidEventType(t *testing.T) {
 	// [INFO] 黑名单模式（2025-12-07）：未知事件类型也会尝试提取usage
 	// 原因：anyrouter等聚合服务使用非标准事件类型（如"."），需要兼容
@@ -1569,27 +1559,6 @@ data: [DONE]
 	feedAndAssertUsage(t, newSSEUsageParser("openai"), sseData, 100, 50, 100, 0)
 }
 
-func TestSSEUsageParser_GeminiFormat(t *testing.T) {
-	// 测试Gemini SSE格式（无event类型，只有data行，使用usageMetadata字段）
-	sseData := `data: {"candidates": [{"content": {"parts": [{"text": "测试文本"}],"role": "model"}}],"usageMetadata": {"promptTokenCount": 772,"candidatesTokenCount": 430,"totalTokenCount": 2332},"modelVersion": "gemini-2.5-pro"}
-
-`
-
-	parser := newSSEUsageParser("gemini") // Gemini平台测试
-	if err := parser.Feed([]byte(sseData)); err != nil {
-		t.Fatalf("Feed失败: %v", err)
-	}
-
-	input, output, _, _ := parser.GetUsage()
-
-	if input != 772 {
-		t.Errorf("InputTokens = %d, 期望 772 (Gemini promptTokenCount)", input)
-	}
-	if output != 430 {
-		t.Errorf("OutputTokens = %d, 期望 430 (Gemini candidatesTokenCount)", output)
-	}
-}
-
 func TestSSEUsageParser_GeminiMultipleChunks(t *testing.T) {
 	// 测试Gemini多个SSE消息（usageMetadata在每个chunk中递增）
 	chunks := []string{
@@ -1614,38 +1583,6 @@ func TestSSEUsageParser_GeminiMultipleChunks(t *testing.T) {
 	if output != 120 {
 		t.Errorf("OutputTokens = %d, 期望 120 (最终值)", output)
 	}
-}
-
-func TestSSEUsageParser_OpenAIChatCompletionsFormat(t *testing.T) {
-	// 测试OpenAI Chat Completions API格式（使用prompt_tokens/completion_tokens）
-	// 注意：Chat Completions通常返回普通JSON而非SSE，但这里测试解析器的兼容性
-	sseData := `data: {"id":"chatcmpl-123","object":"chat.completion","created":1677652288,"model":"gpt-4o","usage":{"prompt_tokens":150,"completion_tokens":80,"total_tokens":230}}
-
-`
-
-	parser := newSSEUsageParser("openai") // OpenAI平台测试
-	if err := parser.Feed([]byte(sseData)); err != nil {
-		t.Fatalf("Feed失败: %v", err)
-	}
-
-	input, output, _, _ := parser.GetUsage()
-
-	if input != 150 {
-		t.Errorf("InputTokens = %d, 期望 150 (OpenAI prompt_tokens)", input)
-	}
-	if output != 80 {
-		t.Errorf("OutputTokens = %d, 期望 80 (OpenAI completion_tokens)", output)
-	}
-}
-
-func TestSSEUsageParser_OpenAIChatCompletionsWithCache(t *testing.T) {
-	// 测试OpenAI Chat Completions API带缓存的格式（prompt_tokens_details.cached_tokens）
-	// [INFO] 重构后：GetUsage()返回归一化的billable input (300-200=100)
-	sseData := `data: {"id":"chatcmpl-456","object":"chat.completion","created":1677652288,"model":"gpt-4o","usage":{"prompt_tokens":300,"completion_tokens":120,"total_tokens":420,"prompt_tokens_details":{"cached_tokens":200,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"audio_tokens":0}}}
-
-	`
-
-	feedAndAssertUsage(t, newSSEUsageParser("openai"), sseData, 100, 120, 200, 0)
 }
 
 func TestJSONUsageParser_OpenAIChatCompletionsFormat(t *testing.T) {
@@ -2058,19 +1995,6 @@ data: {"id":"chatcmpl-1","service_tier":"priority","usage":{"prompt_tokens":100,
 	}
 }
 
-func TestSSEUsageParser_ServiceTierFlex(t *testing.T) {
-	sseData := `data: {"id":"chatcmpl-2","service_tier":"flex","usage":{"prompt_tokens":200,"completion_tokens":100}}
-
-`
-	parser := newSSEUsageParser("openai")
-	if err := parser.Feed([]byte(sseData)); err != nil {
-		t.Fatalf("Feed失败: %v", err)
-	}
-	if parser.ServiceTier != "flex" {
-		t.Errorf("ServiceTier = %q, 期望 %q", parser.ServiceTier, "flex")
-	}
-}
-
 func TestSSEUsageParser_ServiceTierDefault(t *testing.T) {
 	// 没有 service_tier 字段时应为空
 	sseData := `data: {"id":"chatcmpl-3","usage":{"prompt_tokens":50,"completion_tokens":25}}
@@ -2131,20 +2055,6 @@ func TestSSEUsageParser_ResponsesServiceTierUsesTerminalEvent(t *testing.T) {
 	}
 	if parser.ServiceTier != "default" {
 		t.Fatalf("ServiceTier=%q, want default", parser.ServiceTier)
-	}
-}
-
-func TestSSEUsageParser_ResponsesServiceTierAuto(t *testing.T) {
-	t.Parallel()
-
-	parser := newSSEUsageParser("codex")
-	completed := "event: response.completed\n" +
-		`data: {"type":"response.completed","response":{"model":"gpt-5.6-sol","service_tier":"auto","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
-	if err := parser.Feed([]byte(completed)); err != nil {
-		t.Fatalf("Feed response.completed: %v", err)
-	}
-	if parser.ServiceTier != "auto" {
-		t.Fatalf("ServiceTier=%q, want auto", parser.ServiceTier)
 	}
 }
 

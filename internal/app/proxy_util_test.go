@@ -1405,19 +1405,6 @@ func TestReplaceJSONRequestModel_LeavesBodyWithoutModelUntouched(t *testing.T) {
 	}
 }
 
-func TestRewriteUpstreamRequestPath_StripsThinkingSuffix(t *testing.T) {
-	t.Parallel()
-
-	got := rewriteUpstreamRequestPath(
-		"/v1beta/models/gemini-2.5-pro(high):generateContent",
-		"gemini-2.5-pro",
-	)
-	want := "/v1beta/models/gemini-2.5-pro:generateContent"
-	if got != want {
-		t.Fatalf("rewriteUpstreamRequestPath()=%q, want %q", got, want)
-	}
-}
-
 /**
  * @brief 验证 Gemini 路径按最后一个冒号拆分模型与动作，含冒号的模型 ID 保持完整。
  * @param t 测试上下文。

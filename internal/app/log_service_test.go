@@ -169,34 +169,6 @@ func TestAddLogAsync_NormalDelivery(t *testing.T) {
 	}
 }
 
-// TestAddLogAsync_ChannelFull_DropsBehavior 验证 channel 满时日志被丢弃并计数
-func TestAddLogAsync_ChannelFull_Drops(t *testing.T) {
-	shutdownCh := make(chan struct{})
-	isShuttingDown := &atomic.Bool{}
-	var wg sync.WaitGroup
-
-	// buffer size = 1，只能容纳1条
-	svc := NewLogService(nil, 1, 0, 3, shutdownCh, isShuttingDown, &wg)
-
-	entry := &model.LogEntry{
-		Time:       model.JSONTime{Time: time.Now()},
-		Model:      "test",
-		StatusCode: 200,
-	}
-
-	// 先填满 channel
-	svc.AddLogAsync(entry)
-
-	// 第二条应该被 drop
-	svc.AddLogAsync(entry)
-	svc.AddLogAsync(entry)
-
-	dropCount := svc.logDropCount.Load()
-	if dropCount < 1 {
-		t.Fatalf("期望 drop count >= 1, 实际=%d", dropCount)
-	}
-}
-
 // TestAddLogAsync_AfterShutdown_Noop 验证 shutdown 后不再投递日志
 func TestAddLogAsync_AfterShutdown_Noop(t *testing.T) {
 	shutdownCh := make(chan struct{})

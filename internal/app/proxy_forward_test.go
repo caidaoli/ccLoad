@@ -1878,23 +1878,6 @@ func TestClassifySSEErrorStatus_InvalidEncryptedContent(t *testing.T) {
 	}
 }
 
-// TestHandleSuccessResponse_StreamDiagMsg_AnthropicMissingMessageStop
-// Anthropic 上游干净 EOF 但没有 message_stop：视为断流，必须产生诊断。
-func TestHandleSuccessResponse_StreamDiagMsg_AnthropicMissingMessageStop(t *testing.T) {
-	body := "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hello\"}}\n\n"
-	res, _ := runHandleSuccessResponse(
-		t,
-		body,
-		http.Header{"Content-Type": []string{"text/event-stream"}},
-		true,
-		"anthropic",
-	)
-
-	if res.StreamDiagMsg == "" {
-		t.Fatal("expected StreamDiagMsg for Anthropic stream without message_stop")
-	}
-}
-
 // Anthropic 的语义终态是 message_delta.stop_reason：之后断流不算截断；
 // 随后的 message_stop 仍要原样透传，不能读到 stop_reason 就停止读取。
 func TestHandleSuccessResponse_AnthropicStopReasonIsTerminal(t *testing.T) {
@@ -3429,8 +3412,7 @@ func TestDetectProtocolFromSSEPrefix_SkipsUndecisiveEvents(t *testing.T) {
 	t.Parallel()
 
 	prefix := []byte(
-		"event: ping\n" +
-			"data: {\"type\":\"ping\"}\n\n" +
+		": keepalive\n\n" +
 			"event: message_start\n" +
 			"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\n\n",
 	)

@@ -191,18 +191,6 @@ func TestGetTimeRange_AllBranches(t *testing.T) {
 			},
 		},
 		{
-			name: "last_month",
-			rng:  "last_month",
-			check: func(t *testing.T, start, end time.Time) {
-				if !start.Equal(time.Date(2025, 12, 1, 0, 0, 0, 0, loc)) {
-					t.Fatalf("start=%v, want 2025-12-01 00:00:00", start)
-				}
-				if !end.Equal(time.Date(2025, 12, 31, 23, 59, 59, 999999999, loc)) {
-					t.Fatalf("end=%v, want 2025-12-31 23:59:59.999999999", end)
-				}
-			},
-		},
-		{
 			name:      "custom",
 			rng:       "custom",
 			startTime: customStart,

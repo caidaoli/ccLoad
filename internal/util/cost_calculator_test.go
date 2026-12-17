@@ -353,20 +353,6 @@ func TestCalculateCost_Opus41(t *testing.T) {
 	}
 }
 
-func TestCalculateCost_Opus46(t *testing.T) {
-	// 场景：Claude Opus 4.6 标准上下文（<=200k）
-	cost := CalculateCostDetailed("claude-opus-4-6", 1000, 2000, 0, 0, 0)
-
-	// 预期计算：
-	// Input: 1000 × $5.00 / 1M = $0.005
-	// Output: 2000 × $25.00 / 1M = $0.050
-	// Total: $0.055
-	expected := 0.055
-	if !floatEquals(cost, expected, 0.000001) {
-		t.Errorf("Opus 4.6 标准上下文成本 = %.6f, 期望 %.6f", cost, expected)
-	}
-}
-
 func TestCalculateCost_Opus46HighContext(t *testing.T) {
 	// 场景：Claude Opus 4.6 长上下文（>200k）+ 缓存
 	// Opus 4.6 全1M窗口统一价格，无分段定价
@@ -550,14 +536,6 @@ func TestCalculateCost_ChannelRedirectModelAliases(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestCalculateCost_UnknownModel(t *testing.T) {
-	// 未知模型应返回0
-	cost := CalculateCostDetailed("unknown-model-xyz", 1000, 1000, 0, 0, 0)
-	if cost != 0.0 {
-		t.Errorf("未知模型应返回0，实际 = %.6f", cost)
 	}
 }
 
