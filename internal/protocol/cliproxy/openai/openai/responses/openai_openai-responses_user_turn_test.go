@@ -71,7 +71,7 @@ func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_RefusesAnyEmptiedU
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body, err := convertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", tc.input, false)
+			body, err := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", tc.input, false)
 			var unsupported *translatorcommon.UnsupportedPartError
 			if !errors.As(err, &unsupported) || unsupported.Type != tc.wantType || unsupported.StatusCode() != 400 {
 				t.Fatalf("err = %v, want unsupported content part: %s; body = %s", err, tc.wantType, body)
@@ -116,7 +116,7 @@ func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_MapsFilesAndAudio(
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			input := chatPayload("", chatTurnHello, chatTurnAssistant, chatUserTurn(tc.part))
-			body, err := convertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", input, false)
+			body, err := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", input, false)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -134,7 +134,7 @@ func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_KeepsTurnWithTextB
 	for name, attachment := range map[string]string{"file without a reference": chatTurnNoFile, "audio without bytes": chatTurnNoAudio} {
 		t.Run(name, func(t *testing.T) {
 			input := chatPayload("", chatTurnHello, chatTurnAssistant, chatUserTurn(chatTurnText, attachment))
-			body, err := convertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", input, false)
+			body, err := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", input, false)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -147,7 +147,7 @@ func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_KeepsTurnWithTextB
 
 func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_MappedAttachmentBesideTextKeepsBoth(t *testing.T) {
 	input := chatPayload("", chatUserTurn(chatTurnText, chatTurnFileID, chatTurnAudio))
-	body, err := convertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", input, false)
+	body, err := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5", input, false)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}

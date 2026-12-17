@@ -28,6 +28,7 @@
 - 渠道价格 > 全局自定义 > 决策内置价；外部 `POST /v1/systemone`、自动判断、管理测试和日志成本明细共用此规则。外部请求计入调用方令牌的用量和费用。OpenAI 原生输入总量已含缓存读写，归一后只扣一次，手工测试日志同样保留缓存及 30m/12h 分项。
 
 - **DeepSeek Chat 缓存读取**（`proxy_sse_parser.go`）：JSON 与 SSE 的标准 `prompt_tokens_details.cached_tokens` 数字字段（含显式 0）优先；缺失或非数字时采用 `prompt_cache_hit_tokens`，按既有 token 规则将负值或溢出归零。缓存量已包含在 `prompt_tokens` 中，只扣减一次，不叠加 `prompt_cache_miss_tokens`。跨协议边界先归一化到标准字段，使 Claude/Responses/Gemini 下游保留相同缓存量。参照 sub2api `3e18e78ab`。
+- **Gemini 流式计量**（`proxy_sse_parser.go`，参照 CLIProxyAPI `72cc50e4f`）分别累计顶层正式用量和中转用量。没有有效 `usageMetadata` 时才用 `cpaUsageMetadata`。同一来源的缺失字段沿用前值，显式零值覆盖前值。工具参数中的同名字段不参与计费。
 
 - **原生 Images 计费**(`proxy_sse_parser.go`、`proxy_util.go:computeRequestCost`):原生 Images 的顶层 usage 保留普通 token 统计，并独立提取 text/image/cache 明细；`cached_tokens_details` 从含缓存的输入明细扣除后计费。已登记图片费率时以图片专项成本替代普通 token 成本，不重复累加 Responses tool cost。flare/sunburst 使用已登记官方费率，不套 Image 2 按尺寸估算。基础 `gpt-image-2.5`、`gpt-image-2.6` 官方独立费率尚未确认（2.6 于 2026-11-05 核对模型文档返回 404），不假定等同某变体，维持现有普通价格目录/自定义价格回退；该回退不代表已核实的图片专项费率。
 - **GPT Image 2.6 定价**（2026-11-05 核对 [Flare](https://developers.openai.com/api/docs/models/gpt-image-2.6-flare)、[Sunburst](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst)）：两变体每百万 token 的文本输入/缓存输入为 $5/$1.25，图像输入/缓存输入/输出为 $8/$2/$30；普通文本目录与图片专项费率分别登记，缓存仍从总输入明细中扣除一次。基础 `gpt-image-2.6` 不继承变体专项费率或虚构官方报价。

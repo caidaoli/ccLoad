@@ -146,6 +146,10 @@ func TestDashboardProxyMetadataRestoresCanonicalProxyPath(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证请求的消息和工具历史是否应触发多模态回退。
+ * @param t 测试上下文。
+ */
 func TestRequestHasNonTextContent(t *testing.T) {
 	t.Parallel()
 
@@ -172,11 +176,23 @@ func TestRequestHasNonTextContent(t *testing.T) {
 		{name: "openai_text_string_content", protocol: protocol.OpenAI, body: `{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`, want: false},
 		{name: "openai_text_parts", protocol: protocol.OpenAI, body: `{"model":"gpt","messages":[{"role":"user","content":[{"type":"text","text":"no image here"}]}]}`, want: false},
 
-		// Codex：input 数组的 content type tag；input 本身也可能是字符串。
+		// Codex：普通消息及工具结果中的图片和文件。
 		{name: "codex_input_image", protocol: protocol.Codex, body: `{"model":"gpt","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png"}]}]}`, want: true},
 		{name: "codex_input_file", protocol: protocol.Codex, body: `{"model":"gpt","input":[{"role":"user","content":[{"type":"input_file","file_id":"file-123"}]}]}`, want: true},
 		{name: "codex_input_string", protocol: protocol.Codex, body: `{"model":"gpt","input":"just text"}`, want: false},
 		{name: "codex_input_text_mentions_file", protocol: protocol.Codex, body: `{"model":"gpt","input":[{"role":"user","content":[{"type":"input_text","text":"read that file for me"}]}]}`, want: false},
+		{name: "codex_function_output_image_array", protocol: protocol.Codex, body: `{"input":[{"type":"function_call_output","output":[{"type":"input_text","text":"captured"},{"type":"input_image","image_url":"https://example.com/a.png"}]}]}`, want: true},
+		{name: "codex_custom_output_image_url_object", protocol: protocol.Codex, body: `{"input":[{"type":"custom_tool_call_output","output":{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}}]}`, want: true},
+		{name: "codex_function_output_file_object", protocol: protocol.Codex, body: `{"input":[{"type":"function_call_output","output":{"type":"input_file","file_id":"file-123"}}]}`, want: true},
+		{name: "codex_custom_output_file_array", protocol: protocol.Codex, body: `{"input":[{"type":"custom_tool_call_output","output":[{"type":"file","file":{"file_id":"file-123"}}]}]}`, want: true},
+		{name: "codex_function_output_stringified_image", protocol: protocol.Codex, body: `{"input":[{"type":"function_call_output","output":"[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AA==\"}]"}]}`, want: true},
+		{name: "codex_custom_output_stringified_image_url", protocol: protocol.Codex, body: `{"input":[{"type":"custom_tool_call_output","output":"[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\"}}]"}]}`, want: true},
+		{name: "codex_escaped_tool_type_and_stringified_image", protocol: protocol.Codex, body: `{"input":[{"type":"function_\u0063all_output","output":"[{\"type\":\"input_\\u0069mage\",\"image_url\":\"https://example.com/a.png\"}]"}]}`, want: true},
+		{name: "codex_tool_output_quote_is_text", protocol: protocol.Codex, body: `{"input":[{"type":"function_call_output","output":"example: [{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.png\"}]"}]}`, want: false},
+		{name: "codex_tool_output_trailing_text", protocol: protocol.Codex, body: `{"input":[{"type":"custom_tool_call_output","output":"[{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.png\"}] is an example"}]}`, want: false},
+		{name: "codex_tool_output_invalid_stringified_image", protocol: protocol.Codex, body: `{"input":[{"type":"function_call_output","output":"[{\"type\":\"input_image\",\"image_url\":\"file:///tmp/a.png\"}]"}]}`, want: false},
+		{name: "codex_tool_output_non_media_part_in_stringified_array", protocol: protocol.Codex, body: `{"input":[{"type":"custom_tool_call_output","output":"[{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.png\"},{\"type\":\"metadata\",\"status\":\"ok\"}]"}]}`, want: false},
+		{name: "codex_message_output_is_not_tool_result", protocol: protocol.Codex, body: `{"input":[{"type":"message","role":"user","content":"describe","output":{"type":"input_image","image_url":"https://example.com/a.png"}}]}`, want: false},
 
 		// Gemini：part 没有 type tag，只能按字段存在性判定；camelCase 与 snake_case 双写。
 		{name: "gemini_inline_data_camel", protocol: protocol.Gemini, body: `{"contents":[{"parts":[{"text":"describe"},{"inlineData":{"mimeType":"image/png","data":"AAAA"}}]}]}`, want: true},

@@ -1640,6 +1640,81 @@ func TestGeminiClaudeKeepsUsageUntilValidTerminal(t *testing.T) {
 	}
 }
 
+func TestConvertGeminiResponseToClaudeStream_CpaUsageMetadataFallback(t *testing.T) {
+	const textFramePrefix = `{"candidates":[{"content":{"parts":[{"text":"OK"}]}}],`
+	const finishFrame = `{"candidates":[{"finishReason":"STOP"}]}`
+	for _, tc := range []struct {
+		name                  string
+		frames                []string
+		input, output, cached int64
+	}{
+		{
+			name: "filtered usage on DONE",
+			frames: []string{
+				textFramePrefix + `"cpaUsageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":64,"candidatesTokenCount":2,"thoughtsTokenCount":56,"totalTokenCount":158}}`,
+				finishFrame,
+			},
+			input: 36, output: 58, cached: 64,
+		},
+		{
+			name: "split terminal usage supersedes filtered counts even when sparse",
+			frames: []string{
+				textFramePrefix + `"cpaUsageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":2,"candidatesTokenCount":2,"thoughtsTokenCount":4}}`,
+				finishFrame,
+				`{"usage_metadata":{"prompt_token_count":10,"candidates_token_count":5}}`,
+			},
+			input: 10, output: 5,
+		},
+		{
+			name: "null standard usage with snake case fallback and explicit zero",
+			frames: []string{
+				textFramePrefix + `"cpa_usage_metadata":{"promptTokenCount":36,"prompt_token_count":0,"candidatesTokenCount":0,"candidates_token_count":2,"thoughts_token_count":56,"total_token_count":94}}`,
+				`{"candidates":[{"finishReason":"STOP"}],"usageMetadata":null}`,
+			},
+			input: 36, output: 56,
+		},
+		{
+			name: "filtered usage cannot override earlier standard usage",
+			frames: []string{
+				textFramePrefix + `"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":9,"totalTokenCount":59}}`,
+				`{"candidates":[{"finishReason":"STOP"}],"cpaUsageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`,
+			},
+			input: 50, output: 9,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state any
+			var terminal ojson.Result
+			var deltas, stops int
+			for i, frame := range append(tc.frames, "[DONE]", "[DONE]") {
+				output := bytes.Join(ConvertGeminiResponseToClaude(t.Context(), "gemini-2.5-pro", nil, nil, []byte(frame), &state), nil)
+				for line := range strings.SplitSeq(string(output), "\n") {
+					data, ok := strings.CutPrefix(line, "data: ")
+					if !ok {
+						continue
+					}
+					event := ojson.Parse(data)
+					switch event.Get("type").Str {
+					case "message_delta":
+						if i < len(tc.frames) {
+							t.Errorf("message_delta before [DONE]: %s", event.Raw)
+						}
+						terminal = event
+						deltas++
+					case "message_stop":
+						stops++
+					}
+				}
+			}
+			if deltas != 1 || stops != 1 || terminal.Get("delta.stop_reason").Str != "end_turn" ||
+				terminal.Get("usage.input_tokens").Int() != tc.input || terminal.Get("usage.output_tokens").Int() != tc.output ||
+				terminal.Get("usage.cache_read_input_tokens").Int() != tc.cached {
+				t.Fatalf("deltas=%d stops=%d terminal=%s; want one end_turn with input=%d output=%d cached=%d", deltas, stops, terminal.Raw, tc.input, tc.output, tc.cached)
+			}
+		})
+	}
+}
+
 func TestConvertGeminiResponseToClaude_PartialVisibleTextWithMalformedFunctionCallPreservesText(t *testing.T) {
 	request := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 	for _, split := range []bool{false, true} {

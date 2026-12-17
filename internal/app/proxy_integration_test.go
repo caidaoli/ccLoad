@@ -25803,8 +25803,18 @@ func TestProxy_GeminiTerminalFilterNotice(t *testing.T) {
  * @param t 测试上下文
  */
 func TestProxy_MultimodalFallbackAcrossProtocols(t *testing.T) {
-	for _, client := range []string{"anthropic", "openai", "codex", "gemini"} {
-		t.Run(client, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, client string
+		toolImage    bool
+	}{
+		{name: "anthropic", client: "anthropic"},
+		{name: "openai", client: "openai"},
+		{name: "codex", client: "codex"},
+		{name: "codex_tool_image", client: "codex", toolImage: true},
+		{name: "gemini", client: "gemini"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := tc.client
 			var upstreamRequests atomic.Int64
 			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				upstreamRequests.Add(1)
@@ -25840,6 +25850,12 @@ func TestProxy_MultimodalFallbackAcrossProtocols(t *testing.T) {
 			case "codex":
 				path = "/v1/responses"
 				payload = map[string]any{"model": "text-model", "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "image_url": "https://example.test/image.png"}}}}}
+				if tc.toolImage {
+					payload["input"] = []any{
+						map[string]any{"type": "function_call", "call_id": "call_image", "name": "view_image", "arguments": "{}"},
+						map[string]any{"type": "function_call_output", "call_id": "call_image", "output": `[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]`},
+					}
+				}
 			case "gemini":
 				path = "/v1beta/models/text-model:generateContent"
 				payload = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": "QUJD"}}}}}}

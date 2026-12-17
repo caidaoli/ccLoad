@@ -358,18 +358,20 @@ func cliproxyCodexResponseToAnthropicNonStream(ctx context.Context, model string
 
 /**
  * @brief 将 Responses 请求适配到 Chat Completions。
- * @param _ 此转换不依赖渠道策略。
+ * @param ctx 指定接收方能否直接读取工具结果内的附件。
  * @param model 上游模型。
  * @param raw Responses 请求正文。
  * @param stream 是否请求流式响应。
  * @return Chat Completions 请求正文。
  * @return 请求格式错误或目标协议无法表达时的转换错误。
  */
-func cliproxyCodexRequestToOpenAI(_ context.Context, model string, raw []byte, stream bool) ([]byte, error) {
+func cliproxyCodexRequestToOpenAI(ctx context.Context, model string, raw []byte, stream bool) ([]byte, error) {
 	if err := cliproxyValidateCodexRequest(raw, true, true); err != nil {
 		return nil, err
 	}
-	return cliproxyJSONRequest("codex request to openai", model, raw, stream, openairesponses.ConvertOpenAIResponsesRequestToOpenAIChatCompletions)
+	return cliproxyJSONRequest("codex request to openai", model, raw, stream, func(model string, raw []byte, stream bool) ([]byte, error) {
+		return openairesponses.ConvertOpenAIResponsesRequestToOpenAIChatCompletionsWithContext(ctx, model, raw, stream)
+	})
 }
 
 func cliproxyOpenAIResponseToCodexStream(ctx context.Context, model string, original, translated, raw []byte, param *any) ([][]byte, error) {

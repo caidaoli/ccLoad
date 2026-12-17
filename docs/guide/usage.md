@@ -196,6 +196,8 @@ For covered models:
 
 ## Multimodal Fallback
 
+For Responses requests, images and files returned by functions and custom tools also trigger fallback. A string result qualifies only if it encodes an array of text or image parts with at least one usable image.
+
 System setting `model_multimodal_fallback` maps non-vision models to fallback models as a JSON object `{"text-model":"fallback-model"}` (max 64 mappings / 8 KB; keys are normalized to the lower-cased base name, values may carry a thinking suffix). When a request contains non-text content — images, files — ccLoad rewrites the incoming model to the fallback **before** thinking-suffix handling and token, channel, and Key filtering, so routing, cooldowns, and logs all follow the fallback model. HTTP entries inspect the client-protocol body; Responses WebSocket turns inspect the complete conversation transcript, so an image that entered the history keeps every later turn on the fallback deterministically. Open **Multimodal Fallback Models** on the settings page to edit the mapping. Like the other hot-reloaded settings, saving only this mapping takes effect immediately; a commit that touches any other setting still restarts the process about two seconds later.
 
 ## Privacy Redaction

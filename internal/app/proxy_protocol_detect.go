@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"ccLoad/internal/protocol"
+	chatresponses "ccLoad/internal/protocol/cliproxy/openai/openai/responses"
 
 	"github.com/bytedance/sonic"
 	"github.com/gin-gonic/gin"
@@ -187,17 +188,19 @@ func cursorUnsupportedAttachment(client protocol.Protocol, body []byte) string {
 	return unsupported
 }
 
-// requestHasNonTextContent 判断请求体是否含图片/文件等非文本内容。
-// 调用方已按 clientProtocol 完成协议校验，这里按协议走各自的字段路径：
-//
-//   - Anthropic：messages[].content[] 的 type，含 tool_result 嵌套 content[]
-//     （Claude Code 截图最常见的位置）；
-//   - OpenAI：messages[].content[] 的 type，content 可以是字符串、对象或数组；
-//   - Codex：input[].content[] 的 type，input 本身也可能是纯字符串；
-//   - Gemini：contents[].parts[] 或其 functionResponse.parts[] 存在
-//     inlineData/inline_data/fileData/file_data，图片/文档/音视频共用 part 形状，
-//     只能按字段存在性判定。
+/**
+ * @brief 按客户端协议判断原始请求是否携带图片、文件或其他非文本块。
+ * @param clientProtocol 已按请求路径验证的客户端协议。
+ * @param body 客户端的原始请求。
+ * @return 消息或该协议支持的工具结果中含有非文本内容时为 true。
+ */
 func requestHasNonTextContent(clientProtocol protocol.Protocol, body []byte) bool {
+	// Tool result types and stringified image parts can be JSON-escaped.
+	if clientProtocol == protocol.Codex &&
+		(bytes.Contains(body, []byte("call_output")) || bytes.Contains(body, []byte(`\u`))) &&
+		hasCodexToolOutputMedia(body) {
+		return true
+	}
 	for _, marker := range multimodalMarkerWords {
 		if bytes.Contains(body, marker) {
 			switch clientProtocol {
@@ -223,6 +226,33 @@ func requestHasNonTextContent(clientProtocol protocol.Protocol, body []byte) boo
 			}
 			// 该 marker 只是候选，某个协议分支未命中不代表整体是纯文本：body 里
 			// 可能还包含其它 marker 词，得让外层循环继续匹配下一种 marker。
+		}
+	}
+	return false
+}
+
+/**
+ * @brief 检查 Responses 历史中的函数或自定义工具结果是否携带图片或文件。
+ * @param body 客户端的 Responses 请求。
+ * @return 工具结果包含媒体块或可解包的字符串化图片数组时为 true。
+ */
+func hasCodexToolOutputMedia(body []byte) bool {
+	for _, item := range parseJSONBytesNoCopy(body).Get("input").Array() {
+		switch item.Get("type").Str {
+		case "function_call_output", "custom_tool_call_output":
+			output := item.Get("output")
+			if output.Type == gjson.String {
+				if chatresponses.StringifiedToolOutputHasImage(output.Str) {
+					return true
+				}
+				continue
+			}
+			for _, part := range output.Array() {
+				switch part.Get("type").Str {
+				case "input_image", "image_url", "input_file", "file":
+					return true
+				}
+			}
 		}
 	}
 	return false

@@ -36,6 +36,7 @@ type Params struct {
 	HasFinalEvents               bool
 	FinishReason                 string
 	Usage                        translatorcommon.GeminiUsageSnapshot
+	FilteredUsage                translatorcommon.GeminiUsageSnapshot
 	CurrentToolName              string // Client-facing name of the currently open tool_use block
 	CurrentToolIsParameterless   bool   // Whether the open tool_use block was declared parameterless
 	CurrentToolInput             translatorcommon.ClaudeToolInput
@@ -246,9 +247,13 @@ func ConvertGeminiResponseToClaude(_ context.Context, modelName string, original
 		}
 		closeCurrentBlock()
 		stopReason := resolveGeminiClaudeStopReason(p.FinishReason, p.SawToolCall)
-		delta := []byte(fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"%s","stop_sequence":null},"usage":{"input_tokens":%d,"output_tokens":%d}}`, stopReason, p.Usage.ClaudeInputTokens(), p.Usage.ClaudeOutputTokens()))
-		if p.Usage.Cached > 0 {
-			delta, _ = ojson.SetBytes(delta, "usage.cache_read_input_tokens", p.Usage.Cached)
+		usage := p.Usage
+		if !usage.Present {
+			usage = p.FilteredUsage
+		}
+		delta := []byte(fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"%s","stop_sequence":null},"usage":{"input_tokens":%d,"output_tokens":%d}}`, stopReason, usage.ClaudeInputTokens(), usage.ClaudeOutputTokens()))
+		if usage.Cached > 0 {
+			delta, _ = ojson.SetBytes(delta, "usage.cache_read_input_tokens", usage.Cached)
 		}
 		appendEvent("message_delta", string(delta))
 		appendEvent("message_stop", `{"type":"message_stop"}`)
@@ -583,7 +588,11 @@ func ConvertGeminiResponseToClaude(_ context.Context, modelName string, original
 		p.FinishReason = finishReason
 	}
 
-	hasUsage := p.Usage.Merge(ojson.GetBytes(rawJSON, "usageMetadata"))
+	hasUsage := p.Usage.Merge(ojson.GetBytes(rawJSON, "usageMetadata")) ||
+		p.Usage.Merge(ojson.GetBytes(rawJSON, "usage_metadata"))
+	if !p.Usage.Present && !p.FilteredUsage.Merge(ojson.GetBytes(rawJSON, "cpaUsageMetadata")) {
+		p.FilteredUsage.Merge(ojson.GetBytes(rawJSON, "cpa_usage_metadata"))
+	}
 
 	if isGeminiMalformedFunctionCall(p.FinishReason, p.HasVisibleOutput) {
 		closeCurrentBlock()

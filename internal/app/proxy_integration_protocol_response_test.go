@@ -1054,6 +1054,83 @@ func TestProxy_GeminiJSONStreamRecordsUsage(t *testing.T) {
 }
 
 /**
+ * @brief 验证 Gemini 流的临时用量能在 EOF 收尾，且正式用量整体优先。
+ * @param t 测试上下文。
+ */
+func TestProxy_GeminiFilteredStreamUsage(t *testing.T) {
+	t.Parallel()
+
+	const modelName = "gemini-3-flash"
+	const text = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]}}],"cpaUsageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":64,"candidatesTokenCount":2,"thoughtsTokenCount":56}}` + "\n\n"
+	const tool = `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"usage":{"candidatesTokenCount":500}}}}]}}]}` + "\n\n"
+	const finish = `data: {"candidates":[{"finishReason":"STOP"}]}` + "\n\n"
+	const standard = `data: {"usage_metadata":{"prompt_token_count":12,"candidates_token_count":5}}` + "\n\n"
+	for _, tc := range []struct {
+		name                            string
+		frames                          string
+		native                          bool
+		input, output, cached, thoughts int
+	}{
+		{"native passthrough", text + finish, true, 36, 58, 64, 56},
+		{"ignore nested tool usage", tool + text + finish, true, 36, 58, 64, 56},
+		{"Claude EOF", text + finish, false, 36, 58, 64, 56},
+		{"Claude partial filtered update", text + `data: {"cpa_usage_metadata":{"cached_content_token_count":50}}` + "\n\n" + finish, false, 50, 58, 50, 56},
+		{"Claude explicit zero", text + `data: {"cpa_usage_metadata":{"candidatesTokenCount":0,"candidates_token_count":2}}` + "\n\n" + finish, false, 36, 56, 64, 56},
+		{"Claude empty standard usage", text + `data: {"usageMetadata":{}}` + "\n\n" + finish, false, 36, 58, 64, 56},
+		{"Claude late standard usage", text + finish + standard, false, 12, 5, 0, 0},
+		{"Claude early standard usage", standard + text + finish, false, 12, 5, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.frames)
+			}))
+			env := setupProxyTestEnv(t, []testChannel{{name: "gemini", upstreamProtocol: "gemini", models: modelName}}, map[int]string{0: upstream.URL})
+			client := "anthropic"
+			if tc.native {
+				client = "gemini"
+			}
+			path, body := geminiOutputTestRequest(client, true)
+			response := doProxyRequest(t, env.engine, path, body, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("HTTP %d: %s", response.Code, response.Body)
+			}
+			if tc.native {
+				if response.Body.String() != tc.frames {
+					t.Fatalf("native stream was rewritten: %s", response.Body)
+				}
+			} else {
+				var deltas, stops int
+				for frame := range strings.SplitSeq(response.Body.String(), "\n\n") {
+					event, data := parseSSEEventChunk([]byte(frame))
+					switch event {
+					case "message_delta":
+						deltas++
+						usage := gjson.GetBytes(data, "usage")
+						if usage.Get("input_tokens").Int() != int64(tc.input) || usage.Get("output_tokens").Int() != int64(tc.output) ||
+							usage.Get("cache_read_input_tokens").Int() != int64(tc.cached) {
+							t.Fatalf("wrong Claude usage: %s", data)
+						}
+					case "message_stop":
+						stops++
+					}
+				}
+				if deltas != 1 || stops != 1 {
+					t.Fatalf("expected one Claude terminal sequence: %s", response.Body)
+				}
+			}
+			entry := waitForProxyLog(t, env, modelName)
+			if entry.InputTokens != tc.input || entry.OutputTokens != tc.output ||
+				entry.CacheReadInputTokens != tc.cached || entry.ReasoningTokens != tc.thoughts {
+				t.Fatalf("logged input/output/cache/thoughts = %d/%d/%d/%d, want %d/%d/%d/%d",
+					entry.InputTokens, entry.OutputTokens, entry.CacheReadInputTokens, entry.ReasoningTokens,
+					tc.input, tc.output, tc.cached, tc.thoughts)
+			}
+		})
+	}
+}
+
+/**
  * @brief Gemini 上游直接 EOF 时，候选的空占位不覆盖已收到的结束原因。
  * @param t 测试上下文。
  */
@@ -1326,7 +1403,7 @@ func TestProxy_GeminiZeroOutputFailover(t *testing.T) {
 	env := setupProxyTestEnv(t, nil, nil)
 	for _, provider := range []string{"gemini", "antigravity"} {
 		for _, client := range []string{"gemini", "openai", "anthropic", "codex"} {
-			for _, reason := range []string{"signature_eof", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"} {
+			for _, reason := range []string{"signature_eof", "filtered_usage_eof", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"} {
 				t.Run(provider+"/"+client+"/"+reason, func(t *testing.T) {
 					var primaryCalls, fallbackCalls atomic.Int32
 					wrap := func(payload string) string {
@@ -1338,10 +1415,14 @@ func TestProxy_GeminiZeroOutputFailover(t *testing.T) {
 					primary := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						primaryCalls.Add(1)
 						w.Header().Set("Content-Type", "text/event-stream")
+						if reason == "filtered_usage_eof" {
+							_, _ = io.WriteString(w, "data: "+wrap(`{"cpaUsageMetadata":{"promptTokenCount":13,"thoughtsTokenCount":2}}`)+"\n\n")
+							return
+						}
 						_, _ = io.WriteString(w, "data: "+wrap(`{"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"opaque-signature"},{"functionCall":{"args":{}}},{"inlineData":{"data":""}}]}}]}`)+"\n\n")
 						w.(http.Flusher).Flush()
 						if reason != "signature_eof" {
-							_, _ = io.WriteString(w, "data: "+wrap(`{"candidates":[{"finishReason":"`+reason+`"}]}`)+"\n\n")
+							_, _ = io.WriteString(w, "data: "+wrap(`{"candidates":[{"finishReason":"`+reason+`"}],"usageMetadata":{}}`)+"\n\n")
 							w.(http.Flusher).Flush()
 						}
 						_, _ = io.WriteString(w, "data: "+wrap(`{"usageMetadata":{"promptTokenCount":13,"candidatesTokenCount":0,"thoughtsTokenCount":2,"totalTokenCount":15}}`)+"\n\n")

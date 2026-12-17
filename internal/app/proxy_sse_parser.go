@@ -49,6 +49,7 @@ type usageAccumulator struct {
 	CodexHasCredits          bool
 	ResponseModel            string // 上游原始响应声明的模型；只用于日志观测
 	usageVersion             int
+	geminiUsage              protocolcommon.GeminiUsageSnapshot ///< 累计的正式用量，保留分帧到达的计数。
 	imageGenerationToolModel string
 	toolUsageSeen            bool
 	imageFallbackItemCosts   map[string]float64
@@ -75,6 +76,8 @@ type sseUsageParser struct {
 	scanner          jsonUsageParser
 	scanVersion      int
 	sanitizer        sseLargeFieldSanitizer
+
+	geminiFilteredUsage protocolcommon.GeminiUsageSnapshot ///< 尚未收到正式用量时的中转计数。
 
 	// [INFO] 新增：存储SSE流中检测到的error事件（用于1308等错误的延迟处理）
 	lastError            []byte // 最后一个error事件的完整JSON（data字段内容）
@@ -105,6 +108,9 @@ type sseUsageParser struct {
 	hasResponsesTurn    bool
 }
 
+/**
+ * @brief 解析 JSON 用量，并在响应超过缓冲限制时继续提取计数字段。
+ */
 type jsonUsageParser struct {
 	usageAccumulator
 	buffer           bytes.Buffer
@@ -112,6 +118,8 @@ type jsonUsageParser struct {
 	upstreamProtocol string // 实际上游协议，用于精确平台判断。
 	hasBody          bool
 
+	filteredUsage      *protocolcommon.GeminiUsageSnapshot ///< 仅 Gemini SSE 扫描器与事件解析器共享中转用量。
+	scanObjectDepth    int                                 ///< 当前对象深度，Gemini 只采信每个响应对象的顶层用量。
 	scanInString       bool
 	scanEscape         bool
 	scanStringBuf      []byte
@@ -295,14 +303,20 @@ const (
 	maxJSONKeySize           = 128
 )
 
-// newSSEUsageParser 创建SSE usage解析器
-// upstreamProtocol 用于精确识别平台 usage 格式。
+/**
+ * @brief 创建 SSE 用量解析器，同步普通事件与超限分片的计量来源。
+ * @param upstreamProtocol 实际上游协议。
+ * @return 当前请求独享的解析器。
+ */
 func newSSEUsageParser(upstreamProtocol string) *sseUsageParser {
 	p := &sseUsageParser{
 		upstreamProtocol: upstreamProtocol,
 		responsesSSE:     upstreamProtocol == util.ProtocolCodex,
 	}
 	p.scanner.upstreamProtocol = upstreamProtocol
+	if upstreamProtocol == util.ProtocolGemini {
+		p.scanner.filteredUsage = &p.geminiFilteredUsage
+	}
 	return p
 }
 
@@ -348,9 +362,16 @@ func (p *sseUsageParser) Feed(data []byte) error {
 	return nil
 }
 
+/**
+ * @brief 即使事件超过缓冲限制也保留上游用量快照。
+ * @param data 尚未按 SSE 行拆分的响应分片。
+ */
 func (p *sseUsageParser) scanUsageFragments(data []byte) {
+	// 多行 data 由事件解析器拼接后才能解码，后续分片须从该快照继续累计。
+	p.scanner.geminiUsage = p.geminiUsage
 	p.scanner.scanJSONUsage(data)
 	if p.scanner.usageVersion > p.scanVersion {
+		p.geminiUsage = p.scanner.geminiUsage
 		p.InputTokens = p.scanner.InputTokens
 		p.OutputTokens = p.scanner.OutputTokens
 		p.ReasoningTokens = p.scanner.ReasoningTokens
@@ -706,8 +727,16 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 	}
 	p.captureResponseModel(event, p.upstreamProtocol)
 	usage := extractUsage(event)
-	if usage != nil {
-		p.applyUsage(usage, p.upstreamProtocol)
+	previousUsageVersion := p.usageVersion
+	p.applyUsage(usage, p.upstreamProtocol)
+	hasUsageCounts := p.usageVersion != previousUsageVersion
+	if p.upstreamProtocol == util.ProtocolGemini && !p.geminiUsage.Present {
+		// 中转用量只供计量，不能让异常流在正式用量到达前停止读取。
+		for _, key := range []string{"cpaUsageMetadata", "cpa_usage_metadata"} {
+			if filtered, ok := event[key].(map[string]any); ok && p.applyGeminiUsage(filtered, &p.geminiFilteredUsage) {
+				break
+			}
+		}
 	}
 	p.applyToolUsageFromPayload(event)
 	if p.upstreamProtocol == util.ProtocolGemini {
@@ -719,7 +748,7 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 			return nil
 		}
 		if p.geminiAbnormalFinish != "" {
-			p.geminiErrorUsage = p.geminiErrorUsage || usage != nil
+			p.geminiErrorUsage = p.geminiErrorUsage || hasUsageCounts
 			return nil
 		}
 		if notice := geminiFilterNotice(event); notice != "" {
@@ -772,10 +801,10 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 		}
 		p.geminiVisibleOutput = p.geminiVisibleOutput || visible
 		_, hasCandidates := event["candidates"]
-		p.geminiSawPayload = p.geminiSawPayload || hasCandidates || usage != nil
+		p.geminiSawPayload = p.geminiSawPayload || hasCandidates || usage != nil || p.geminiFilteredUsage.Present
 		if reason := geminiAbnormalFinishReason([]byte(data)); reason != "" && !p.geminiVisibleOutput {
 			p.geminiAbnormalFinish = reason
-			p.geminiErrorUsage = usage != nil
+			p.geminiErrorUsage = hasUsageCounts
 			p.recordError(geminiZeroOutputErrorBody("Gemini response finished with " + reason))
 			return nil
 		}
@@ -922,7 +951,7 @@ func geminiSSEErrorCode(value gjson.Result) int {
  * @return 严格匹配的通知文字；普通生成帧返回空串
  */
 func geminiFilterNotice(event map[string]any) string {
-	for _, key := range []string{"responseId", "modelVersion", "usageMetadata", "cpaUsageMetadata"} {
+	for _, key := range []string{"responseId", "modelVersion", "usageMetadata", "usage_metadata", "cpaUsageMetadata", "cpa_usage_metadata"} {
 		if _, exists := event[key]; exists {
 			return ""
 		}
@@ -1606,6 +1635,10 @@ func (p *jsonUsageParser) Feed(data []byte) error {
 	return err
 }
 
+/**
+ * @brief 跨分片提取用量，避免把 Gemini 工具参数里的同名字段当成响应计数。
+ * @param data 原始 JSON 或 SSE 分片。
+ */
 func (p *jsonUsageParser) scanJSONUsage(data []byte) {
 	for _, b := range data {
 		if p.scanCaptureKey != "" {
@@ -1626,6 +1659,11 @@ func (p *jsonUsageParser) scanJSONUsage(data []byte) {
 					p.startJSONValueCapture(b)
 					continue
 				}
+			case "cpaUsageMetadata", "cpa_usage_metadata":
+				if b == '{' && p.filteredUsage != nil && !p.geminiUsage.Present {
+					p.startJSONValueCapture(b)
+					continue
+				}
 			case "service_tier":
 				if b == '"' {
 					p.startJSONValueCapture(b)
@@ -1638,7 +1676,7 @@ func (p *jsonUsageParser) scanJSONUsage(data []byte) {
 			if isJSONWhitespace(b) {
 				continue
 			}
-			if b == ':' {
+			if b == ':' && (p.upstreamProtocol != util.ProtocolGemini || p.scanObjectDepth == 1) {
 				p.scanPendingKey = p.scanStringToken
 				p.scanExpectValue = true
 				p.scanHaveToken = false
@@ -1648,7 +1686,12 @@ func (p *jsonUsageParser) scanJSONUsage(data []byte) {
 			p.scanHaveToken = false
 			p.scanStringToken = ""
 		}
-		if b == '"' {
+		switch b {
+		case '{':
+			p.scanObjectDepth++
+		case '}':
+			p.scanObjectDepth--
+		case '"':
 			p.scanInString = true
 			p.scanEscape = false
 			p.scanStringBuf = p.scanStringBuf[:0]
@@ -1742,6 +1785,9 @@ func (p *jsonUsageParser) scanJSONCaptureByte(b byte) {
 	}
 }
 
+/**
+ * @brief 仅在完整捕获并解析用量片段后更新计数。
+ */
 func (p *jsonUsageParser) finishJSONValueCapture() {
 	key := p.scanCaptureKey
 	discard := p.scanCaptureDiscard
@@ -1751,6 +1797,11 @@ func (p *jsonUsageParser) finishJSONValueCapture() {
 			var usage map[string]any
 			if err := json.Unmarshal(p.scanCaptureBuf, &usage); err == nil {
 				p.applyUsageMap(usage)
+			}
+		case "cpaUsageMetadata", "cpa_usage_metadata":
+			var usage map[string]any
+			if json.Unmarshal(p.scanCaptureBuf, &usage) == nil && p.applyGeminiUsage(usage, p.filteredUsage) {
+				p.usageVersion++
 			}
 		case "tool_usage":
 			var toolUsage map[string]any
@@ -2136,11 +2187,15 @@ func usageFirstInt(m map[string]any, keys ...string) int {
 	return 0
 }
 
+/**
+ * @brief 按上游协议更新计量，空的 Gemini 用量对象不覆盖临时计数。
+ * @param usage 已解码的上游用量。
+ * @param upstreamProtocol 实际上游协议，未知时根据字段判断。
+ */
 func (u *usageAccumulator) applyUsage(usage map[string]any, upstreamProtocol string) {
 	if usage == nil {
 		return
 	}
-	u.usageVersion++
 	if upstreamProtocol == "openai" || upstreamProtocol == "codex" {
 		u.ImageUsage = imageAPIUsageFromMap(usage)
 	}
@@ -2148,8 +2203,9 @@ func (u *usageAccumulator) applyUsage(usage map[string]any, upstreamProtocol str
 	// 优先使用本次请求的实际上游协议，缺失时才回退到字段特征检测。
 	switch upstreamProtocol {
 	case "gemini":
-		// Gemini平台:usageMetadata包装或直接字段
-		u.applyGeminiUsage(usage)
+		if !u.applyGeminiUsage(usage, &u.geminiUsage) {
+			return
+		}
 
 	case "openai", "codex":
 		// OpenAI平台:需区分Chat Completions vs Responses API
@@ -2173,7 +2229,7 @@ func (u *usageAccumulator) applyUsage(usage map[string]any, upstreamProtocol str
 		log.Printf("[WARN] 未知 upstream_protocol '%s'，回退到字段探测", upstreamProtocol)
 		switch {
 		case hasGeminiUsageFields(usage):
-			u.applyGeminiUsage(usage)
+			u.applyGeminiUsage(usage, &u.geminiUsage)
 		case hasOpenAIChatUsageFields(usage):
 			u.applyOpenAIChatUsage(usage)
 		case hasAnthropicUsageFields(usage):
@@ -2182,6 +2238,7 @@ func (u *usageAccumulator) applyUsage(usage map[string]any, upstreamProtocol str
 			log.Printf("[ERROR] 无法识别 upstream_protocol '%s' 的 usage 格式，keys: %v", upstreamProtocol, getUsageKeys(usage))
 		}
 	}
+	u.usageVersion++
 }
 
 // hasGeminiUsageFields 检测是否为Gemini usage格式
@@ -2220,46 +2277,30 @@ func hasAnthropicUsageFields(usage map[string]any) bool {
 	return hasInputTokens || hasOutputTokens
 }
 
-// applyGeminiUsage 处理Gemini格式的usage
-func (u *usageAccumulator) applyGeminiUsage(usage map[string]any) {
+/**
+ * @brief 独立累计 Gemini 正式或临时快照，按整组快照更新计量。
+ * @param usage 用量对象或包含用量的响应。
+ * @param snapshot 本次用量来源对应的累计快照。
+ * @return 本帧提供至少一个数值计数时为 true。
+ */
+func (u *usageAccumulator) applyGeminiUsage(usage map[string]any, snapshot *protocolcommon.GeminiUsageSnapshot) bool {
 	if nested, ok := usage["usageMetadata"].(map[string]any); ok {
 		usage = nested
 	} else if nested, ok := usage["usage_metadata"].(map[string]any); ok {
 		usage = nested
 	}
 
-	if val := usageFirstInt(usage, "promptTokenCount", "prompt_token_count"); val > 0 {
-		u.InputTokens = val
+	if !snapshot.MergeCounts(func(key string) (int64, bool) {
+		count, ok := usageTokenCount(usage[key])
+		return int64(count), ok
+	}) {
+		return false
 	}
-
-	// 输出token = candidatesTokenCount + thoughtsTokenCount
-	// Gemini 2.5 Pro等模型的思考token需要计入输出
-	outputTokens := usageFirstInt(usage, "candidatesTokenCount", "candidates_token_count")
-	reasoningTokens := usageFirstInt(usage,
-		"thoughtsTokenCount", "thoughts_token_count",
-		"totalThoughtTokens", "total_thought_tokens",
-	)
-	if reasoningTokens > 0 {
-		u.ReasoningTokens = reasoningTokens
-		outputTokens += reasoningTokens
-	}
-
-	// 备选方案：当candidatesTokenCount为0时，尝试从totalTokenCount推算
-	// 某些Gemini模型的流式响应中candidatesTokenCount始终为0
-	if outputTokens == 0 {
-		total := usageFirstInt(usage, "totalTokenCount", "total_token_count")
-		prompt := usageFirstInt(usage, "promptTokenCount", "prompt_token_count")
-		if calculated := total - prompt; calculated > 0 {
-			outputTokens = calculated
-		}
-	}
-
-	u.OutputTokens = outputTokens
-
-	// Gemini缓存字段: cachedContentTokenCount
-	if val := usageFirstInt(usage, "cachedContentTokenCount", "cached_content_token_count"); val > 0 {
-		u.CacheReadInputTokens = val
-	}
+	u.InputTokens = int(snapshot.Prompt)
+	u.OutputTokens = int(snapshot.ClaudeOutputTokens())
+	u.ReasoningTokens = int(snapshot.Thoughts)
+	u.CacheReadInputTokens = int(snapshot.Cached)
+	return true
 }
 
 // applyOpenAIChatUsage 处理OpenAI Chat Completions API格式

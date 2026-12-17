@@ -1247,6 +1247,56 @@ func TestSSEUsageParser_RecoversAfterOversizedEvent(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 多行 SSE 中的正式用量优先于后续临时用量，分片方式不能改变计费。
+ * @param t 测试上下文。
+ */
+func TestSSEUsageParser_GeminiMultilineUsage(t *testing.T) {
+	parser := newSSEUsageParser("gemini")
+	for _, frame := range []string{
+		"data: {\"usageMetadata\":{\ndata: \"promptTokenCount\":12,\"candidatesTokenCount\":5}}\n\n",
+		`data: {"cpaUsageMetadata":{"promptTokenCount":100,"candidatesTokenCount":2}}` + "\n\n",
+		`data: {"usageMetadata":{"cachedContentTokenCount":4}}` + "\n\n",
+	} {
+		if err := parser.Feed([]byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if input, output, cached, _ := parser.GetUsage(); input != 8 || output != 5 || cached != 4 {
+		t.Fatalf("input/output/cache = %d/%d/%d, want 8/5/4", input, output, cached)
+	}
+}
+
+/**
+ * @brief 超限分片只能采信 Gemini 响应顶层用量，工具参数不能改变计费。
+ * @param t 测试上下文。
+ */
+func TestGeminiOversizedUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, key string
+		parser            usageParser
+	}{
+		{"JSON", "", "usageMetadata", newJSONUsageParser("gemini")},
+		{"SSE", "data: ", "usageMetadata", newSSEUsageParser("gemini")},
+		{"filtered SSE", "data: ", "cpaUsageMetadata", newSSEUsageParser("gemini")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, chunk := range []string{
+				tc.prefix + `{"candidates":[{"content":{"parts":[{"functionCall":{"args":{"text":"`,
+				strings.Repeat("a", max(maxUsageBodySize, maxSSEEventSize)+1),
+				`","usage":{"candidatesTokenCount":500}}}}]}}],"` + tc.key + `":{"promptTokenCount":10,"totalTokenCount":15}}` + "\n\n",
+			} {
+				if err := tc.parser.Feed([]byte(chunk)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if input, output, _, _ := tc.parser.GetUsage(); input != 10 || output != 5 {
+				t.Fatalf("input/output = %d/%d, want 10/5", input, output)
+			}
+		})
+	}
+}
+
 func TestSSEUsageParser_ExtractsUsageFromOversizedCompletedEvent(t *testing.T) {
 	parser := newSSEUsageParser("codex")
 	chunks := []string{

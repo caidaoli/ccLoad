@@ -34,7 +34,7 @@ pathspec 排除只剔除全部文件都在排除目录内的 commit；同时改�
 | `sdk/api/handlers`、`internal/api`（handlers、请求体限制、压缩） | `proxy_handler.go`、`proxy_forward.go`、`proxy_stream.go` | proxy.md |
 | `internal/clienterror` | `internal/util/classifier.go`、`internal/cooldown/detection.go` | proxy.md#故障切换 |
 | `internal/thinking` 运行时部分（apply、validate、`provider/`） | `reasoning_*.go`、各 `*_wire.go` 的思考最终化 | routing.md、proxy.md#动态思考等级 |
-| `internal/registry`、`internal/client/*/models`、`internal/modelconfig` | `model_catalog_sync.go`、`proxy_codex_models.go`、`internal/util/models_fetcher.go` | routing.md |
+| `internal/registry`、`internal/client/*/models`、`internal/modelconfig`、`sdk/cliproxy/modelcatalog` | `model_catalog_sync.go`、`proxy_codex_models.go`、`codex_wire.go`、`internal/util/models_fetcher.go` | routing.md、upstream.md#codex |
 | `sdk/cliproxy/usage` | `internal/util/cost_calculator.go`、`internal/oauthcost/` | billing.md |
 | `internal/cache`、`sdk/cliproxy/session` | 签名回放和会话粘性：ccLoad 用纯 wire 载体和自己的会话缓存，先对照 protocol.md 再判断 | protocol.md |
 | `internal/config`、`sdk/config`、`config.example.yaml` | 只看默认值和行为开关的变化，对照 `config_service.go` 与 `.env.example`；纯配置加载、保存、迁移归不适用 | runtime-storage.md |
@@ -46,6 +46,8 @@ pathspec 排除只剔除全部文件都在排除目录内的 commit；同时改�
 
 - ccLoad 没有的渠道：copilot、devin、kimi、meta、grokbuild、musecode、GitHub 认证、Google AI Ultra OAuth（`internal/auth/googleultra`、`internal/runtime/executor/google_ultra*`、`sdk/auth/google_ultra.go`）；
 - 上游自身的运行时设施：Home 云账号、插件、配置热加载与持久化、管理 API、Redis 队列、KV 存储、TUI、隧道、服务发现、日志落盘；
+- Codex 托管视频（`internal/codexvideo` 的 MP4 暂存与 Codex Apps 读帧），普通协议的视频内容转换仍按快照审查；
+- Windows Modern Standby 下的 OAuth 刷新延期（`internal/auth/power_windows*`），ccLoad 没有基于电源状态的刷新限制；
 - Interactions 线协议（ccLoad 未支持）。
 
 这些 commit 若修正的是 ccLoad 也有的通用语义（例如流截断判定、取消处理），仍要对照 ccLoad 等价位置归类，不能只看目录就判为不适用。上游新增的包若不属于以上任何一行，先在本表登记映射或不适用理由，再归类其 commit。

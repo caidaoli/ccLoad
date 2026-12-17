@@ -18,6 +18,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
 	"ccLoad/internal/protocol"
+	chatresponses "ccLoad/internal/protocol/cliproxy/openai/openai/responses"
 	"ccLoad/internal/protocol/cliproxy/thinking"
 	"ccLoad/internal/util"
 
@@ -110,6 +111,23 @@ func (s *Server) tryCursorOAuthChannel(
 }
 
 /**
+ * @brief 路由预判与 SDK 交付共用同一转换，保留待恢复工具回调的内联截图。
+ * @param ctx 当前请求上下文。
+ * @param client 客户端协议。
+ * @param model 客户端请求的模型。
+ * @param body 已恢复历史的请求正文。
+ * @param stream 是否请求流式响应。
+ * @return SDK 可解析的 Chat 消息。
+ * @return 客户端请求无法转换时的协议错误。
+ */
+func (s *Server) translateCursorRequest(ctx context.Context, client protocol.Protocol, model string, body []byte, stream bool) ([]byte, error) {
+	if client == protocol.Codex {
+		ctx = chatresponses.WithInlineToolMedia(ctx)
+	}
+	return s.protocolRegistry.TranslateRequestWithContext(ctx, client, protocol.OpenAI, model, body, stream)
+}
+
+/**
  * @brief 执行一轮 Cursor 请求，向客户端报告当前轮用量并累计真实增量计费。
  * @param ctx 请求上下文；取消时停止当前附着请求。
  * @param cfg 当前 Cursor 渠道配置。
@@ -187,13 +205,7 @@ func (s *Server) forwardCursorAgent(
 	// The SDK only reads chat-shaped requests. Start from the client protocol
 	// body (full replay for a locally known Responses continuation).
 	if translatedClient != "" {
-		translatedBody, err := s.protocolRegistry.TranslateRequest(
-			translatedClient,
-			protocol.OpenAI,
-			reqCtx.originalModel,
-			clientBody,
-			streaming,
-		)
+		translatedBody, err := s.translateCursorRequest(ctx, translatedClient, reqCtx.originalModel, clientBody, streaming)
 		if err != nil {
 			return cursorErrorResult(cfg, http.StatusBadRequest, err.Error(), cooldown.ActionReturnClient, format, ""), nil
 		}

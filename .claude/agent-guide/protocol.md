@@ -21,6 +21,7 @@
 - Gemini/Antigravity 的会话中途提醒不能拆散工具调用与结果配对;保留 model turn 与签名索引,Responses 入口含 functionResponse 的 user turn 不与普通提醒合并
 - Gemini/Antigravity 转 Chat 时，同一 SSE 帧中的多个正文和思考 Part 分别按源顺序累计；空文本签名载体不清空之前的内容。partialArgs 未完成时的正文中断校验仍先于聚合。
 - 普通 Gemini 非流式文本转 Chat 时，缺失、null 或空白的结束原因均输出 `finish_reason:null`。Chat 与 Gemini 的空白结束原因不关闭流式候选；Gemini/Antigravity 转 Chat 时，`usageMetadata:null` 不产生零用量，也不触发等待用量的终帧。转 Claude、Responses 时，后续稀疏用量帧仅更新有效数字，显式零可以覆盖旧值。具名完整函数调用的非对象参数转为 `"{}"`，无名占位不生成工具调用。
+- Gemini 流转 Claude 时分别累计 `usageMetadata` 和 `cpaUsageMetadata`（含蛇形别名）。前者有数值时整组优先，后者仅在收尾时补缺，不能提前触发终帧。原生 Gemini 保持字节透传。参照 CLIProxyAPI `72cc50e4f`。
 - 原生 Gemini 请求发往 Antigravity 时，消息、系统指令和工具结果部件中的媒体使用 `inlineData` / `fileData`；工具结果业务 JSON 保留原字段。蛇形工具 Schema 与驼峰形式使用相同的数值约束规则，Claude 思考块上可回放的签名统一写入 `thoughtSignature`。
 - Gemini 转 Claude 的流式与非流式响应合并连续无签名正文，显式签名与非文本 Part 保留块边界；延迟文本签名绑定合并后的正文，不跨工具、思考或不支持的 Part。无签名正文仍更新可见输出状态，不得误报零输出。参照 CLIProxyAPI `4a9effcbf`；Antigravity 独立适配器保留既有聚合行为。
 - Gemini/Antigravity 转 Claude 时，`MALFORMED_FUNCTION_CALL` 只有没有可见正文/有效工具时才输出错误，已有部分输出保留；空工具占位和签名载体不算有效输出。Antigravity 转 Chat 不输出无内容的空 delta，也不凭仅签名和零输出计量在 `[DONE]` 合成 stop。app 在转换前处理零输出异常，转换器保留自己的纯协议错误语义。
@@ -69,6 +70,7 @@
 - Responses 工具声明依次从顶层 `tools`、历史 `additional_tools` 项、顶层 `additional_tools` 收集。相同身份沿用前面优先的声明。
 - Responses → Claude 回放相邻 thinking 时按来源回复和块索引保留顺序，重复尾索引只替换该块。工具输出取最后一个有效 part 的缓存断点，缺失时取输出项的断点，写到 Claude 外层 `tool_result`；孤立结果转成普通内容时保留有效断点。
 - Responses → Chat 保留 developer 角色、消息内容和相对位置，无法表示附件的拒绝判定仍仅针对真实 user 回合。工具输出若已是字符串则保留原文，包括恰好能被解析为 JSON 的字符串。仅当字符串里的数组都是可传输的文本／图片部件并含至少一个有效图片时才还原部件（CLIProxyAPI `7e2518966`）。Claude → Responses 的长 MCP gateway 工具名保留可读的工具后缀并消除碰撞，声明、历史、tool_choice 与响应原名恢复使用一致映射。
+- Responses → Chat 的函数和自定义工具结果保持字符串。图片和文件按调用归属放到整组工具结果之后的 user 消息，仅与紧随的非空纯文本 user 消息合并。无对应调用的结果仍按独立 user 消息处理。参照 CLIProxyAPI `d039fe22e`。
 - 跨协议 `custom apply_patch` 转函数工具时，保留补丁语法并使用唯一字符串 `input` 参数；反向转换按原始获胜声明识别工具，普通同名 function 不升级为 custom。OpenAI Chat 嵌套 `custom` 声明与 tool_choice 转 Codex 时拍平为 Responses 形状；这类工具的调用以原生 `type:"custom"` tool_calls 和原始 input 返回，扁平声明保持函数包装。补丁正文的空白、转义和 Unicode 必须在历史回放、增量、done 与最终 output 中一致。
 - 上游补丁参数非法、身份冲突或流缺少源协议终态时，转换边界传播工具输入错误，不得伪造成功；已开始的 Responses 流最多发送一次 `response.failed`。EOF 时上游已有语义终态（如 OpenAI `finish_reason`）则先补终止事件，再检查转换状态；启用补丁转换且缺少语义终态的流不得用合成终态掩盖截断。传输错误、取消与上游错误事件保留原错误，不改判为工具参数错误。普通工具与同协议透传保持原契约。
 - OpenAI → Claude 接收 reasoning_content、reasoning、reasoning_details 的首个有效表示；JSON/SSE 的 content 数组按顺序转换 text、thinking 与 reasoning 块，工具参数期间的内容沿用串行块缓冲，不把数组输出为 JSON 文本或丢弃思考。工具流保留 length/content_filter，累计参数不是有效对象时不得标成正常 tool_use。单条 system 输入继续作为原始用户提示，不包中途提醒。流式 `finish_reason` 块不发 `message_delta`/`message_stop`，等尾部 usage 块或 `[DONE]`（含网关补喂）再用权威 usage 收尾。
