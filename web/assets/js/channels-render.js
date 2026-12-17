@@ -835,18 +835,6 @@ function formatOAuthUsageWindowDuration(seconds) {
   return window.t('channels.oauth.usageQuota');
 }
 
-function isCodexSparkLimitName(limitName) {
-  const normalized = String(limitName || '').trim().toLowerCase();
-  return normalized === 'codex-spark' || normalized === 'gpt-5.3-codex-spark';
-}
-
-function formatCodexSparkUsageLabel(windowInfo) {
-  const duration = Math.max(0, Number(windowInfo?.limit_window_seconds) || 0);
-  if (duration === 5 * 60 * 60) return window.t('channels.oauth.usageCodexSparkFiveHour');
-  if (duration === 7 * 24 * 60 * 60) return window.t('channels.oauth.usageCodexSparkWeekly');
-  return '';
-}
-
 function orderCodexUsageWindows(windows) {
   const groupOrder = new Map();
   windows.forEach((windowInfo, index) => {
@@ -867,7 +855,6 @@ function orderCodexUsageWindows(windows) {
 function formatOAuthUsageLimitName(limitName) {
   const normalized = String(limitName || '').trim().toLowerCase();
   if (!normalized || normalized === 'codex') return '';
-  if (isCodexSparkLimitName(limitName)) return 'Spark';
   if (normalized === 'gemini models') return 'Gemini';
   // Z.ai 的 token 窗口只有时长有信息量，时长已单独渲染，避免出现「five_hour 5小时」。
   if (normalized === 'five_hour' || normalized === 'weekly' || normalized === 'monthly' || normalized === 'rolling') return '';
@@ -1551,13 +1538,10 @@ function buildOAuthUsageStatusHtml(channel) {
     const percentWithSymbol = `${percent}%`;
     const duration = isCursor ? '' : formatOAuthUsageWindowDuration(windowInfo?.limit_window_seconds);
     const limitName = formatOAuthUsageLimitName(windowInfo?.limit_name);
-    const codexSparkLabel = isCodex && isCodexSparkLimitName(windowInfo?.limit_name)
-      ? formatCodexSparkUsageLabel(windowInfo)
-      : '';
     // 名称与时长的连接方式交给语言包：中文直接相连，英文才需要空格。
-    const label = codexSparkLabel || (limitName
+    const label = limitName
       ? window.t('channels.oauth.usageLabel', { name: limitName, duration })
-      : duration);
+      : duration;
     const resetAt = formatOAuthUsageResetAt(windowInfo?.reset_at);
     const accumulatedCost = formatOAuthAccumulatedCost(windowInfo?.standard_cost_microusd);
     const estimatedTotalCost = formatOAuthEstimatedTotalCost(windowInfo?.standard_cost_microusd, remaining);
