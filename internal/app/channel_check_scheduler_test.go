@@ -545,7 +545,7 @@ func TestScheduledCheckCodexSSECostUsesRedirectedModel(t *testing.T) {
 		event, err := json.Marshal(map[string]any{
 			"type": "codex.rate_limits",
 			"additional_rate_limits": map[string]any{
-				"GPT-5.3-Codex-Spark": map[string]any{
+				"gpt-reserve": map[string]any{
 					"primary": map[string]any{"used_percent": 42, "window_minutes": 10080, "reset_at": resetAt},
 				},
 			},
@@ -559,7 +559,7 @@ func TestScheduledCheckCodexSSECostUsesRedirectedModel(t *testing.T) {
 	}))
 	srv := newInMemoryServer(t)
 	cfg := createCodexOAuthChannelForAdminTest(t, srv, upstream.URL+"/backend-api/codex/responses")
-	cfg.ModelEntries = []model.ModelEntry{{Model: "test-alias", RedirectModel: "gpt-5.3-codex-spark"}}
+	cfg.ModelEntries = []model.ModelEntry{{Model: "test-alias", RedirectModel: "gpt-reserve", Pricing: channelPrice(1, 2)}}
 	cfg.ProtocolTransformMode = model.ProtocolTransformModeLocal
 	srv.runScheduledChannelCheck(context.Background(), cfg, nil, "hello")
 	stored, err := srv.store.GetConfig(context.Background(), cfg.ID)
@@ -578,8 +578,8 @@ func TestScheduledCheckCodexSSECostUsesRedirectedModel(t *testing.T) {
 	}
 	window := credential.QuotaCostUsage.Windows[0]
 	cost := quotaCostViewAt(t, srv.store, cfg.ID, time.Now()).FindWindow(window.Key)
-	if window.Family != oauthcost.FamilySpark || cost == nil || cost.StandardCostMicroUSD <= 0 {
-		t.Fatalf("redirected detection must charge Spark: %+v", window)
+	if window.Family != oauthcost.FamilyCodexReserve || cost == nil || cost.StandardCostMicroUSD <= 0 {
+		t.Fatalf("redirected detection must charge reserve: %+v", window)
 	}
 }
 

@@ -3437,7 +3437,7 @@ func TestHandleChannelTest_CodexOAuthWithoutQuotaHeadersLeavesUsageEmpty(t *test
 
 func TestHandleChannelTest_CodexOAuthPersistsQuotaFromSSE(t *testing.T) {
 	t.Parallel()
-	const rateLimitEvent = `{"type":"codex.rate_limits","plan_type":"pro","rate_limits":{"allowed":true,"limit_reached":false,"primary":{"used_percent":10,"window_minutes":10080,"reset_after_seconds":571277,"reset_at":1786851417},"secondary":null},"code_review_rate_limits":null,"additional_rate_limits":{"GPT-5.3-Codex-Spark":{"allowed":true,"limit_reached":false,"primary":{"used_percent":0,"window_minutes":10080,"reset_after_seconds":604800,"reset_at":1786884940},"secondary":null}},"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"promo":null}`
+	const rateLimitEvent = `{"type":"codex.rate_limits","plan_type":"pro","rate_limits":{"allowed":true,"limit_reached":false,"primary":{"used_percent":10,"window_minutes":10080,"reset_after_seconds":571277,"reset_at":1786851417},"secondary":null},"code_review_rate_limits":null,"additional_rate_limits":{"gpt-reserve":{"allowed":true,"limit_reached":false,"primary":{"used_percent":0,"window_minutes":10080,"reset_after_seconds":604800,"reset_at":1786884940},"secondary":null}},"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"promo":null}`
 	resetAt := time.Now().Add(24 * time.Hour).Unix()
 	currentRateLimitEvent := strings.NewReplacer("1786851417", strconv.FormatInt(resetAt, 10), "1786884940", strconv.FormatInt(resetAt, 10)).Replace(rateLimitEvent)
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -3490,8 +3490,8 @@ func TestHandleChannelTest_CodexOAuthPersistsQuotaFromSSE(t *testing.T) {
 		if window.Family == oauthcost.FamilyCodex && cost.StandardCostMicroUSD <= 0 {
 			t.Fatalf("first detection cost was lost: %+v", window)
 		}
-		if window.Family == oauthcost.FamilySpark && cost.StandardCostMicroUSD != 0 {
-			t.Fatalf("non-Spark detection charged Spark window: %+v", window)
+		if window.Family == oauthcost.FamilyCodexReserve && cost.StandardCostMicroUSD != 0 {
+			t.Fatalf("main-model detection charged reserve window: %+v", window)
 		}
 	}
 	primary := credential.PassiveUsage.Windows[0]
@@ -3500,7 +3500,7 @@ func TestHandleChannelTest_CodexOAuthPersistsQuotaFromSSE(t *testing.T) {
 		t.Fatalf("persisted Codex primary SSE quota window = %#v", primary)
 	}
 	additional := credential.PassiveUsage.Windows[1]
-	if additional.Scope != "gpt-5.3-codex-spark" || additional.LimitName != "GPT-5.3-Codex-Spark" ||
+	if additional.Scope != "gpt-reserve" || additional.LimitName != "gpt-reserve" ||
 		additional.Kind != "primary" || additional.UsedPercent != 0 ||
 		additional.LimitWindowSeconds != 10080*60 || additional.ResetAt != resetAt {
 		t.Fatalf("persisted Codex additional SSE quota window = %#v", additional)
@@ -3528,7 +3528,7 @@ func TestHandleChannelTest_CodexReserveAliasPreservesQuotaCost(t *testing.T) {
 		{name: "SSE metered limit", active: "gpt-reserve", transport: "sse"},
 		{name: "SSE metered without additional block", active: "gpt-reserve", transport: "sse", noReserveBlock: true},
 		{name: "SSE metered with skewed generic reset", active: "gpt-reserve", transport: "sse", genericResetSkew: 1},
-		{name: "SSE metered by internal codename", active: "codex_bengalfox", transport: "sse"},
+		{name: "SSE metered by unknown identity with named reserve", active: "unknown_limit", transport: "sse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := time.Now().UTC().Add(-time.Minute)

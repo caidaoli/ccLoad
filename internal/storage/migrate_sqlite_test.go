@@ -54,7 +54,7 @@ func TestMigrate_SQLite_BackfillsOAuthQuotaLedgerWithLegacyBaseline(t *testing.T
 				StartedAt: now.Add(-time.Hour).Unix(), ResetAt: now.Add(4 * time.Hour).Unix()},
 			{Key: "codex|secondary", WindowSeconds: 7 * 24 * 60 * 60,
 				StartedAt: now.Add(-3 * 24 * time.Hour).Unix(), ResetAt: now.Add(4 * 24 * time.Hour).Unix()},
-			{Key: "codex-spark|secondary", Family: oauthcost.FamilySpark, WindowSeconds: 7 * 24 * 60 * 60,
+			{Key: "gpt-reserve|secondary", Family: oauthcost.FamilyCodexReserve, WindowSeconds: 7 * 24 * 60 * 60,
 				StartedAt: now.Add(-7*24*time.Hour - time.Hour).Unix(), ResetAt: now.Add(-time.Hour).Unix()},
 		}},
 	}).JSON()
@@ -161,7 +161,7 @@ func TestMigrate_SQLite_BackfillsOAuthQuotaLedgerWithLegacyBaseline(t *testing.T
 		for key, want := range map[string]int64{
 			"codex|primary":         500_000,
 			"codex|secondary":       5_000_000,
-			"codex-spark|secondary": 0,
+			"gpt-reserve|secondary": 0,
 		} {
 			window := view.FindWindow(key)
 			if window == nil || window.StandardCostMicroUSD != want {

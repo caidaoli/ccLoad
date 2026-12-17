@@ -292,10 +292,7 @@ func codexDepletedQuotaFamily(headers http.Header, actual string) string {
 	}
 	scope := codexPassiveLimitScope(active, "")
 	if scope == "" {
-		if !oauthcost.FamilyMatches(oauthcost.FamilySpark, active) {
-			return ""
-		}
-		scope = active
+		return ""
 	}
 	family := oauthcost.WindowFamily(oauthcost.ProviderCodex, scope, "")
 	if !oauthcost.FamilyMatches(family, actual) {

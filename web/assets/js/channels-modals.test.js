@@ -2660,7 +2660,6 @@ test('per-Key discovery applies each provider scope independently', () => {
     ] },
     { key_index: 0, models: [
       { model: 'codex-auto-review' },
-      { model: 'gpt-5.3-codex-spark' },
       { model: 'gpt-5.4' },
       { model: 'gpt-5.4-mini' },
       { model: 'gpt-5.5' },

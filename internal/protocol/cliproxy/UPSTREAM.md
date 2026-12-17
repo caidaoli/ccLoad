@@ -250,6 +250,7 @@ documented adaptations:
   encrypted reasoning carriers; readable reasoning summaries remain available
   as `reasoning_content`; the local top-level `cache_creation_input_tokens` alias
   remains accepted.
+- Codex-to-Claude web search fixtures use `gpt-5.4` as the response model.
 - Codex-to-Claude maps both top-level `cache_creation_input_tokens` and
   `input_tokens_details.cache_write_tokens` (including its
   `cache_creation_tokens` alias) to Anthropic

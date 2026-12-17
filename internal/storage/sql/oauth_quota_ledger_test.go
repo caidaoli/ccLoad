@@ -196,7 +196,7 @@ func TestOAuthQuotaLedger_ViewSumsWithinSecondBoundariesAndIgnoresLegacyCost(t *
 		logAt(start, "gpt-5.5", 0.00001),
 		logAt(resetAt.Add(-time.Millisecond), "gpt-5.5", 0.0001),
 		logAt(resetAt, "gpt-5.5", 0.001),
-		logAt(start.Add(time.Hour), "gpt-5.3-codex-spark", 0.01),
+		logAt(start.Add(time.Hour), "gpt-reserve", 0.01),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -228,8 +228,8 @@ func TestOAuthQuotaLedger_ViewSplitsSharedScanByWindowRange(t *testing.T) {
 		logAt(nested, -5*24*time.Hour, "gpt-5.5", 0.000001),
 		logAt(nested, -2*time.Hour, "gpt-5.5", 0.00001),
 		logAt(nested, -30*time.Minute, "gpt-5.5", 0.0001),
-		logAt(nested, -30*time.Minute, "gpt-5.3-codex-spark", 0.001),
-		logAt(nested, -3*24*time.Hour, "gpt-5.3-codex-spark", 0.01),
+		logAt(nested, -30*time.Minute, "gpt-reserve", 0.001),
+		logAt(nested, -3*24*time.Hour, "gpt-reserve", 0.01),
 		logAt(empty, -30*time.Minute, "gpt-5.5", 0.1),
 	}); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestOAuthQuotaLedger_ViewSplitsSharedScanByWindowRange(t *testing.T) {
 		nested: {Windows: []*oauthcost.Window{
 			{Key: "codex|primary", Family: oauthcost.FamilyCodex, WindowSeconds: 18000, StartedAt: n - 3600, ResetAt: n + 14400},
 			{Key: "codex|secondary", Family: oauthcost.FamilyCodex, WindowSeconds: 604800, StartedAt: n - 6*86400, ResetAt: n + 86400},
-			{Key: "codex-spark|secondary", Family: oauthcost.FamilySpark, WindowSeconds: 604800, StartedAt: n - 2*86400, ResetAt: n + 5*86400},
+			{Key: "gpt-reserve|secondary", Family: oauthcost.FamilyCodexReserve, WindowSeconds: 604800, StartedAt: n - 2*86400, ResetAt: n + 5*86400},
 		}},
 		// 计数起点已到重置点：窗口仍要出现在视图中，成本为 0。
 		empty: {Windows: []*oauthcost.Window{
@@ -248,7 +248,7 @@ func TestOAuthQuotaLedger_ViewSplitsSharedScanByWindowRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]int64{"codex|primary": 100, "codex|secondary": 111, "codex-spark|secondary": 1000} {
+	for key, want := range map[string]int64{"codex|primary": 100, "codex|secondary": 111, "gpt-reserve|secondary": 1000} {
 		if got := viewCost(views[nested], key); got != want {
 			t.Fatalf("%s cost = %d, want %d", key, got, want)
 		}

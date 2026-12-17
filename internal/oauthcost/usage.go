@@ -34,14 +34,9 @@ const (
 	// FamilySonnet 只覆盖 Claude Sonnet（Anthropic seven_day_sonnet 窗口）。
 	FamilySonnet = "sonnet"
 	// FamilyFable 只覆盖 Claude Fable（Anthropic seven_day_fable 窗口）。
-	FamilyFable = "fable"
-	// FamilySpark 只覆盖 Codex Spark（Codex codex-spark 附加额度窗口）。
-	FamilySpark = "spark"
-	// FamilyCodex 覆盖 Codex 主额度窗口，但不覆盖单独计量的 Spark。
-	FamilyCodex = "codex"
-	// FamilyCodexReserve 是 Codex 的 gpt-reserve 窗口。
-	// 上游没有提供请求级归属，不能把普通 Codex 请求计入该窗口。
-	FamilyCodexReserve = "codex_reserve"
+	FamilyFable        = "fable"
+	FamilyCodex        = "codex"         ///< Codex 主额度，排除 gpt-reserve。
+	FamilyCodexReserve = "codex_reserve" ///< 仅覆盖实际请求模型为 gpt-reserve 的额度。
 )
 
 // Usage is persisted inside an OAuth credential; periodic costs come from the ledger.
@@ -136,12 +131,8 @@ func FamilyMatches(family, modelName string) bool {
 		return strings.Contains(modelName, "sonnet")
 	case FamilyFable:
 		return strings.Contains(modelName, "fable")
-	case FamilySpark:
-		return strings.Contains(modelName, "spark")
 	case FamilyCodex:
-		// Reserve and Spark consume independent quotas; response model names
-		// cannot determine this, so callers must use the actual request model.
-		return modelName != "gpt-reserve" && !strings.Contains(modelName, "spark")
+		return modelName != "gpt-reserve"
 	case FamilyCodexReserve:
 		return modelName == "gpt-reserve"
 	default:
@@ -156,7 +147,7 @@ func FamilyMatches(family, modelName string) bool {
  */
 func validFamily(family string) bool {
 	switch family {
-	case FamilyAll, FamilyGemini, FamilyGeminiArgon, FamilyNonGemini, FamilySonnet, FamilyFable, FamilySpark, FamilyCodex, FamilyCodexReserve:
+	case FamilyAll, FamilyGemini, FamilyGeminiArgon, FamilyNonGemini, FamilySonnet, FamilyFable, FamilyCodex, FamilyCodexReserve:
 		return true
 	default:
 		return false
@@ -164,8 +155,6 @@ func validFamily(family string) bool {
 }
 
 // WindowMatchesModel 判断一个持久化额度窗口是否应累计指定模型。
-// 旧版本把 Codex 主窗口持久化为 FamilyAll；按 key 识别并按新的 Codex
-// 族规则匹配，避免历史窗口在下一次刷新前继续吞掉 Spark 成本。
 func WindowMatchesModel(window *Window, modelName string) bool {
 	if window == nil {
 		return false

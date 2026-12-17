@@ -5612,7 +5612,7 @@ func TestCodexPassiveUsageKeepsLatestResultPerQuotaGroup(t *testing.T) {
 		SampledAt: olderTime.Format(time.RFC3339Nano),
 		Windows: []codexauth.PassiveUsageWindow{
 			window("codex", "codex", 10, olderTime),
-			window("bengalfox", "GPT-5.3-Codex-Spark", 25, olderTime),
+			window("base-model-inference", "gpt-reserve", 25, olderTime),
 		},
 	}); err != nil || !updated {
 		t.Fatalf("merge older independent quota group = (%v, %v)", updated, err)
@@ -5635,7 +5635,7 @@ func TestCodexPassiveUsageKeepsLatestResultPerQuotaGroup(t *testing.T) {
 	if updated, err := manager.updatePassiveUsage(context.Background(), channel, codexPassiveUsageUpdate{
 		SampledAt: sseTime.Format(time.RFC3339Nano),
 		Windows: []codexauth.PassiveUsageWindow{
-			window("gpt-5.3-codex-spark", "GPT-5.3-Codex-Spark", 30, sseTime),
+			window("gpt-reserve", "gpt-reserve", 30, sseTime),
 		},
 	}); err != nil || !updated {
 		t.Fatalf("merge SSE quota with header quota = (%v, %v)", updated, err)
@@ -5646,7 +5646,7 @@ func TestCodexPassiveUsageKeepsLatestResultPerQuotaGroup(t *testing.T) {
 	}
 	persistedCredential, err = codexauth.ParseCredential([]byte(persisted.OAuthCredential))
 	if err != nil || persistedCredential.PassiveUsage == nil || len(persistedCredential.PassiveUsage.Windows) != 2 ||
-		persistedCredential.PassiveUsage.Windows[1].Scope != "gpt-5.3-codex-spark" ||
+		persistedCredential.PassiveUsage.Windows[1].Scope != "gpt-reserve" ||
 		persistedCredential.PassiveUsage.Windows[1].UsedPercent != 30 {
 		t.Fatalf("header and SSE quota were not merged by limit name: (%#v, %v)", persistedCredential, err)
 	}
@@ -5655,7 +5655,7 @@ func TestCodexPassiveUsageKeepsLatestResultPerQuotaGroup(t *testing.T) {
 	coldManager := newCodexCredentialManager(nil, countingStore, nil, nil)
 	duplicate := codexPassiveUsageUpdate{
 		SampledAt: sseTime.Format(time.RFC3339Nano),
-		Windows:   []codexauth.PassiveUsageWindow{window("gpt-5.3-codex-spark", "GPT-5.3-Codex-Spark", 30, sseTime)},
+		Windows:   []codexauth.PassiveUsageWindow{window("gpt-reserve", "gpt-reserve", 30, sseTime)},
 	}
 	for range 2 {
 		if updated, err := coldManager.updatePassiveUsage(context.Background(), channel, duplicate); err != nil || updated {
@@ -5666,7 +5666,7 @@ func TestCodexPassiveUsageKeepsLatestResultPerQuotaGroup(t *testing.T) {
 		t.Fatalf("duplicate sample caused %d reads, want 1", reads)
 	}
 	// 完整作用域重复携带同一窗口时，去重不能把该窗口当成缺失。
-	duplicate.ReplaceScopes = []string{"gpt-5.3-codex-spark"}
+	duplicate.ReplaceScopes = []string{"gpt-reserve"}
 	duplicate.SampledAt = sseTime.Add(time.Second).Format(time.RFC3339Nano)
 	if _, err := coldManager.updatePassiveUsage(context.Background(), channel, duplicate); err != nil {
 		t.Fatal(err)
@@ -5679,7 +5679,7 @@ func TestCodexPassiveUsageKeepsLatestResultPerQuotaGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(persistedCredential.PassiveUsage.Windows) != 2 || oauthcost.Find(persistedCredential.QuotaCostUsage, oauthcost.Key("GPT-5.3-Codex-Spark", "primary")) == nil {
+	if len(persistedCredential.PassiveUsage.Windows) != 2 || oauthcost.Find(persistedCredential.QuotaCostUsage, oauthcost.Key("gpt-reserve", "primary")) == nil {
 		t.Fatal("deduplication removed a window present in the complete scope")
 	}
 }
@@ -5721,7 +5721,7 @@ func TestCodexPassiveUsageDoesNotResetCostFromStaleMergedWindow(t *testing.T) {
 	updated, err := manager.updatePassiveUsage(context.Background(), channel, codexPassiveUsageUpdate{
 		SampledAt: secondarySampledAt.Format(time.RFC3339Nano),
 		Windows: []codexauth.PassiveUsageWindow{{
-			Scope: "codex-spark", LimitName: "codex-spark", Kind: "primary", UsedPercent: 30,
+			Scope: "gpt-reserve", LimitName: "gpt-reserve", Kind: "primary", UsedPercent: 30,
 			LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAt: resetAt,
 			SampledAt: secondarySampledAt.Format(time.RFC3339Nano),
 		}},
@@ -5744,33 +5744,37 @@ func TestCodexPassiveUsageDoesNotResetCostFromStaleMergedWindow(t *testing.T) {
 	}
 }
 
-func TestCodexPassiveSparkRollbackDoesNotResetCodexWeeklyCost(t *testing.T) {
+/**
+ * @brief Reserve 额度使用率回退只截断 Reserve 周期内的成本。
+ * @param t Go 测试上下文
+ */
+func TestCodexPassiveReserveRollbackDoesNotResetCodexWeeklyCost(t *testing.T) {
 	t.Parallel()
 	store := newCodexAuthTestStore(t)
 	base := time.Date(2030, time.January, 1, 12, 0, 0, 0, time.UTC)
 	mainUsed := 70.0
-	sparkUsed := 80.0
+	reserveUsed := 80.0
 	mainResetAt := base.Add(6 * 24 * time.Hour)
-	sparkResetAt := base.Add(4 * time.Hour)
+	reserveResetAt := base.Add(4 * time.Hour)
 	credential := &codexauth.Credential{
-		Type: "codex", AccessToken: "at-spark-reset", RefreshToken: "rt-spark-reset",
-		Expired: base.Add(time.Hour).Format(time.RFC3339), AccountID: "account-spark-reset", PlanType: "pro",
+		Type: "codex", AccessToken: "at-reserve-reset", RefreshToken: "rt-reserve-reset",
+		Expired: base.Add(time.Hour).Format(time.RFC3339), AccountID: "account-reserve-reset", PlanType: "pro",
 		PassiveUsage: &codexauth.PassiveUsage{
 			SampledAt: base.Format(time.RFC3339Nano),
 			Windows: []codexauth.PassiveUsageWindow{
 				{Scope: "codex", LimitName: "codex", Kind: "secondary", UsedPercent: mainUsed,
 					LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAt: mainResetAt.Unix(), SampledAt: base.Format(time.RFC3339Nano)},
-				{Scope: "bengalfox", LimitName: "GPT-5.3-Codex-Spark", Kind: "primary", UsedPercent: sparkUsed,
-					LimitWindowSeconds: 5 * 60 * 60, ResetAt: sparkResetAt.Unix(), SampledAt: base.Format(time.RFC3339Nano)},
+				{Scope: "base-model-inference", LimitName: "gpt-reserve", Kind: "primary", UsedPercent: reserveUsed,
+					LimitWindowSeconds: 5 * 60 * 60, ResetAt: reserveResetAt.Unix(), SampledAt: base.Format(time.RFC3339Nano)},
 			},
 		},
 		QuotaCostUsage: &oauthcost.Usage{Windows: []*oauthcost.Window{
 			{Key: "codex|secondary", Family: oauthcost.FamilyCodex, WindowSeconds: 7 * 24 * 60 * 60,
 				StartedAt: base.Add(-time.Hour).Unix(), ResetAt: mainResetAt.Unix(),
 				SampledUpstreamUsedPercent: &mainUsed, SampledUpstreamAtUnixNano: base.UnixNano()},
-			{Key: "gpt-5.3-codex-spark|primary", Family: oauthcost.FamilySpark, WindowSeconds: 5 * 60 * 60,
-				StartedAt: base.Add(-time.Hour).Unix(), ResetAt: sparkResetAt.Unix(),
-				SampledUpstreamUsedPercent: &sparkUsed, SampledUpstreamAtUnixNano: base.UnixNano()},
+			{Key: "gpt-reserve|primary", Family: oauthcost.FamilyCodexReserve, WindowSeconds: 5 * 60 * 60,
+				StartedAt: base.Add(-time.Hour).Unix(), ResetAt: reserveResetAt.Unix(),
+				SampledUpstreamUsedPercent: &reserveUsed, SampledUpstreamAtUnixNano: base.UnixNano()},
 		}},
 	}
 	channel, _, err := createOrUpdateCodexChannel(context.Background(), store, credential, "")
@@ -5778,18 +5782,18 @@ func TestCodexPassiveSparkRollbackDoesNotResetCodexWeeklyCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedQuotaLedger(t, store, channel.ID, base.Add(-30*time.Minute), "gpt-5.6-sol", 7_000_000)
-	seedQuotaLedger(t, store, channel.ID, base.Add(-30*time.Minute), "gpt-5.3-codex-spark", 900_000)
+	seedQuotaLedger(t, store, channel.ID, base.Add(-30*time.Minute), "gpt-reserve", 900_000)
 	manager := newCodexCredentialManager(codexauth.NewService(nil), store, nil, nil)
 	sampledAt := base.Add(time.Hour)
 	updated, err := manager.updatePassiveUsage(context.Background(), channel, codexPassiveUsageUpdate{
-		SampledAt: sampledAt.Format(time.RFC3339Nano), ReplaceScopes: []string{"bengalfox"},
+		SampledAt: sampledAt.Format(time.RFC3339Nano), ReplaceScopes: []string{"base-model-inference"},
 		Windows: []codexauth.PassiveUsageWindow{{
-			Scope: "bengalfox", LimitName: "GPT-5.3-Codex-Spark", Kind: "primary", UsedPercent: 5,
+			Scope: "base-model-inference", LimitName: "gpt-reserve", Kind: "primary", UsedPercent: 5,
 			LimitWindowSeconds: 5 * 60 * 60, ResetAt: sampledAt.Add(3 * time.Hour).Unix(), SampledAt: sampledAt.Format(time.RFC3339Nano),
 		}},
 	})
 	if err != nil || !updated {
-		t.Fatalf("persist Spark rollback = (%t, %v)", updated, err)
+		t.Fatalf("persist Reserve rollback = (%t, %v)", updated, err)
 	}
 	persisted, err := store.GetConfig(context.Background(), channel.ID)
 	if err != nil {
@@ -5797,16 +5801,16 @@ func TestCodexPassiveSparkRollbackDoesNotResetCodexWeeklyCost(t *testing.T) {
 	}
 	persistedCredential, err := codexauth.ParseCredential([]byte(persisted.OAuthCredential))
 	main := oauthcost.Find(persistedCredential.QuotaCostUsage, "codex|secondary")
-	spark := oauthcost.Find(persistedCredential.QuotaCostUsage, "gpt-5.3-codex-spark|primary")
+	reserve := oauthcost.Find(persistedCredential.QuotaCostUsage, "gpt-reserve|primary")
 	view := quotaCostViewAt(t, store, channel.ID, sampledAt.Add(time.Second))
-	mainCost, sparkCost := view.FindWindow("codex|secondary"), view.FindWindow("gpt-5.3-codex-spark|primary")
+	mainCost, reserveCost := view.FindWindow("codex|secondary"), view.FindWindow("gpt-reserve|primary")
 	if err != nil || main == nil || mainCost == nil || mainCost.StandardCostMicroUSD != 7_000_000 ||
 		main.SampledUpstreamUsedPercent == nil || *main.SampledUpstreamUsedPercent != mainUsed {
-		t.Fatalf("Spark rollback reset Codex weekly cost: main=%#v err=%v", main, err)
+		t.Fatalf("Reserve rollback reset Codex weekly cost: main=%#v err=%v", main, err)
 	}
-	if spark == nil || sparkCost == nil || sparkCost.StandardCostMicroUSD != 0 || spark.CountFromAt != sampledAt.Unix() ||
-		spark.SampledUpstreamUsedPercent == nil || *spark.SampledUpstreamUsedPercent != 5 {
-		t.Fatalf("Spark quota did not reset independently: %#v", spark)
+	if reserve == nil || reserveCost == nil || reserveCost.StandardCostMicroUSD != 0 || reserve.CountFromAt != sampledAt.Unix() ||
+		reserve.SampledUpstreamUsedPercent == nil || *reserve.SampledUpstreamUsedPercent != 5 {
+		t.Fatalf("Reserve quota did not reset independently: %#v", reserve)
 	}
 }
 
@@ -5947,7 +5951,7 @@ func TestCodexWeeklyRoleChangePersistsCost(t *testing.T) {
 					{Key: "codex|secondary", Family: oauthcost.FamilyCodex, WindowSeconds: 604800,
 						StartedAt: base.Add(-24 * time.Hour).Unix(), ResetAt: weeklyResetAt, CountFromAt: base.Unix(),
 						SampledUpstreamUsedPercent: new(5.0), SampledUpstreamAtUnixNano: base.UnixNano()},
-					{Key: "codex-spark|secondary", Family: oauthcost.FamilySpark, WindowSeconds: 604800,
+					{Key: "gpt-reserve|primary", Family: oauthcost.FamilyCodexReserve, WindowSeconds: 604800,
 						StartedAt: base.Add(-24 * time.Hour).Unix(), ResetAt: weeklyResetAt,
 						SampledUpstreamUsedPercent: new(30.0), SampledUpstreamAtUnixNano: base.UnixNano()},
 				}},
@@ -5958,7 +5962,7 @@ func TestCodexWeeklyRoleChangePersistsCost(t *testing.T) {
 			}
 			seedQuotaLedger(t, store, channel.ID, base.Add(-30*time.Minute), "gpt-5.6-sol", 100_000)
 			seedQuotaLedger(t, store, channel.ID, base.Add(30*time.Second), "gpt-5.6-sol", 900_000)
-			seedQuotaLedger(t, store, channel.ID, base.Add(-2*time.Hour), "gpt-5.3-codex-spark", 700_000)
+			seedQuotaLedger(t, store, channel.ID, base.Add(-2*time.Hour), "gpt-reserve", 700_000)
 			manager := newCodexCredentialManager(nil, store, nil, nil)
 			server := newTestServer(&Server{store: store, codexCredentials: manager})
 			sampledAt := base.Add(3 * time.Minute)
@@ -5978,7 +5982,7 @@ func TestCodexWeeklyRoleChangePersistsCost(t *testing.T) {
 				_, err := server.persistOAuthUsage(ctx, channel, &oauthUsageSummary{
 					Provider: codexauth.ChannelType, Windows: []oauthUsageWindow{
 						{LimitName: "codex", Kind: "primary", UsedPercent: 5, LimitWindowSeconds: 604800, ResetAt: weeklyResetAt, SampledAt: sampledAt},
-						{LimitName: "codex-spark", Kind: "secondary", UsedPercent: 40, LimitWindowSeconds: 604800, ResetAt: weeklyResetAt, SampledAt: sampledAt},
+						{LimitName: "gpt-reserve", Kind: "primary", UsedPercent: 40, LimitWindowSeconds: 604800, ResetAt: weeklyResetAt, SampledAt: sampledAt},
 					},
 				}, sampledAt, sampledAt)
 				if err != nil {
@@ -6004,20 +6008,20 @@ func TestCodexWeeklyRoleChangePersistsCost(t *testing.T) {
 				weeklyKey, wantWindows = "codex|secondary", 3
 			}
 			weekly := oauthcost.Find(actual.QuotaCostUsage, weeklyKey)
-			spark := oauthcost.Find(actual.QuotaCostUsage, "codex-spark|secondary")
+			reserve := oauthcost.Find(actual.QuotaCostUsage, "gpt-reserve|primary")
 			view := quotaCostViewAt(t, store, channel.ID, latest.Add(2*time.Minute))
-			weeklyCost, sparkCost := view.FindWindow(weeklyKey), view.FindWindow("codex-spark|secondary")
+			weeklyCost, reserveCost := view.FindWindow(weeklyKey), view.FindWindow("gpt-reserve|primary")
 			if len(actual.QuotaCostUsage.Windows) != wantWindows || weekly == nil ||
 				weeklyCost == nil || weeklyCost.StandardCostMicroUSD != 1_400_000 || weekly.CountFromAt != base.Unix() ||
-				spark == nil || sparkCost == nil || sparkCost.StandardCostMicroUSD != 700_000 {
+				reserve == nil || reserveCost == nil || reserveCost.StandardCostMicroUSD != 700_000 {
 				t.Fatalf("persisted quota cost after role change = %#v view = %#v", actual.QuotaCostUsage, view)
 			}
-			wantSparkUsed := 40.0
+			wantReserveUsed := 40.0
 			if test.passive {
-				wantSparkUsed = 30
+				wantReserveUsed = 30
 			}
-			if spark.SampledUpstreamUsedPercent == nil || *spark.SampledUpstreamUsedPercent != wantSparkUsed {
-				t.Fatalf("Codex layout change interfered with independent Spark sample: %#v", spark)
+			if reserve.SampledUpstreamUsedPercent == nil || *reserve.SampledUpstreamUsedPercent != wantReserveUsed {
+				t.Fatalf("Codex layout change interfered with independent Reserve sample: %#v", reserve)
 			}
 		})
 	}
@@ -6660,14 +6664,14 @@ func TestHandleOAuthUsageReconcilesCostsAfterWindowChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Include the exact start, exclude the previous period and Spark, and
+			// Include the exact start, exclude the previous period and Reserve, and
 			// round every log before summing, just as the incremental writer does.
 			for _, entry := range []*model.LogEntry{
 				{Time: model.JSONTime{Time: start.Add(-time.Millisecond)}, Model: "gpt-5.6-sol", Cost: 2},
 				{Time: model.JSONTime{Time: start}, Model: "alias", ActualModel: "gpt-5.6-sol", Cost: 1.574479},
 				{Time: model.JSONTime{Time: now.Add(-time.Minute)}, Model: "gpt-5.6-sol", Cost: 0.0000006},
 				{Time: model.JSONTime{Time: now.Add(-time.Minute)}, Model: "gpt-5.6-sol", Cost: 0.0000006},
-				{Time: model.JSONTime{Time: now.Add(-time.Minute)}, Model: "gpt-5.6-sol", ActualModel: "gpt-5.3-codex-spark", Cost: 3},
+				{Time: model.JSONTime{Time: now.Add(-time.Minute)}, Model: "gpt-5.6-sol", ActualModel: "gpt-reserve", Cost: 3},
 			} {
 				entry.ChannelID, entry.StatusCode, entry.CostMultiplier = channel.ID, http.StatusOK, 9
 				if err := store.AddLog(ctx, entry); err != nil {
@@ -6781,7 +6785,7 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 			"rate_limit_reset_credits":{"available_count":3},
 			"rate_limit":{"primary_window":{"used_percent":29,"limit_window_seconds":604800,"reset_at":1786163635}},
 			"additional_rate_limits":[{
-				"limit_name":"codex-spark",
+				"limit_name":"gpt-reserve",
 				"rate_limit":{
 					"primary_window":{"used_percent":10,"limit_window_seconds":18000,"reset_at":1786000000},
 					"secondary_window":{"used_percent":100,"limit_window_seconds":604800,"reset_at":1786500000}
@@ -6830,10 +6834,10 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 	if windows[0].LimitName != "codex" || windows[0].Kind != "primary" || windows[0].UsedPercent != 29 || windows[0].RemainingPercent != 71 {
 		t.Fatalf("primary window = %#v", windows[0])
 	}
-	if windows[1].LimitName != "codex-spark" || windows[1].Kind != "primary" || windows[1].RemainingPercent != 90 {
+	if windows[1].LimitName != "gpt-reserve" || windows[1].Kind != "primary" || windows[1].RemainingPercent != 90 {
 		t.Fatalf("additional primary window = %#v", windows[1])
 	}
-	if windows[2].LimitName != "codex-spark" || windows[2].Kind != "secondary" || windows[2].RemainingPercent != 0 {
+	if windows[2].LimitName != "gpt-reserve" || windows[2].Kind != "secondary" || windows[2].RemainingPercent != 0 {
 		t.Fatalf("additional secondary window = %#v", windows[2])
 	}
 	listContext, listResponse := newTestContext(t, newRequest(http.MethodGet, "/admin/channels", nil))
@@ -6848,7 +6852,11 @@ func TestHandleOAuthUsageReturnsCodexQuotaWithoutLeakingCredential(t *testing.T)
 	}
 }
 
-func TestCodexPassiveUsageSimulationMatchesUpstreamEvent(t *testing.T) {
+/**
+ * @brief Codex SSE 同时采集主额度和附加额度窗口。
+ * @param t Go 测试上下文
+ */
+func TestCodexPassiveUsageParsesAdditionalRateLimits(t *testing.T) {
 	t.Parallel()
 	sampledAt := time.Date(2026, time.August, 29, 13, 34, 37, 0, time.UTC)
 	payload := []byte(`{
@@ -6862,7 +6870,7 @@ func TestCodexPassiveUsageSimulationMatchesUpstreamEvent(t *testing.T) {
 		},
 		"code_review_rate_limits":null,
 		"additional_rate_limits":{
-			"GPT-5.3-Codex-Spark":{
+			"gpt-reserve":{
 				"allowed":true,
 				"limit_reached":false,
 				"primary":{"used_percent":3,"window_minutes":300,"reset_after_seconds":11794,"reset_at":1788023956},
@@ -6883,9 +6891,9 @@ func TestCodexPassiveUsageSimulationMatchesUpstreamEvent(t *testing.T) {
 		windowSeconds int64
 		usedPercent   float64
 	}{
-		"codex|primary":                 {604800, 16},
-		"gpt-5.3-codex-spark|primary":   {18000, 3},
-		"gpt-5.3-codex-spark|secondary": {604800, 2},
+		"codex|primary":         {604800, 16},
+		"gpt-reserve|primary":   {18000, 3},
+		"gpt-reserve|secondary": {604800, 2},
 	}
 	for _, window := range update.Windows {
 		key := strings.ToLower(strings.TrimSpace(window.LimitName)) + "|" + strings.ToLower(strings.TrimSpace(window.Kind))
@@ -6907,32 +6915,32 @@ func TestCodexPassiveUsageActiveLimitHeaderDropsDuplicateFields(t *testing.T) {
 	t.Parallel()
 	sampledAt := time.Date(2026, time.August, 29, 14, 5, 25, 0, time.UTC)
 	headers := http.Header{
-		"X-Codex-Active-Limit":                       []string{"codex_bengalfox"},
-		"X-Codex-Bengalfox-Limit-Name":               []string{"GPT-5.3-Codex-Spark"},
-		"X-Codex-Primary-Used-Percent":               []string{"3"},
-		"X-Codex-Primary-Window-Minutes":             []string{"300"},
-		"X-Codex-Primary-Reset-At":                   []string{"1788023956"},
-		"X-Codex-Secondary-Used-Percent":             []string{"2"},
-		"X-Codex-Secondary-Window-Minutes":           []string{"10080"},
-		"X-Codex-Secondary-Reset-At":                 []string{"1788532795"},
-		"X-Codex-Bengalfox-Primary-Used-Percent":     []string{"3"},
-		"X-Codex-Bengalfox-Primary-Window-Minutes":   []string{"300"},
-		"X-Codex-Bengalfox-Primary-Reset-At":         []string{"1788023956"},
-		"X-Codex-Bengalfox-Secondary-Used-Percent":   []string{"2"},
-		"X-Codex-Bengalfox-Secondary-Window-Minutes": []string{"10080"},
-		"X-Codex-Bengalfox-Secondary-Reset-At":       []string{"1788532795"},
+		"X-Codex-Active-Limit":                                  []string{"base_model_inference"},
+		"X-Codex-Base-Model-Inference-Limit-Name":               []string{"gpt-reserve"},
+		"X-Codex-Primary-Used-Percent":                          []string{"3"},
+		"X-Codex-Primary-Window-Minutes":                        []string{"300"},
+		"X-Codex-Primary-Reset-At":                              []string{"1788023956"},
+		"X-Codex-Secondary-Used-Percent":                        []string{"2"},
+		"X-Codex-Secondary-Window-Minutes":                      []string{"10080"},
+		"X-Codex-Secondary-Reset-At":                            []string{"1788532795"},
+		"X-Codex-Base-Model-Inference-Primary-Used-Percent":     []string{"3"},
+		"X-Codex-Base-Model-Inference-Primary-Window-Minutes":   []string{"300"},
+		"X-Codex-Base-Model-Inference-Primary-Reset-At":         []string{"1788023956"},
+		"X-Codex-Base-Model-Inference-Secondary-Used-Percent":   []string{"2"},
+		"X-Codex-Base-Model-Inference-Secondary-Window-Minutes": []string{"10080"},
+		"X-Codex-Base-Model-Inference-Secondary-Reset-At":       []string{"1788532795"},
 	}
 	update, ok := sampleCodexPassiveUsage(headers, sampledAt, "")
 	if !ok || len(update.Windows) != 2 {
-		t.Fatalf("header usage = (%#v, %t), want one Spark primary and one secondary window", update, ok)
+		t.Fatalf("header usage = (%#v, %t), want one Reserve primary and one secondary window", update, ok)
 	}
 	for _, window := range update.Windows {
-		if window.LimitName != "GPT-5.3-Codex-Spark" {
+		if window.LimitName != "gpt-reserve" {
 			t.Fatalf("header usage created phantom limit group: %#v", window)
 		}
 	}
-	if len(update.ReplaceScopes) != 1 || update.ReplaceScopes[0] != "bengalfox" {
-		t.Fatalf("header replacement scopes = %#v, want only bengalfox", update.ReplaceScopes)
+	if len(update.ReplaceScopes) != 1 || update.ReplaceScopes[0] != "base-model-inference" {
+		t.Fatalf("header replacement scopes = %#v, want only base-model-inference", update.ReplaceScopes)
 	}
 	current := &codexauth.PassiveUsage{
 		SampledAt: sampledAt.Add(-time.Minute).Format(time.RFC3339Nano),
@@ -6944,7 +6952,7 @@ func TestCodexPassiveUsageActiveLimitHeaderDropsDuplicateFields(t *testing.T) {
 	}
 	merged, changed := mergeCodexPassiveUsageWithScopes(current, update.Windows, sampledAt, update.ReplaceScopes)
 	if !changed || len(merged.Windows) != 3 {
-		t.Fatalf("Spark-only header removed main Codex window: (changed=%t, %#v)", changed, merged)
+		t.Fatalf("Reserve-only header removed main Codex window: (changed=%t, %#v)", changed, merged)
 	}
 	if merged.Windows[0].LimitName != "codex" || merged.Windows[0].Kind != "primary" {
 		t.Fatalf("main Codex window was not retained: %#v", merged.Windows)
@@ -7023,11 +7031,11 @@ func TestCodexPassiveUsageCompleteEventRemovesMissingWindow(t *testing.T) {
 		Windows: []codexauth.PassiveUsageWindow{
 			{Scope: "codex", LimitName: "codex", Kind: "primary", UsedPercent: 15, LimitWindowSeconds: 604800, ResetAt: 1788504406, SampledAt: oldSampledAt.Format(time.RFC3339Nano)},
 			{Scope: "codex", LimitName: "codex", Kind: "secondary", UsedPercent: 2, LimitWindowSeconds: 604800, ResetAt: 1788532795, SampledAt: oldSampledAt.Format(time.RFC3339Nano)},
-			{Scope: "gpt-5.3-codex-spark", LimitName: "GPT-5.3-Codex-Spark", Kind: "primary", UsedPercent: 2, LimitWindowSeconds: 18000, ResetAt: 1788023956, SampledAt: oldSampledAt.Format(time.RFC3339Nano)},
-			{Scope: "gpt-5.3-codex-spark", LimitName: "GPT-5.3-Codex-Spark", Kind: "secondary", UsedPercent: 1, LimitWindowSeconds: 604800, ResetAt: 1788532795, SampledAt: oldSampledAt.Format(time.RFC3339Nano)},
+			{Scope: "gpt-reserve", LimitName: "gpt-reserve", Kind: "primary", UsedPercent: 2, LimitWindowSeconds: 18000, ResetAt: 1788023956, SampledAt: oldSampledAt.Format(time.RFC3339Nano)},
+			{Scope: "gpt-reserve", LimitName: "gpt-reserve", Kind: "secondary", UsedPercent: 1, LimitWindowSeconds: 604800, ResetAt: 1788532795, SampledAt: oldSampledAt.Format(time.RFC3339Nano)},
 		},
 	}
-	update, ok := sampleCodexPassiveUsageEvent([]byte(`{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":16,"window_minutes":10080,"reset_at":1788504406},"secondary":null},"additional_rate_limits":{"GPT-5.3-Codex-Spark":{"primary":{"used_percent":3,"window_minutes":300,"reset_at":1788023956},"secondary":{"used_percent":2,"window_minutes":10080,"reset_at":1788532795}}}}`), newSampledAt, "")
+	update, ok := sampleCodexPassiveUsageEvent([]byte(`{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":16,"window_minutes":10080,"reset_at":1788504406},"secondary":null},"additional_rate_limits":{"gpt-reserve":{"primary":{"used_percent":3,"window_minutes":300,"reset_at":1788023956},"secondary":{"used_percent":2,"window_minutes":10080,"reset_at":1788532795}}}}`), newSampledAt, "")
 	if !ok {
 		t.Fatal("complete Codex event should produce an update")
 	}
@@ -7051,16 +7059,16 @@ func TestLatestCodexOAuthUsageIgnoresPassiveOnlyWindows(t *testing.T) {
 		PlanType: "pro",
 		Windows: []oauthUsageWindow{
 			{LimitName: "codex", Kind: "primary", UsedPercent: 14, RemainingPercent: 86, LimitWindowSeconds: 604800, ResetAt: 1788504406},
-			{LimitName: "GPT-5.3-Codex-Spark", Kind: "primary", UsedPercent: 0, RemainingPercent: 100, LimitWindowSeconds: 18000, ResetAt: 1788023956},
-			{LimitName: "GPT-5.3-Codex-Spark", Kind: "secondary", UsedPercent: 1, RemainingPercent: 99, LimitWindowSeconds: 604800, ResetAt: 1788532795},
+			{LimitName: "gpt-reserve", Kind: "primary", UsedPercent: 0, RemainingPercent: 100, LimitWindowSeconds: 18000, ResetAt: 1788023956},
+			{LimitName: "gpt-reserve", Kind: "secondary", UsedPercent: 1, RemainingPercent: 99, LimitWindowSeconds: 604800, ResetAt: 1788532795},
 		},
 	}
 	passive := &oauthUsageSummary{
 		Provider: codexauth.ChannelType,
 		Windows: []oauthUsageWindow{
 			{LimitName: "codex", Kind: "primary", UsedPercent: 15, RemainingPercent: 85, LimitWindowSeconds: 3600, ResetAt: 99},
-			{LimitName: "GPT-5.3-Codex-Spark", Kind: "primary", UsedPercent: 3, RemainingPercent: 97, LimitWindowSeconds: 18000, ResetAt: 1788023956},
-			{LimitName: "GPT-5.3-Codex-Spark", Kind: "secondary", UsedPercent: 2, RemainingPercent: 98, LimitWindowSeconds: 604800, ResetAt: 1788532795},
+			{LimitName: "gpt-reserve", Kind: "primary", UsedPercent: 3, RemainingPercent: 97, LimitWindowSeconds: 18000, ResetAt: 1788023956},
+			{LimitName: "gpt-reserve", Kind: "secondary", UsedPercent: 2, RemainingPercent: 98, LimitWindowSeconds: 604800, ResetAt: 1788532795},
 			{LimitName: "codex", Kind: "secondary", UsedPercent: 2, RemainingPercent: 98, LimitWindowSeconds: 604800, ResetAt: 1788532795},
 		},
 	}
@@ -7070,9 +7078,9 @@ func TestLatestCodexOAuthUsageIgnoresPassiveOnlyWindows(t *testing.T) {
 	}
 	weekly := 0
 	want := map[string]float64{
-		"codex|primary":                 14,
-		"gpt-5.3-codex-spark|primary":   3,
-		"gpt-5.3-codex-spark|secondary": 2,
+		"codex|primary":         14,
+		"gpt-reserve|primary":   3,
+		"gpt-reserve|secondary": 2,
 	}
 	for _, window := range merged.Windows {
 		if window.LimitWindowSeconds == 7*24*60*60 {
@@ -7472,7 +7480,7 @@ func TestHandleChannelsCodexQuotaFollowsDurationChanges(t *testing.T) {
 		{name: "expired period", activeDuration: 30 * day, passiveDuration: 7 * day, resetOffset: -time.Second},
 		{name: "unknown duration", activeDuration: 30 * day, resetOffset: 6 * day},
 		{name: "weekly slot migration needs a complete layout", activeDuration: 5 * time.Hour, passiveDuration: 7 * day, resetOffset: 6 * day, siblingName: "codex"},
-		{name: "independent Spark week does not block main change", activeDuration: 30 * day, passiveDuration: 7 * day, resetOffset: 6 * day, siblingName: "GPT-5.3-Codex-Spark", wantPassive: true},
+		{name: "independent Reserve week does not block main change", activeDuration: 30 * day, passiveDuration: 7 * day, resetOffset: 6 * day, siblingName: "gpt-reserve", wantPassive: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, store, cleanup := setupAdminTestServer(t)
@@ -8283,10 +8291,10 @@ func TestPersistOAuthUsageKeepsNewerPassiveQuotaAfterCASConflict(t *testing.T) {
 	winner := *credential
 	used := 30.0
 	winner.QuotaCostUsage = oauthcost.ReconcilePartial(credential.QuotaCostUsage, []oauthcost.Sample{{
-		Key: "codex-spark|primary", Family: oauthcost.FamilySpark, WindowSeconds: 18000,
+		Key: "gpt-reserve|primary", Family: oauthcost.FamilyCodexReserve, WindowSeconds: 18000,
 		ResetAt: base.Add(time.Hour), UsedPercent: &used, SampledAt: passiveAt,
 	}}, passiveAt)
-	seedQuotaLedger(t, store, channel.ID, passiveAt, "gpt-5.3-codex-spark", 2_000_000)
+	seedQuotaLedger(t, store, channel.ID, passiveAt, "gpt-reserve", 2_000_000)
 	winnerJSON, err := winner.JSON()
 	if err != nil {
 		t.Fatal(err)
@@ -8304,10 +8312,10 @@ func TestPersistOAuthUsageKeepsNewerPassiveQuotaAfterCASConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spark := oauthcost.Find(got.QuotaCostUsage, "codex-spark|primary"); spark == nil ||
-		quotaCostViewAt(t, store, channel.ID, passiveAt.Add(time.Second)).FindWindow("codex-spark|primary").StandardCostMicroUSD != 2_000_000 ||
-		spark.SampledUpstreamAtUnixNano != passiveAt.UnixNano() {
-		t.Fatalf("active CAS retry deleted newer passive Spark cost: %+v", spark)
+	if reserve := oauthcost.Find(got.QuotaCostUsage, "gpt-reserve|primary"); reserve == nil ||
+		quotaCostViewAt(t, store, channel.ID, passiveAt.Add(time.Second)).FindWindow("gpt-reserve|primary").StandardCostMicroUSD != 2_000_000 ||
+		reserve.SampledUpstreamAtUnixNano != passiveAt.UnixNano() {
+		t.Fatalf("active CAS retry deleted newer passive Reserve cost: %+v", reserve)
 	}
 }
 

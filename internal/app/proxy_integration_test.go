@@ -8868,12 +8868,12 @@ func TestProxy_CodexOAuthChannelRefreshes401AndReassemblesNonStream(t *testing.T
 		w.Header().Set("X-Codex-Primary-Reset-At", "1786851417")
 		w.Header().Set("X-Codex-Secondary-Used-Percent", "0")
 		w.Header().Set("X-Codex-Secondary-Window-Minutes", "0")
-		w.Header().Set("X-Codex-Bengalfox-Limit-Name", "GPT-5.3-Codex-Spark")
-		w.Header().Set("X-Codex-Bengalfox-Primary-Used-Percent", "0")
-		w.Header().Set("X-Codex-Bengalfox-Primary-Window-Minutes", "10080")
-		w.Header().Set("X-Codex-Bengalfox-Primary-Reset-At", "1786876398000")
-		w.Header().Set("X-Codex-Bengalfox-Secondary-Used-Percent", "0")
-		w.Header().Set("X-Codex-Bengalfox-Secondary-Window-Minutes", "0")
+		w.Header().Set("X-Codex-Reserve-Limit-Name", "gpt-reserve")
+		w.Header().Set("X-Codex-Reserve-Primary-Used-Percent", "0")
+		w.Header().Set("X-Codex-Reserve-Primary-Window-Minutes", "10080")
+		w.Header().Set("X-Codex-Reserve-Primary-Reset-At", "1786876398000")
+		w.Header().Set("X-Codex-Reserve-Secondary-Used-Percent", "0")
+		w.Header().Set("X-Codex-Reserve-Secondary-Window-Minutes", "0")
 		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-oauth","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}}`+"\n\n")
 	}))
 	defer upstream.Close()
@@ -8919,7 +8919,7 @@ func TestProxy_CodexOAuthChannelRefreshes401AndReassemblesNonStream(t *testing.T
 	windows := persistedCredential.PassiveUsage.Windows
 	if windows[0].LimitName != "codex" || windows[0].UsedPercent != 6 ||
 		windows[0].LimitWindowSeconds != 7*24*60*60 || windows[0].ResetAt != 1786851417 ||
-		windows[1].LimitName != "GPT-5.3-Codex-Spark" || windows[1].UsedPercent != 0 ||
+		windows[1].LimitName != "gpt-reserve" || windows[1].UsedPercent != 0 ||
 		windows[1].LimitWindowSeconds != 7*24*60*60 || windows[1].ResetAt != 1786876398 {
 		t.Fatalf("persisted Codex quota windows = %#v", windows)
 	}
@@ -9006,10 +9006,10 @@ func TestProxy_CodexOAuthQuotaMergesIndependentResponseGroups(t *testing.T) {
 		w.Header().Set("X-Codex-Primary-Window-Minutes", "10080")
 		w.Header().Set("X-Codex-Primary-Reset-At", "1786851417")
 		if call == 1 {
-			w.Header().Set("X-Codex-Bengalfox-Limit-Name", "GPT-5.3-Codex-Spark")
-			w.Header().Set("X-Codex-Bengalfox-Primary-Used-Percent", "25")
-			w.Header().Set("X-Codex-Bengalfox-Primary-Window-Minutes", "10080")
-			w.Header().Set("X-Codex-Bengalfox-Primary-Reset-At", "1786876398")
+			w.Header().Set("X-Codex-Reserve-Limit-Name", "gpt-reserve")
+			w.Header().Set("X-Codex-Reserve-Primary-Used-Percent", "25")
+			w.Header().Set("X-Codex-Reserve-Primary-Window-Minutes", "10080")
+			w.Header().Set("X-Codex-Reserve-Primary-Reset-At", "1786876398")
 		}
 		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp-quota","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`+"\n\n")
 	}))
@@ -9037,7 +9037,7 @@ func TestProxy_CodexOAuthQuotaMergesIndependentResponseGroups(t *testing.T) {
 		t.Fatalf("merged Codex quota = (%#v, %v)", persisted, err)
 	}
 	if persisted.PassiveUsage.Windows[0].UsedPercent != 7 ||
-		persisted.PassiveUsage.Windows[1].LimitName != "GPT-5.3-Codex-Spark" ||
+		persisted.PassiveUsage.Windows[1].LimitName != "gpt-reserve" ||
 		persisted.PassiveUsage.Windows[1].UsedPercent != 25 {
 		t.Fatalf("independent quota groups were overwritten: %#v", persisted.PassiveUsage.Windows)
 	}
@@ -11118,7 +11118,7 @@ func TestProxy_CodexOAuthNonStreamingOpenAIClientReassemblesAndTranslates(t *tes
  */
 func TestProxy_CodexOAuthQuotaPoolFailover(t *testing.T) {
 	t.Parallel()
-	const models = "gpt-6.1-sol,gpt-6.1-terra,gpt-reserve,gpt-5.3-codex-spark"
+	const models = "gpt-6.1-sol,gpt-6.1-terra,gpt-reserve"
 	var primary, backup atomic.Int32
 	upstream := func(preferred bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -11166,7 +11166,6 @@ func TestProxy_CodexOAuthQuotaPoolFailover(t *testing.T) {
 		{"gpt-6.1-sol", 1, 1},
 		{"gpt-6.1-terra", 1, 2},
 		{"gpt-reserve", 2, 2},
-		{"gpt-5.3-codex-spark", 3, 2},
 	} {
 		response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
 			"model": tc.modelName, "stream": true, "input": "hello",
@@ -11186,15 +11185,14 @@ func TestProxy_CodexOAuthQuotaPoolScope(t *testing.T) {
 	const depleted = "workspace_owner_credits_depleted"
 	const standard = "gpt-6.1-sol"
 	const reserve = "gpt-reserve"
-	const spark = "gpt-5.3-codex-spark"
 	for _, tc := range []struct {
 		name, active, actual, reason, percent string
 		override                              bool
 		want                                  []string
 	}{
 		{name: "weekly main via alias", active: "codex", actual: standard, reason: depleted, percent: "100", want: []string{standard, "gpt-6.1-terra"}},
+		{name: "named main pool", active: "codex_standard", actual: standard, reason: depleted, percent: "100", want: []string{standard, "gpt-6.1-terra"}},
 		{name: "reserve", active: "base_model_inference", actual: reserve, reason: depleted, percent: "100", want: []string{reserve}},
-		{name: "named spark", active: "codex_bengalfox", actual: spark, reason: depleted, percent: "100", want: []string{spark, "gpt-next-spark"}},
 		{name: "unknown quota", active: "other", actual: standard, reason: depleted, percent: "100", want: []string{standard}},
 		{name: "no identity", actual: standard, reason: depleted, percent: "100", want: []string{standard}},
 		{name: "conflicting identity", active: "premium", actual: reserve, reason: depleted, percent: "100", want: []string{reserve}},
@@ -11207,9 +11205,9 @@ func TestProxy_CodexOAuthQuotaPoolScope(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Codex-Rate-Limit-Reached-Type", tc.reason)
 				w.Header().Set("X-Codex-Active-Limit", tc.active)
-				if tc.active == "codex_bengalfox" {
-					w.Header().Set("X-Codex-Bengalfox-Limit-Name", "GPT-5.3-Codex-Spark")
-					w.Header().Set("X-Codex-Bengalfox-Secondary-Used-Percent", tc.percent)
+				if tc.active == "codex_standard" {
+					w.Header().Set("X-Codex-Standard-Limit-Name", "premium")
+					w.Header().Set("X-Codex-Standard-Secondary-Used-Percent", tc.percent)
 				} else {
 					w.Header().Set("X-Codex-Secondary-Used-Percent", tc.percent)
 				}
@@ -11221,7 +11219,7 @@ func TestProxy_CodexOAuthQuotaPoolScope(t *testing.T) {
 				oauthCredential: codexProxyTestCredential(t, "at-pool", "rt-pool", "account-pool"),
 				modelEntries: []model.ModelEntry{
 					{Model: "alias", RedirectModel: tc.actual}, {Model: standard}, {Model: "gpt-6.1-terra"},
-					{Model: reserve}, {Model: spark}, {Model: "gpt-next-spark"}, {Model: "disabled", Disabled: true},
+					{Model: reserve}, {Model: "disabled", Disabled: true},
 				},
 			}
 			seconds := 2945

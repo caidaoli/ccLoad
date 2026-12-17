@@ -388,10 +388,10 @@ func TestReconcileKeepsOmittedWindowsSampledAfterSnapshot(t *testing.T) {
 	retired := Sample{Key: "old|weekly", WindowSeconds: 604800,
 		ResetAt: base.Add(24 * time.Hour), UsedPercent: new(20.0), SampledAt: base}
 	usage := Reconcile(nil, []Sample{main, retired}, base)
-	spark := Sample{Key: "codex-spark|primary", Family: FamilySpark, WindowSeconds: 18000,
+	reserve := Sample{Key: "gpt-reserve|primary", Family: FamilyCodexReserve, WindowSeconds: 18000,
 		ResetAt: base.Add(time.Hour), UsedPercent: new(30.0), SampledAt: passiveAt}
-	usage = ReconcilePartial(usage, []Sample{spark}, passiveAt)
-	logs := []testLog{{at: passiveAt, model: "gpt-5.3-codex-spark", cost: 2_000_000}}
+	usage = ReconcilePartial(usage, []Sample{reserve}, passiveAt)
+	logs := []testLog{{at: passiveAt, model: "gpt-reserve", cost: 2_000_000}}
 	main.SampledAt = quotaAt
 	untimed := Sample{Key: "untimed|weekly", WindowSeconds: 604800, ResetAt: main.ResetAt}
 	invalid := Sample{Key: "invalid|weekly", Family: "unknown", WindowSeconds: 604800,
@@ -400,14 +400,14 @@ func TestReconcileKeepsOmittedWindowsSampledAfterSnapshot(t *testing.T) {
 	if Find(got, retired.Key) != nil || Find(got, main.Key) == nil || Find(got, untimed.Key) == nil {
 		t.Fatalf("complete snapshot did not reconcile older windows: %+v", got)
 	}
-	if w := Find(got, spark.Key); w == nil || costAt(got, spark.Key, completedAt, logs...) != 2_000_000 ||
-		w.SampledUpstreamAtUnixNano != passiveAt.UnixNano() || w.ResetAt != spark.ResetAt.Unix() {
-		t.Fatalf("older complete snapshot deleted newer Spark cost: %+v", w)
+	if w := Find(got, reserve.Key); w == nil || costAt(got, reserve.Key, completedAt, logs...) != 2_000_000 ||
+		w.SampledUpstreamAtUnixNano != passiveAt.UnixNano() || w.ResetAt != reserve.ResetAt.Unix() {
+		t.Fatalf("older complete snapshot deleted newer Reserve cost: %+v", w)
 	}
 	main.SampledAt = completedAt
 	got = Reconcile(got, []Sample{main}, completedAt)
-	if Find(got, spark.Key) != nil {
-		t.Fatal("a subsequent fresh complete snapshot must retire the omitted Spark window")
+	if Find(got, reserve.Key) != nil {
+		t.Fatal("a subsequent fresh complete snapshot must retire the omitted Reserve window")
 	}
 }
 
@@ -415,60 +415,64 @@ func TestReconcilePartialKeepsOmittedQuotaFamilies(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.August, 30, 21, 0, 0, 0, time.UTC)
 	mainUsed := 20.0
-	sparkUsed := 40.0
+	reserveUsed := 40.0
 	usage := Reconcile(nil, []Sample{
 		{Key: "codex|primary", Family: FamilyCodex, WindowSeconds: 7 * 24 * 60 * 60,
 			ResetAt: now.Add(6 * 24 * time.Hour), UsedPercent: &mainUsed, SampledAt: now},
-		{Key: "gpt-5.3-codex-spark|primary", Family: FamilySpark, WindowSeconds: 5 * 60 * 60,
-			ResetAt: now.Add(4 * time.Hour), UsedPercent: &sparkUsed, SampledAt: now},
+		{Key: "gpt-reserve|primary", Family: FamilyCodexReserve, WindowSeconds: 5 * 60 * 60,
+			ResetAt: now.Add(4 * time.Hour), UsedPercent: &reserveUsed, SampledAt: now},
 	}, now)
-	logs := []testLog{{at: now, model: "gpt-5.4", cost: 500_000}, {at: now, model: "gpt-5.3-codex-spark", cost: 300_000}}
+	logs := []testLog{{at: now, model: "gpt-5.4", cost: 500_000}, {at: now, model: "gpt-reserve", cost: 300_000}}
 
-	sparkUsed = 41
+	reserveUsed = 41
 	usage = ReconcilePartial(usage, []Sample{{
-		Key: "gpt-5.3-codex-spark|primary", Family: FamilySpark, WindowSeconds: 5 * 60 * 60,
-		ResetAt: now.Add(4 * time.Hour), UsedPercent: &sparkUsed, SampledAt: now.Add(time.Minute),
+		Key: "gpt-reserve|primary", Family: FamilyCodexReserve, WindowSeconds: 5 * 60 * 60,
+		ResetAt: now.Add(4 * time.Hour), UsedPercent: &reserveUsed, SampledAt: now.Add(time.Minute),
 	}}, now.Add(time.Minute))
 	main := Find(usage, "codex|primary")
-	spark := Find(usage, "gpt-5.3-codex-spark|primary")
+	reserve := Find(usage, "gpt-reserve|primary")
 	if main == nil || costAt(usage, main.Key, now.Add(time.Minute), logs...) != 500_000 || main.SampledUpstreamUsedPercent == nil ||
 		*main.SampledUpstreamUsedPercent != mainUsed {
-		t.Fatalf("partial Spark sample retired main Codex window: %#v", main)
+		t.Fatalf("partial Reserve sample retired main Codex window: %#v", main)
 	}
-	if spark == nil || costAt(usage, spark.Key, now.Add(time.Minute), logs...) != 300_000 || spark.SampledUpstreamUsedPercent == nil ||
-		*spark.SampledUpstreamUsedPercent != sparkUsed {
-		t.Fatalf("partial Spark sample did not update Spark window: %#v", spark)
+	if reserve == nil || costAt(usage, reserve.Key, now.Add(time.Minute), logs...) != 300_000 || reserve.SampledUpstreamUsedPercent == nil ||
+		*reserve.SampledUpstreamUsedPercent != reserveUsed {
+		t.Fatalf("partial sample did not update reserve window: %#v", reserve)
 	}
 }
 
-func TestReconcilePartialRollbackResetsOnlySampledSparkWindow(t *testing.T) {
+/**
+ * @brief Reserve 用量回退只重置本次采样的窗口。
+ * @param t 测试上下文。
+ */
+func TestReconcilePartialRollbackResetsOnlySampledReserveWindow(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.August, 30, 21, 0, 0, 0, time.UTC)
 	mainUsed := 73.0
-	sparkUsed := 80.0
+	reserveUsed := 80.0
 	usage := Reconcile(nil, []Sample{
 		{Key: "codex|primary", Family: FamilyCodex, WindowSeconds: 7 * 24 * 60 * 60,
 			ResetAt: now.Add(6 * 24 * time.Hour), UsedPercent: &mainUsed, SampledAt: now},
-		{Key: "gpt-5.3-codex-spark|primary", Family: FamilySpark, WindowSeconds: 5 * 60 * 60,
-			ResetAt: now.Add(4 * time.Hour), UsedPercent: &sparkUsed, SampledAt: now},
+		{Key: "gpt-reserve|primary", Family: FamilyCodexReserve, WindowSeconds: 5 * 60 * 60,
+			ResetAt: now.Add(4 * time.Hour), UsedPercent: &reserveUsed, SampledAt: now},
 	}, now)
-	logs := []testLog{{at: now, model: "gpt-5.4", cost: 700_000}, {at: now, model: "gpt-5.3-codex-spark", cost: 900_000}}
+	logs := []testLog{{at: now, model: "gpt-5.4", cost: 700_000}, {at: now, model: "gpt-reserve", cost: 900_000}}
 
 	sampledAt := now.Add(time.Hour)
-	sparkUsed = 5
+	reserveUsed = 5
 	usage = ReconcilePartial(usage, []Sample{{
-		Key: "gpt-5.3-codex-spark|primary", Family: FamilySpark, WindowSeconds: 5 * 60 * 60,
-		ResetAt: sampledAt.Add(3 * time.Hour), UsedPercent: &sparkUsed, SampledAt: sampledAt,
+		Key: "gpt-reserve|primary", Family: FamilyCodexReserve, WindowSeconds: 5 * 60 * 60,
+		ResetAt: sampledAt.Add(3 * time.Hour), UsedPercent: &reserveUsed, SampledAt: sampledAt,
 	}}, sampledAt.Add(time.Minute))
 	main := Find(usage, "codex|primary")
-	spark := Find(usage, "gpt-5.3-codex-spark|primary")
+	reserve := Find(usage, "gpt-reserve|primary")
 	if main == nil || costAt(usage, main.Key, sampledAt.Add(time.Minute), logs...) != 700_000 || main.SampledUpstreamUsedPercent == nil ||
 		*main.SampledUpstreamUsedPercent != mainUsed {
-		t.Fatalf("Spark rollback reset main Codex window: %#v", main)
+		t.Fatalf("Reserve rollback reset main Codex window: %#v", main)
 	}
-	if spark == nil || costAt(usage, spark.Key, sampledAt.Add(time.Minute), logs...) != 0 || spark.CountFromAt != sampledAt.Unix() ||
-		spark.SampledUpstreamUsedPercent == nil || *spark.SampledUpstreamUsedPercent != sparkUsed {
-		t.Fatalf("Spark rollback did not reset only Spark window: %#v", spark)
+	if reserve == nil || costAt(usage, reserve.Key, sampledAt.Add(time.Minute), logs...) != 0 || reserve.CountFromAt != sampledAt.Unix() ||
+		reserve.SampledUpstreamUsedPercent == nil || *reserve.SampledUpstreamUsedPercent != reserveUsed {
+		t.Fatalf("reserve window did not reset after usage rollback: %#v", reserve)
 	}
 }
 
@@ -491,8 +495,7 @@ func TestFamilyMatches(t *testing.T) {
 		{FamilySonnet, "claude-opus-5", false},
 		{FamilyFable, "claude-fable-5", true},
 		{FamilyFable, "claude-sonnet-4", false},
-		{FamilySpark, "gpt-5.3-codex-spark", true},
-		{FamilySpark, "gpt-5.4", false},
+		{FamilyCodexReserve, "gpt-reserve", true},
 		{FamilyCodexReserve, "gpt-5.4", false},
 	}
 	for _, tc := range tests {
@@ -502,19 +505,20 @@ func TestFamilyMatches(t *testing.T) {
 	}
 }
 
-func TestCodexWindowFamiliesSeparateSpark(t *testing.T) {
+/**
+ * @brief Codex 主额度和 Reserve 按实际请求模型分别计费。
+ * @param t 测试上下文。
+ */
+func TestCodexWindowFamiliesSeparateReserve(t *testing.T) {
 	t.Parallel()
 	if got := WindowFamily(ProviderCodex, "codex", "secondary"); got != FamilyCodex {
 		t.Fatalf("Codex main window family = %q, want %q", got, FamilyCodex)
 	}
-	if got := WindowFamily(ProviderCodex, "codex-spark", "secondary"); got != FamilySpark {
-		t.Fatalf("Codex Spark window family = %q, want %q", got, FamilySpark)
-	}
 	if got := WindowFamily(ProviderCodex, "gpt-reserve", "primary"); got != FamilyCodexReserve {
 		t.Fatalf("Codex reserve window family = %q, want %q", got, FamilyCodexReserve)
 	}
-	if FamilyMatches(FamilyCodex, "gpt-5.3-codex-spark") {
-		t.Fatal("Codex main family must not match Spark")
+	if FamilyMatches(FamilyCodex, "gpt-reserve") {
+		t.Fatal("Codex main family must not match Reserve")
 	}
 	if !FamilyMatches(FamilyCodex, "gpt-5.4") {
 		t.Fatal("Codex main family must match regular Codex models")
@@ -609,10 +613,10 @@ func TestReconcileKeepsCountersWhenSamplesCarryNoBoundary(t *testing.T) {
 	logs := []testLog{{at: now, model: "gpt-5.4", cost: 500_000}}
 	newerAt := now.Add(time.Minute)
 	usage = ReconcilePartial(usage, []Sample{{
-		Key: "codex-spark|primary", Family: FamilySpark, WindowSeconds: 18000,
+		Key: "gpt-reserve|primary", Family: FamilyCodexReserve, WindowSeconds: 18000,
 		ResetAt: now.Add(time.Hour), SampledAt: newerAt, UsedPercent: new(20.0),
 	}}, newerAt)
-	logs = append(logs, testLog{at: newerAt, model: "gpt-5.3-codex-spark", cost: 300_000})
+	logs = append(logs, testLog{at: newerAt, model: "gpt-reserve", cost: 300_000})
 	// 采样失败/边界缺失不是「窗口消失」，已累计的成本必须留下。
 	for _, samples := range [][]Sample{
 		nil,
@@ -626,39 +630,24 @@ func TestReconcileKeepsCountersWhenSamplesCarryNoBoundary(t *testing.T) {
 		if main := Find(kept, "codex|secondary"); main == nil || costAt(kept, main.Key, newerAt, logs...) != 500_000 {
 			t.Fatalf("boundary-less samples dropped older Codex counter: %+v", main)
 		}
-		if spark := Find(kept, "codex-spark|primary"); spark == nil || costAt(kept, spark.Key, newerAt, logs...) != 300_000 {
-			t.Fatalf("boundary-less samples dropped newer Spark counter: %+v", spark)
+		if reserve := Find(kept, "gpt-reserve|primary"); reserve == nil || costAt(kept, reserve.Key, newerAt, logs...) != 300_000 {
+			t.Fatalf("boundary-less samples dropped newer Reserve counter: %+v", reserve)
 		}
 	}
 }
 
-func TestSparkWindowOnlyAccumulatesSparkModels(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, time.August, 17, 12, 0, 0, 0, time.UTC)
-	usage := Reconcile(nil, []Sample{
-		{Key: "codex|primary", WindowSeconds: 18000, ResetAt: now.Add(3 * time.Hour)},
-		{Key: "codex-spark|primary", Family: FamilySpark, WindowSeconds: 18000, ResetAt: now.Add(2 * time.Hour)},
-	}, now)
-	logs := []testLog{{at: now, model: "gpt-5.4", cost: 400_000}, {at: now, model: "gpt-5.3-codex-spark", cost: 100_000}}
-	// Codex 主窗口不再吞掉单独计量的 Spark 消耗；Spark 窗口单独累计。
-	if got := costAt(usage, "codex|primary", now, logs...); got != 400_000 {
-		t.Fatalf("primary window = %d, want 400000", got)
-	}
-	if got := costAt(usage, "codex-spark|primary", now, logs...); got != 100_000 {
-		t.Fatalf("spark window = %d, want 100000", got)
-	}
-}
-
-func TestLegacyCodexMainWindowExcludesSpark(t *testing.T) {
+/**
+ * @brief 旧版主窗口只提供 key 时仍排除 Reserve 成本。
+ * @param t 测试上下文。
+ */
+func TestLegacyCodexMainWindowExcludesReserve(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.August, 17, 12, 0, 0, 0, time.UTC)
 	usage := &Usage{Windows: []*Window{{
-		// 旧版本把 Codex 主窗口保存为 FamilyAll；key-aware matching 必须
-		// 在下一次配额刷新前也阻止 Spark 污染这个窗口。
 		Key: "codex|secondary", WindowSeconds: 7 * 24 * 60 * 60,
 		StartedAt: now.Add(-time.Hour).Unix(), ResetAt: now.Add(6 * 24 * time.Hour).Unix(),
 	}}}
-	logs := []testLog{{at: now, model: "gpt-5.3-codex-spark", cost: 100_000}, {at: now, model: "gpt-5.4", cost: 200_000}}
+	logs := []testLog{{at: now, model: "gpt-reserve", cost: 100_000}, {at: now, model: "gpt-5.4", cost: 200_000}}
 	if got := costAt(usage, "codex|secondary", now, logs...); got != 200_000 {
 		t.Fatalf("legacy Codex window cost = %d, want 200000", got)
 	}
