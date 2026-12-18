@@ -2547,6 +2547,20 @@ func captureImageGenerationFailureDebug(
 	}
 }
 
+/**
+ * @brief 按指定渠道和目标地址构造与代理共享身份规则的测试请求。
+ * @param ctx 测试上下文。
+ * @param cfg 待测渠道配置。
+ * @param apiKey 测试所用凭证。
+ * @param testReq 测试输入。
+ * @param requestedModel 原始模型名。
+ * @param clientProtocol 客户端协议。
+ * @param upstreamProtocol 目标上游协议。
+ * @param selectedURL 已选择的上游地址。
+ * @return 仅含选定地址的渠道副本，失败时为 nil。
+ * @return 准备发送的测试请求，失败时为 nil。
+ * @return 构造、转换或签名失败时返回错误，成功时为 nil。
+ */
 func (s *Server) buildTestUpstreamRequestPlan(
 	ctx context.Context,
 	cfg *model.Config,
@@ -2676,8 +2690,8 @@ func (s *Server) buildTestUpstreamRequestPlan(
 			return nil, nil, fmt.Errorf("rebase test request identity: %w", err)
 		}
 		if requestPlan.anthropicOAuthFingerprint != nil {
-			requestPlan.requestBody = syncAnthropicOAuthBillingVersion(
-				requestPlan.requestBody, requestPlan.anthropicOAuthFingerprint.UserAgent, callerWire.nativeClaudeCode)
+			requestPlan.requestBody = syncAnthropicOAuthBillingIdentity(
+				requestPlan.requestBody, requestPlan.anthropicOAuthFingerprint.UserAgent, requestPlan.headers, callerWire.nativeClaudeCode)
 		}
 	}
 	requestPlan.requestBody, requestPlan.openCodeResponses = prepareOpenCodeResponsesRequest(

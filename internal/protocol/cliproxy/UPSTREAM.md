@@ -2,8 +2,8 @@
 
 - Repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `be4991ff33d6b4b9ece4d0f0016dded894f1a551` (official `v8.1.29`)
-- Synchronized at: `2026-12-17`
+- Last synchronized commit: `4bcc50d0f164888104a1b64a79bb95dd3a459965` (official `v8.1.31`)
+- Synchronized at: `2026-12-18`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -28,8 +28,8 @@ The four-protocol snapshot maps `internal/translator` to
 `internal/protocol/cliproxy`. Pure helpers from `internal/signature`,
 `internal/thinking`, `internal/util` and `internal/client/codex/apply-patch`
 live under `signature`, `thinking`, `util` and `applypatch` respectively.
-The delta includes two converters, their tests and the embedded catalog
-from `internal/registry/models/models.json` under `registry/models`.
+The conversion core, tests and embedded catalog under `registry/models`
+are unchanged in this interval.
 The Gemini-to-Gemini response converter and its tests remain excluded.
 
 ## Maintained integration differences
@@ -122,61 +122,51 @@ Antigravity is the first eligible provider adapter:
 
 ## Runtime review
 
-The official `v8.1.27..v8.1.29` interval contains 24 non-merge commits.
-Three documentation changes and two Home-only changes fall outside scope.
-Of 19 runtime commits, two were ported, two were covered, 13 were
-inapplicable and two conflicted with local contracts. No ports are pending.
+The official `v8.1.29..v8.1.31` interval contains 16 non-merge commits.
+Documentation, CI, the moego dependency bump and the Windows plugin ABI
+bridge are outside the runtime scope. Of 12 runtime commits, three were
+ported, one was covered, six were inapplicable and two conflicted with
+local contracts. No ports are pending.
 
 ### Ported
 
-- `72cc50e4f` keeps separate cumulative snapshots for standard and filtered
-  Gemini stream usage in `gemini/claude` and `internal/app/proxy_sse_parser.go`.
-  A numeric standard snapshot takes precedence over `cpaUsageMetadata`.
-  Filtered counts alone do not terminate a stream. The app retains them for
-  billing and the Claude bridge can use them at stream finalization.
-- `d039fe22e` keeps Chat tool results textual in `openai/openai/responses`.
-  Images and files follow the aligned group of results with per-call attribution.
-  Only a following nonblank text-only user turn can absorb the attachments.
-  `internal/app/proxy_protocol_detect.go` applies the configured multimodal
-  fallback to these results for HTTP and WebSocket requests. ccLoad retains
-  file support and standalone results. Cursor routing and SDK delivery both
-  opt into inline tool media in `internal/app/cursor_wire.go` because the SDK
-  resumes the original callback. No Copilot executor or attachment stripping
-  is imported.
+- `1fb379b7f` updates Claude Code to 2.1.351, verified from the local CLI
+  together with its SDK and Node versions. `internal/app/anthropic_wire.go`
+  checks declared entrypoints, aligns existing OAuth billing tags before
+  signing and gates the 1P request class on the outbound version.
+  `codex_utls_transport.go` preserves header order. The local software
+  tuple policy, account identity remapping and relay recovery still apply.
+- `6cbfa06ea` makes Cloudflare 403 browser-signature refusals request-scoped
+  in `internal/util/classifier.go`. Exact plain text and confirmed JSON
+  signals stop retries without cooling credentials. The proxy retains
+  the upstream error contract and local token-count fallback. Challenge
+  headers and HTML block pages keep their existing channel policy.
+- `c4465956e` maps 1920x1080 and 1080x1920 to landscape and portrait 2K
+  in `internal/app/admin_testing_image.go` for native xAI Images tests.
+  The public Responses bridge forwards the tool's size unchanged.
 
 ### Covered
 
-- `534ab5d94` adds native web search to the Team, Plus and Pro entries for
-  `gpt-6.3-astra`. The local catalog already enabled it. The snapshot updates
-  the three Sol descriptions.
-- `70dca671f` avoids a full transcript string conversion. The local
-  `internal/app/responses_websocket_session.go` already passes the merged
-  bytes directly to `sjson.SetRawBytes`.
+- `4942b80d3` avoids premature expiry scans in the model scheduler.
+  ccLoad checks the selected credential at use time, for example in
+  `internal/app/codex_credentials.go`, without scanning every ready token.
 
 ### Inapplicable
 
-- Six opt-in MP4 upload and Codex Apps video session changes
-  (`d07379abc`, `4d69fd02c`, `2e4afffeb`, `c30d3a73d`, `42c486614`,
-  `9e2394a49`). ccLoad does not stage uploads or host video sessions.
-- Four management YAML, plugin invocation and session advisor changes
-  (`f31bdc4f4`, `21ecb7150`, `fada88f23`, `be4991ff3`).
-- `9d1df84a5` concerns Google AI Ultra monthly quotas and Interactions.
-- `da8269242` changes Windows Modern Standby refresh deferrals. The local
-  OAuth scheduler has no power-state gate.
-- `365b0e929` refactors SDK catalog types and plugin refresh callbacks.
-  ccLoad uses its embedded catalog and independent pricing sync.
+- Plugin ABI v2 and plugin-backed session recovery (`5032d8e76`, `97b97f22a`).
+  Session affinity stays in memory and resets on restart.
+- Home video bindings and hosted Codex video uploads (`19161ca59`, `e1a259ee7`).
+- Meta-specific tool schema handling (`f683195e6`, `68f280dac`).
 
 ### Rejected
 
-- `7b9234d6f` uses a dynamically refreshed client catalog to strip unsupported
-  effort updates. `internal/app/codex_wire.go` normalizes baseline effort and
-  each ordered `configuration_update` independently for Codex OAuth. API-key
-  traffic retains the caller's updates. Client capability advertisement in
-  `proxy_codex_models.go` does not authorize deleting request items.
-- `fa312c2be` allows additional configured Codex User-Agents and originators.
-  `internal/app/codex_multi_agent_v2.go` and `codex_credentials.go` share the
-  official-client identity policy. Other callers receive the canonical
-  outbound identity.
+- `c59cd6c16` globally treats 405 as a request error. The proxy handles
+  endpoint incompatibility in `internal/app/proxy_forward.go` and retains
+  channel failure handling for ordinary upstream-only endpoint failures.
+- `b2e05a913` adds configurable pool rejection statuses. ccLoad keeps
+  earliest-recovery fallback in `internal/app/selector_cooldown.go`, 503
+  for unavailable configured models and the optional Codex-only final
+  429 mapping in `internal/app/proxy_handler.go`.
 
 ## Synchronized tests
 

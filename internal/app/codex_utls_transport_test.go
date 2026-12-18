@@ -323,6 +323,10 @@ func TestUpstreamHTTPClientUsesClaudeCodeUTLSHTTP11ForAnthropicAPI(t *testing.T)
 	}
 }
 
+/**
+ * @brief 验证 Claude Code 握手及 Messages、计数请求头顺序。
+ * @param t 测试上下文。
+ */
 func TestAnthropicClaudeCodeTransportMatchesCLIProxyProfile(t *testing.T) {
 	spec := anthropicClaudeCodeClientHelloSpec()
 	wantCiphers := []uint16{
@@ -366,6 +370,7 @@ func TestAnthropicClaudeCodeTransportMatchesCLIProxyProfile(t *testing.T) {
 		"X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version",
 		"X-Stainless-Timeout", "anthropic-beta", "anthropic-dangerous-direct-browser-access",
 		"anthropic-version", "x-anthropic-additional-protection", "x-app",
+		"x-claude-1p-request-class",
 		"x-claude-code-agent-id", "x-claude-code-agent-type", "x-claude-code-compaction",
 		"x-claude-code-context-compacted", "x-claude-code-parent-agent-id",
 		"x-claude-code-prev-tool-durations", "x-claude-code-prompt-id", "x-claude-code-request-class",
@@ -382,6 +387,7 @@ func TestAnthropicClaudeCodeTransportMatchesCLIProxyProfile(t *testing.T) {
 		"X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version",
 		"anthropic-beta", "anthropic-dangerous-direct-browser-access", "anthropic-version",
 		"x-anthropic-additional-protection", "x-app",
+		"x-claude-1p-request-class",
 		"x-claude-code-agent-id", "x-claude-code-agent-type", "x-claude-code-compaction",
 		"x-claude-code-context-compacted", "x-claude-code-parent-agent-id",
 		"x-claude-code-prev-tool-durations", "x-claude-code-prompt-id", "x-claude-code-request-class",

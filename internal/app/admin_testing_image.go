@@ -136,7 +136,10 @@ func oneOf(value string, allowed ...string) bool {
 	return slices.Contains(allowed, value)
 }
 
-// HandleChannelImageGeneration 通过指定渠道和 Key 调用显式选择的生图接口。
+/**
+ * @brief 通过指定渠道和凭证调用所选生图接口，按上游接口校验图片选项
+ * @param c 管理端请求上下文
+ */
 func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 	id, err := ParseInt64Param(c, "id")
 	if err != nil {
@@ -186,13 +189,21 @@ func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 		if cfg.UsesXAIOAuth() {
 			selected, _ := s.firstModelRow(cfg, imageReq.Model)
 			responsesImage := xaiSupportsImageGeneration(s.resolveFinalUpstreamModel(cfg, selected, util.ProtocolOpenAI))
-			if !responsesImage && !validChatImageGenerationSize(imageReq.Size) {
-				RespondErrorMsg(c, http.StatusBadRequest, "xAI Images API size must use an aspect-ratio and 1K/2K value")
-				return
-			}
-			if !responsesImage && (!oneOf(imageReq.Quality, "", "auto") || !oneOf(imageReq.Background, "", "auto") || !oneOf(imageReq.OutputFormat, "", "auto")) {
-				RespondErrorMsg(c, http.StatusBadRequest, "xAI Images API does not support quality, background, or output_format")
-				return
+			if !responsesImage {
+				switch imageReq.Size {
+				case "1920x1080":
+					imageReq.Size = "16:9@2k"
+				case "1080x1920":
+					imageReq.Size = "9:16@2k"
+				}
+				if !validChatImageGenerationSize(imageReq.Size) {
+					RespondErrorMsg(c, http.StatusBadRequest, "xAI Images API size must use 1920x1080, 1080x1920, or an aspect-ratio and 1K/2K value")
+					return
+				}
+				if !oneOf(imageReq.Quality, "", "auto") || !oneOf(imageReq.Background, "", "auto") || !oneOf(imageReq.OutputFormat, "", "auto") {
+					RespondErrorMsg(c, http.StatusBadRequest, "xAI Images API does not support quality, background, or output_format")
+					return
+				}
 			}
 		} else if !validImageGenerationSize(imageReq.Size) {
 			RespondErrorMsg(c, http.StatusBadRequest, "Images API size must use pixel dimensions")

@@ -4389,6 +4389,10 @@ func TestAnthropicOAuthDecodesAdvertisedClaudeCodeResponseEncodings(t *testing.T
 	}
 }
 
+/**
+ * @brief 验证第一方请求头随客户端版本和请求类型变化。
+ * @param t 测试上下文。
+ */
 func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 	t.Parallel()
 	srv := newTestServer(&Server{store: newCodexAuthTestStore(t)})
@@ -4400,16 +4404,21 @@ func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 		`"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\"}"},` +
 		`"diagnostics":{"previous_message_id":"msg_1"},"thread":{"type":"create"},"messages":[{"role":"user","content":"hi"}]}`
 	for _, tc := range []struct {
-		name, url, body string
-		oauth           bool
-		native          bool
-		subagent        bool
-		wantFirstParty  bool
+		name, url, body        string
+		oauth                  bool
+		native                 bool
+		subagent               bool
+		wantFirstParty         bool
+		version, class, want1P string
 	}{
-		{name: "confirmed native OAuth thread", url: "https://api.anthropic.com", body: nativeBody, oauth: true, native: true, wantFirstParty: true},
+		{name: "confirmed native OAuth thread", url: "https://api.anthropic.com", body: nativeBody, oauth: true, native: true, wantFirstParty: true, want1P: "main"},
+		{name: "old API key client", url: "https://api.anthropic.com", body: nativeBody, native: true, version: "2.1.344", class: "custom", wantFirstParty: true},
+		{name: "first supported client", url: "https://api.anthropic.com", body: nativeBody, native: true, version: "2.1.345", wantFirstParty: true, want1P: "main"},
+		{name: "caller class", url: "https://api.anthropic.com", body: nativeBody, native: true, version: "2.1.351", class: "custom", want1P: "custom", wantFirstParty: true},
+		{name: "new subagent", url: "https://api.anthropic.com", body: nativeBody, native: true, version: "2.1.351", subagent: true, wantFirstParty: true},
 		{name: "confirmed subagent", url: "https://api.anthropic.com", body: nativeBody, native: true, subagent: true, wantFirstParty: true},
 		{name: "third party", url: "https://relay.example", body: nativeBody, native: true},
-		{name: "mimic API key", url: "https://api.anthropic.com", body: `{"model":"claude-sonnet-5","messages":[{"role":"user","content":"hi"}]}`, wantFirstParty: true},
+		{name: "mimic API key", url: "https://api.anthropic.com", body: `{"model":"claude-sonnet-5","messages":[{"role":"user","content":"hi"}]}`, class: "untrusted", wantFirstParty: true, want1P: "main"},
 		{name: "probe", url: "https://api.anthropic.com", body: `{"model":"claude-sonnet-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4425,8 +4434,14 @@ func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 				cfg.AuthType, cfg.OAuthCredential = model.AuthTypeAnthropicOAuth, credentialJSON
 			}
 			headers := http.Header{"Content-Type": {"application/json"}, "X-Claude-Code-Prompt-Id": {"untrusted"}}
+			if tc.class != "" {
+				headers.Set("X-Claude-1P-Request-Class", tc.class)
+			}
 			if tc.native {
-				headers.Set("User-Agent", "claude-cli/2.1.334 (external, sdk-cli)")
+				if tc.version == "" {
+					tc.version = "2.1.334"
+				}
+				headers.Set("User-Agent", "claude-cli/"+tc.version+" (external, sdk-cli)")
 				headers.Set("Anthropic-Beta", nativeBetas)
 				headers.Del("X-Claude-Code-Prompt-Id")
 			}
@@ -4440,6 +4455,9 @@ func TestAnthropicFirstPartyMessagesProfile(t *testing.T) {
 			}
 			promptID := headerValueFold(req.Header, "X-Claude-Code-Prompt-Id")
 			requestClass := headerValueFold(req.Header, "X-Claude-Code-Request-Class")
+			if got := headerValueFold(req.Header, "X-Claude-1P-Request-Class"); got != tc.want1P {
+				t.Fatalf("1P request class = %q, want %q, UA = %q", got, tc.want1P, headerValueFold(req.Header, "User-Agent"))
+			}
 			sandyPlover := headerValueFold(req.Header, "X-Claude-Code-Sandy-Plover")
 			betas := strings.Split(headerValueFold(req.Header, "Anthropic-Beta"), ",")
 			if !tc.wantFirstParty {
@@ -5219,8 +5237,10 @@ func TestAnthropicNativeClaudeCodeWithoutCCHPassesThrough(t *testing.T) {
 	}
 }
 
-// TestAnthropicNativeClaudeCodeDetection 守住 sub2api 的最终转发判定与 UA 丢失恢复。
-// 直接请求依赖 UA + 可解析 metadata；转发请求依赖非空 metadata + billing block。
+/**
+ * @brief 验证原生身份、入口冲突及中转丢失 UA 时的恢复行为。
+ * @param t 测试上下文。
+ */
 func TestAnthropicNativeClaudeCodeDetection(t *testing.T) {
 	t.Parallel()
 	headers := http.Header{
@@ -5238,6 +5258,8 @@ func TestAnthropicNativeClaudeCodeDetection(t *testing.T) {
 		want    bool
 	}{
 		{name: "direct JSON metadata", body: validBody, headers: headers, want: true},
+		{name: "matching entrypoint", body: strings.Replace(validBody, `device_id`, `cc_entrypoint\":\"cli\",\"device_id`, 1), headers: headers, want: true},
+		{name: "conflicting entrypoint with billing", body: strings.Replace(billingBody, "relay-user", `{\"device_id\":\"d\",\"session_id\":\"s\",\"cc_entrypoint\":\"sdk-cli\"}`, 1), headers: headers},
 		{name: "missing X-App and beta", body: validBody, headers: http.Header{"User-Agent": headers.Values("User-Agent")}, want: true},
 		{name: "missing metadata", body: `{"model":"claude-opus-5","messages":[{"role":"user","content":"hi"}],"max_tokens":1024}`, headers: headers},
 		{name: "invalid metadata", body: `{"model":"claude-opus-5","metadata":{"user_id":"invalid"},"messages":[{"role":"user","content":"hi"}],"max_tokens":1024}`, headers: headers},

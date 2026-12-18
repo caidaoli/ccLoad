@@ -35,7 +35,7 @@ import (
 
 const (
 	// anthropicCLIVersion 与下方 SDK/Node 常量由 scripts/claude_profile.py --apply 从同一份本机 Claude Code 成组提取。
-	anthropicCLIVersion  = "2.1.348"
+	anthropicCLIVersion  = "2.1.351"
 	anthropicBillingSalt = "59cf53e54c78"
 
 	// anthropicClaudeCodeIdentityPrompt 是 Claude Code CLI system 三段式的第二段。
@@ -802,6 +802,11 @@ func matchesAnthropicStructuredHaikuHelper(body []byte) bool {
 		matchesAnthropicStructuredHaikuHelperObjectOrder(body)
 }
 
+/**
+ * @brief 校验 Haiku 辅助请求的身份格式和字段顺序，允许末尾携带入口。
+ * @param body 调用方请求正文。
+ * @return 身份键序、设备和会话字段均符合要求时为 true。
+ */
 func matchesAnthropicHaikuHelperIdentityShape(body []byte) bool {
 	metadata, ok := anthropicJSONRawAtPath(body, "metadata")
 	if !ok || !anthropicJSONObjectHasOrderedKeys(metadata, []string{"user_id"}) {
@@ -811,13 +816,17 @@ func matchesAnthropicHaikuHelperIdentityShape(body []byte) bool {
 	if userID == "" || !gjson.Valid(userID) {
 		return false
 	}
-	identity := []byte(userID)
-	ordered := anthropicJSONObjectHasOrderedKeys(identity, []string{"device_id", "account_uuid", "session_id"}) ||
-		anthropicJSONObjectHasOrderedKeys(identity, []string{"device_id", "account_uuid", "session_id", "parent_session_id"})
-	if !ordered {
+	parsed := gjson.Parse(userID)
+	keys := []string{"device_id", "account_uuid", "session_id"}
+	if parsed.Get("parent_session_id").Exists() {
+		keys = append(keys, "parent_session_id")
+	}
+	if parsed.Get("cc_entrypoint").Exists() {
+		keys = append(keys, "cc_entrypoint")
+	}
+	if !anthropicJSONObjectHasOrderedKeys([]byte(userID), keys) {
 		return false
 	}
-	parsed := gjson.Parse(userID)
 	deviceID := jsonStringValue(parsed.Get("device_id"))
 	if len(deviceID) != 64 || strings.Trim(deviceID, "0123456789abcdef") != "" {
 		return false
@@ -1012,23 +1021,40 @@ func normalizeAnthropicOAuthModel(body []byte) []byte {
 	return body
 }
 
-// isNativeAnthropicClaudeCodeRequest 判断请求是否应按原生 Claude Code wire 直通。
-//
-// 直接请求对齐 sub2api 的最终转发判定：合法 Claude Code UA + 可解析的
-// metadata.user_id。X-App 与 anthropic-beta 不参与这条判定；sub2api 仅在单独的
-// Claude Code 请求验证器中要求它们非空，最终 OAuth 透传还有此简化分支。
-//
-// 如果请求经过其他网关，UA 可能被替换成 Go-http-client。此时沿用 sub2api 的恢复规则：
-// body 仍带非空 metadata.user_id，且 system 中保留 billing attribution block，就认为
-// 它仍是调用方拥有 wire 的 Claude Code 请求。该分支只用于恢复 UA 丢失场景，不会单凭
-// billing block 识别没有 metadata 的请求。
+/**
+ * @brief 通过 CLI UA 和用户身份识别原生请求，显式入口冲突时禁止账单回退。
+ * @param body 改写前的调用方正文。
+ * @param headers 原始请求头。
+ * @return 直接匹配或通过非空用户身份与账单恢复时为 true。
+ * @details 中转可能丢失 UA，恢复时不要求 X-App、beta 或 CCH。
+ */
 func isNativeAnthropicClaudeCodeRequest(body []byte, headers http.Header) bool {
 	userID := anthropicMetadataUserID(body)
-	if validAnthropicClaudeCLIUserAgent(anthropicHeaderValue(headers, "User-Agent")) &&
-		validAnthropicClaudeCodeMetadataUserID(userID) {
-		return true
+	ua := anthropicHeaderValue(headers, "User-Agent")
+	if validAnthropicClaudeCLIUserAgent(ua) {
+		if !anthropicEntrypointMatches(userID, ua) {
+			return false
+		}
+		if validAnthropicClaudeCodeMetadataUserID(userID) {
+			return true
+		}
 	}
 	return strings.TrimSpace(userID) != "" && anthropicSystemHasBillingAttributionBlock(body)
+}
+
+/**
+ * @brief 新版 Claude Code 声明的身份入口必须与同一请求的 UA 一致。
+ * @param userID 调用方原始 metadata.user_id。
+ * @param ua 调用方 Claude Code User-Agent。
+ * @return 旧版未声明入口，或入口非空且匹配时为 true。
+ */
+func anthropicEntrypointMatches(userID, ua string) bool {
+	declared := gjson.Get(userID, "cc_entrypoint")
+	if !declared.Exists() {
+		return true
+	}
+	entrypoint, _ := anthropicUserAgentRequestParts(strings.TrimSpace(ua))
+	return entrypoint != "" && declared.Type == gjson.String && declared.String() == entrypoint
 }
 
 func validAnthropicClaudeCLIUserAgent(userAgent string) bool {
@@ -1986,20 +2012,25 @@ func anthropicBillingVersion(body []byte) string {
 }
 
 /**
- * @brief 将 OAuth 请求现有 billing 版本与出站 UA 对齐，保留其他标签。
+ * @brief 对齐出站软件版本和原生入口。中转丢失 UA 时保留原账单入口。
  * @param body 已应用渠道规则的请求正文。
  * @param userAgent 本次请求选定的出站 UA。
+ * @param incoming 调用方原始请求头。
  * @param nativeCaller 是否为已确认的 Claude Code 原生请求。
- * @return 同步账单版本后的正文，原生 billing 字符串仅在可验证并改写时转为单个文本块。
+ * @return 同步账单身份后的正文，原生 billing 字符串仅在可验证并改写时转为单个文本块。
  */
-func syncAnthropicOAuthBillingVersion(body []byte, userAgent string, nativeCaller bool) []byte {
+func syncAnthropicOAuthBillingIdentity(body []byte, userAgent string, incoming http.Header, nativeCaller bool) []byte {
 	version := anthropicUserAgentVersion(http.Header{"User-Agent": {userAgent}})
 	if version == "" {
 		return body
 	}
+	var entrypoint string
+	if nativeCaller {
+		entrypoint, _ = anthropicUserAgentRequestParts(strings.TrimSpace(anthropicHeaderValue(incoming, "User-Agent")))
+	}
 	system := gjson.GetBytes(body, "system")
 	if nativeCaller && system.Type == gjson.String {
-		return syncAnthropicOAuthStringBillingVersion(body, system.String(), version)
+		return syncAnthropicOAuthStringBillingIdentity(body, system.String(), version, entrypoint)
 	}
 	if !system.IsArray() {
 		return body
@@ -2012,6 +2043,7 @@ func syncAnthropicOAuthBillingVersion(body []byte, userAgent string, nativeCalle
 		}
 		updated := anthropicBillingFingerprintPattern.ReplaceAllString(field.String(), "cc_version="+version+"."+fingerprint)
 		updated = anthropicBillingVersionPattern.ReplaceAllString(updated, "cc_version="+version)
+		updated = syncAnthropicBillingEntrypoint(updated, entrypoint)
 		if updated != field.String() {
 			if rewritten, err := sjson.SetBytes(body, "system."+strconv.Itoa(index)+".text", updated); err == nil {
 				body = rewritten
@@ -2022,13 +2054,40 @@ func syncAnthropicOAuthBillingVersion(body []byte, userAgent string, nativeCalle
 }
 
 /**
+ * @brief 入口变更时同步已有来源标签，同一入口保留原始来源。
+ * @param billing 现有 Claude Code 账单文本。
+ * @param entrypoint 已确认的原生 UA 入口，空值保留原账单。
+ * @return 仅调整已存在的入口和来源字段后的文本。
+ */
+func syncAnthropicBillingEntrypoint(billing, entrypoint string) string {
+	if entrypoint == "" {
+		return billing
+	}
+	current := anthropicBillingTag(billing, "cc_entrypoint")
+	if current == "" || current == entrypoint {
+		return billing
+	}
+	billing = strings.Replace(billing, "cc_entrypoint="+current, "cc_entrypoint="+entrypoint, 1)
+	if origin := anthropicBillingTag(billing, "cc_turn_origin"); origin != "" {
+		target := "human"
+		switch strings.ToLower(entrypoint) {
+		case "sdk-cli", "sdk-ts", "sdk-py":
+			target = "sdk"
+		}
+		billing = strings.Replace(billing, "cc_turn_origin="+origin, "cc_turn_origin="+target, 1)
+	}
+	return billing
+}
+
+/**
  * @brief 按原生指纹验证字符串 billing，改写时转为 CCH 签名器可读取的单个文本块。
  * @param body 账单所属请求正文，使用首条 user 消息采样。
  * @param billing 原始字符串形式的 system。
  * @param version 本次出站 Claude Code 软件版本。
- * @return 只有可复算且需要切换版本时才改写，否则返回原正文。
+ * @param entrypoint 已确认的原生入口。
+ * @return 只有可复算且需要切换版本或入口时才改写，否则返回原正文。
  */
-func syncAnthropicOAuthStringBillingVersion(body []byte, billing, version string) []byte {
+func syncAnthropicOAuthStringBillingIdentity(body []byte, billing, version, entrypoint string) []byte {
 	if !strings.HasPrefix(billing, "x-anthropic-billing-header:") {
 		return body
 	}
@@ -2037,9 +2096,6 @@ func syncAnthropicOAuthStringBillingVersion(body []byte, billing, version string
 		return body
 	}
 	clientVersion := billing[match[2]:match[3]]
-	if clientVersion == version {
-		return body
-	}
 	content := gjson.GetBytes(body, `messages.#(role=="user").content`)
 	text := jsonStringValue(content)
 	if content.IsArray() {
@@ -2056,7 +2112,14 @@ func syncAnthropicOAuthStringBillingVersion(body []byte, billing, version string
 	if billing[match[4]:match[5]] != anthropicBillingFingerprint(text, clientVersion) {
 		return body
 	}
-	updated := billing[:match[2]] + version + "." + anthropicBillingFingerprint(text, version) + billing[match[5]:]
+	updated := billing
+	if clientVersion != version {
+		updated = billing[:match[2]] + version + "." + anthropicBillingFingerprint(text, version) + billing[match[5]:]
+	}
+	updated = syncAnthropicBillingEntrypoint(updated, entrypoint)
+	if updated == billing {
+		return body
+	}
 	return setJSONRaw(body, "system", "["+anthropicTextBlockRaw(updated, "")+"]")
 }
 
@@ -2461,6 +2524,16 @@ func injectAnthropicAPIKeyHeaders(
 	)
 }
 
+/**
+ * @brief 按凭证类型重建计数请求头，只透传原生调用方声明的第一方请求类别。
+ * @param req 待写入请求头的上游请求。
+ * @param cfg 目标渠道，nil 时使用 API Key。
+ * @param apiKey 当前认证凭证。
+ * @param body 已处理的计数请求正文。
+ * @param callerOwnsWire 调用方是否持有原生请求格式。
+ * @param fingerprint OAuth 请求的软件组合，nil 时采用内置基线。
+ * @param incoming 原始请求头。
+ */
 func injectAnthropicCountTokensHeadersWithFingerprint(req *http.Request, cfg *model.Config, apiKey string, body []byte, callerOwnsWire bool, fingerprint *anthropicOAuthFingerprint, incoming http.Header) {
 	if cfg != nil && cfg.UsesAnthropicOAuth() {
 		if callerOwnsWire {
@@ -2469,6 +2542,7 @@ func injectAnthropicCountTokensHeadersWithFingerprint(req *http.Request, cfg *mo
 				setRawHeader(req.Header, "Anthropic-Beta", "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14")
 			}
 			applyAnthropicNativeOAuthDefaults(req, body, fingerprint)
+			setAnthropic1PRequestClass(req, anthropicHeaderValue(incoming, "X-Claude-1P-Request-Class"))
 			applyAnthropicFirstPartyTransportHeaders(req)
 			betas := normalizedAnthropicBetaHeader(req.Header)
 			setRawHeader(req.Header, "Anthropic-Beta", appendAnthropicBeta(betas, "token-counting-2024-11-01"))
@@ -2488,6 +2562,9 @@ func injectAnthropicCountTokensHeadersWithFingerprint(req *http.Request, cfg *mo
 		return
 	}
 	applyAnthropicNativeHeaders(req, incoming)
+	if callerOwnsWire {
+		setAnthropic1PRequestClass(req, anthropicHeaderValue(incoming, "X-Claude-1P-Request-Class"))
+	}
 	if anthropicHeaderValue(req.Header, "Content-Type") == "" {
 		setRawHeader(req.Header, "Content-Type", "application/json")
 	}
@@ -2524,22 +2601,31 @@ func (wire anthropicCallerWire) ownsWire() bool {
 	return wire.haikuHelper != anthropicHaikuHelperNone || wire.nativeClaudeCode
 }
 
-// classifyAnthropicCallerWire 只读取改写前的调用方 body，避免把网关注入的
-// metadata/billing 或 BodyRules 的修改重新解释为另一种调用方身份。
+/**
+ * @brief 在应用渠道规则前识别原生身份和辅助请求。
+ * @param body 调用方原始正文。
+ * @param incoming 调用方请求头。
+ * @return 未确认原生身份时返回零值。
+ */
 func classifyAnthropicCallerWire(body []byte, incoming http.Header) anthropicCallerWire {
 	if !isAnthropicJSONObject(body) {
 		return anthropicCallerWire{}
 	}
-	return anthropicCallerWire{
-		haikuHelper:      nativeAnthropicHaikuHelperShape(body, incoming),
-		nativeClaudeCode: isNativeAnthropicClaudeCodeRequest(body, incoming),
+	if !isNativeAnthropicClaudeCodeRequest(body, incoming) {
+		return anthropicCallerWire{}
 	}
+	return anthropicCallerWire{haikuHelper: nativeAnthropicHaikuHelperShape(body, incoming), nativeClaudeCode: true}
 }
 
-// classifyAnthropicRequestCallerWire is the single caller-wire classification
-// shared by the proxy and admin-test paths. Claude Code sends count_tokens
-// without a billing block, so there an untransformed Anthropic body with a
-// Claude CLI UA is the native signal.
+/**
+ * @brief 代理与管理测试共用调用方身份判定，原生计数请求可省略账单和用户身份。
+ * @param body 调用方原始正文。
+ * @param incoming 调用方请求头。
+ * @param upstreamProtocol 上游协议。
+ * @param requestPath 目标请求路径。
+ * @param callerBodyIsAnthropic 调用方是否直接使用 Anthropic 协议。
+ * @return 原生身份和辅助请求类型，未确认时为零值。
+ */
 func classifyAnthropicRequestCallerWire(
 	body []byte,
 	incoming http.Header,
@@ -2548,9 +2634,9 @@ func classifyAnthropicRequestCallerWire(
 	callerBodyIsAnthropic bool,
 ) anthropicCallerWire {
 	wire := classifyAnthropicCallerWire(body, incoming)
-	if callerBodyIsAnthropic && isAnthropicCountTokensRequest(upstreamProtocol, requestPath) &&
-		validAnthropicClaudeCLIUserAgent(anthropicHeaderValue(incoming, "User-Agent")) {
-		wire.nativeClaudeCode = true
+	if !wire.nativeClaudeCode && callerBodyIsAnthropic && isAnthropicCountTokensRequest(upstreamProtocol, requestPath) {
+		ua := anthropicHeaderValue(incoming, "User-Agent")
+		wire.nativeClaudeCode = validAnthropicClaudeCLIUserAgent(ua) && anthropicEntrypointMatches(anthropicMetadataUserID(body), ua)
 	}
 	return wire
 }
@@ -2572,6 +2658,21 @@ func applyAnthropicAPIKeyAuth(req *http.Request, apiKey string) {
 		return
 	}
 	setRawHeader(req.Header, "Authorization", "Bearer "+apiKey)
+}
+
+/**
+ * @brief 仅 Claude Code 2.1.345 起的 2.1 系列发送第一方请求类别。
+ * @param req 已选择出站软件版本的请求。
+ * @param class 原生调用方的类别或主请求默认值，空值不发送。
+ */
+func setAnthropic1PRequestClass(req *http.Request, class string) {
+	if class == "" {
+		return
+	}
+	version, ok := parseAnthropicCLIVersion(anthropicUserAgentVersion(req.Header))
+	if ok && version[0] == 2 && version[1] == 1 && version[2] >= 345 {
+		setRawHeader(req.Header, "x-claude-1p-request-class", class)
+	}
 }
 
 func applyAnthropicNativeHeaders(req *http.Request, incoming http.Header) {
@@ -2625,6 +2726,9 @@ func applyAnthropicFirstPartyTransportHeaders(req *http.Request) {
  * @note 先于渠道 HeaderRules 执行。自定义网关、探针和标题 helper 沿用各自的头。
  */
 func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, incoming http.Header, callerWire anthropicCallerWire) {
+	if callerWire.nativeClaudeCode {
+		setAnthropic1PRequestClass(req, anthropicHeaderValue(incoming, "X-Claude-1P-Request-Class"))
+	}
 	if !isOfficialAnthropicURL(req.URL) {
 		return
 	}
@@ -2637,8 +2741,13 @@ func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, inc
 		return
 	}
 	subagent := callerWire.nativeClaudeCode && anthropicIsSubagentRequest(incoming, body)
-	if !subagent && anthropicHeaderValue(req.Header, "X-Claude-Code-Request-Class") == "" {
-		setRawHeader(req.Header, "x-claude-code-request-class", "main")
+	if !subagent {
+		if anthropicHeaderValue(req.Header, "X-Claude-Code-Request-Class") == "" {
+			setRawHeader(req.Header, "x-claude-code-request-class", "main")
+		}
+		if anthropicHeaderValue(req.Header, "X-Claude-1P-Request-Class") == "" {
+			setAnthropic1PRequestClass(req, "main")
+		}
 	}
 	system := gjson.GetBytes(body, "system")
 	billing := anthropicFirstSystemBlockText(system)

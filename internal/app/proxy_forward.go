@@ -386,7 +386,7 @@ func (s *Server) buildProxyRequest(
 			return nil, err
 		}
 		if oauthFingerprint != nil {
-			body = syncAnthropicOAuthBillingVersion(body, oauthFingerprint.UserAgent, callerWire.nativeClaudeCode)
+			body = syncAnthropicOAuthBillingIdentity(body, oauthFingerprint.UserAgent, hdr, callerWire.nativeClaudeCode)
 		}
 	}
 	if xaiResponsesRequest {

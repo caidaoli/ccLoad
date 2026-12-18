@@ -2560,6 +2560,10 @@ func TestProxy_AnthropicOAuthAccountOnHoldFailsOver(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证账号平台固定且软件组合、账单入口和签名跟随当前请求。
+ * @param t 测试上下文。
+ */
 func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t *testing.T) {
 	t.Parallel()
 	newerVersion := anthropicTestCLIVersion(t, 0, 0, 1)
@@ -2634,6 +2638,9 @@ func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t
 	complete := softwareHeaders(anthropicCLIVersion, anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
 	first := send(t, "/v1/messages", body, complete)
 	assertProfile(t, first, complete["User-Agent"], anthropicCLIVersion, anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
+	if got := gjson.GetBytes(first.body, "system.0.text").String(); anthropicBillingTag(got, "cc_entrypoint") != "claude-vscode" {
+		t.Fatalf("outgoing billing entrypoint does not match UA: %q", got)
+	}
 	firstIdentity := gjson.Parse(gjson.GetBytes(first.body, "metadata.user_id").String())
 	accountDevice := firstIdentity.Get("device_id").String()
 	if accountDevice == "" || accountDevice == "native-device" ||
@@ -2698,13 +2705,13 @@ func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t
 		{"type": "text", "text": "<system-reminder>Injected context</system-reminder>"},
 		{"type": "text", "text": prompt},
 	}}}
-	stringBody["system"] = oldBilling + " cch=abcde;"
+	stringBody["system"] = strings.Replace(oldBilling, "cc_entrypoint=sdk-cli;", "cc_entrypoint=cli;", 1) + " cc_turn_origin=human; cch=abcde;"
 	wantUA := "claude-cli/" + anthropicCLIVersion + " (external, sdk-cli, req-agent/compact)"
 	signed := send(t, "/v1/messages", stringBody, olderHeaders)
 	assertProfile(t, signed, wantUA, anthropicCLIVersion, anthropicStainlessPackageVersion, anthropicStainlessRuntimeVersion)
 	system := gjson.GetBytes(signed.body, "system")
 	billing := system.Get("0.text").String()
-	if !system.IsArray() || len(system.Array()) != 1 || !strings.HasPrefix(billing, newBilling+" cch=") || strings.Contains(billing, "cch=abcde;") {
+	if !system.IsArray() || len(system.Array()) != 1 || !strings.HasPrefix(billing, newBilling+" cc_turn_origin=sdk; cch=") || strings.Contains(billing, "cch=abcde;") {
 		t.Fatalf("rewritten system = %s", system.Raw)
 	}
 	resigned, err := finalizeAnthropicCCH(bytes.Clone(signed.body))
@@ -23690,6 +23697,37 @@ func TestProxy_SSEContextLengthExceededReturns400WithoutRetryOrCooldown(t *testi
 	if len(channelCooldowns) != 0 {
 		t.Fatalf("channel cooldowns=%v, want none", channelCooldowns)
 	}
+}
+
+/**
+ * @brief 验证签名拒绝不会跨渠道重试，计数请求仍返回本地估算。
+ * @param t 测试上下文。
+ */
+func TestProxy_Cloudflare1010StopsAtFirstChannel(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "primary", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "first", priority: 100},
+		{name: "backup", upstreamProtocol: "anthropic", models: "claude-sonnet-4-6", apiKey: "second", priority: 50},
+	}, map[int]string{0: "https://api.anthropic.com", 1: "https://api.anthropic.com"})
+	var calls atomic.Int32
+	env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": {"text/plain"}},
+			Body: io.NopCloser(strings.NewReader("error code: 1010"))}, nil
+	})}
+	body := map[string]any{
+		"model": "claude-sonnet-4-6", "max_tokens": 32,
+		"messages": []map[string]any{{"role": "user", "content": "hello"}},
+	}
+	w := doProxyRequest(t, env.engine, "/v1/messages", body, nil)
+	if w.Code != http.StatusForbidden || calls.Load() != 1 {
+		t.Fatalf("messages status=%d, calls=%d, body=%s", w.Code, calls.Load(), w.Body.String())
+	}
+	count := doProxyRequest(t, env.engine, "/v1/messages/count_tokens", body, nil)
+	if count.Code != http.StatusOK || gjson.GetBytes(count.Body.Bytes(), "input_tokens").Int() <= 0 || calls.Load() != 2 {
+		t.Fatalf("count_tokens status=%d, total calls=%d, body=%s", count.Code, calls.Load(), count.Body.String())
+	}
+	assertNoProxyCooldowns(t, env)
 }
 
 func TestProxy_GeminiCachedContentNotFoundReturns403WithoutRetryOrCooldown(t *testing.T) {

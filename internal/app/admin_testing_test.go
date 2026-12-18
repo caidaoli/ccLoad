@@ -7369,6 +7369,10 @@ func TestHandleChannelImageGeneration_RejectsUnsupportedInterfaceOptions(t *test
 	})
 }
 
+/**
+ * @brief 验证 xAI OAuth 原生 Images 请求及尺寸映射
+ * @param t 测试上下文
+ */
 func TestHandleChannelImageGeneration_XAIOAuthUsesNativeImagesAPI(t *testing.T) {
 	t.Parallel()
 	var gotMethod string
@@ -7432,19 +7436,25 @@ func TestHandleChannelImageGeneration_XAIOAuthUsesNativeImagesAPI(t *testing.T) 
 		t.Fatalf("CreateConfig failed: %v", err)
 	}
 
-	req := newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/images/generations", created.ID), map[string]any{
-		"generation_api": imageGenerationAPIImages,
-		"model":          "XAI/Grok-Imagine-Image-Quality",
-		"prompt":         "A white cat",
-		"size":           "3:2@1k",
-	})
-	c, w := newTestContext(t, req)
-	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", created.ID)}}
-	srv.HandleChannelImageGeneration(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
+	requestImage := func(t *testing.T, size string) *httptest.ResponseRecorder {
+		t.Helper()
+		gotBody = nil
+		req := newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/images/generations", created.ID), map[string]any{
+			"generation_api": imageGenerationAPIImages,
+			"model":          "XAI/Grok-Imagine-Image-Quality",
+			"prompt":         "A white cat",
+			"size":           size,
+		})
+		c, w := newTestContext(t, req)
+		c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", created.ID)}}
+		srv.HandleChannelImageGeneration(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusOK, w.Body.String())
+		}
+		return w
 	}
+
+	w := requestImage(t, "3:2@1k")
 	if gotMethod != http.MethodPost || gotPath != "/v1/images/generations" {
 		t.Fatalf("upstream request=%s %s", gotMethod, gotPath)
 	}
@@ -7488,6 +7498,20 @@ func TestHandleChannelImageGeneration_XAIOAuthUsesNativeImagesAPI(t *testing.T) 
 	image, _ := images[0].(map[string]any)
 	if image["mime_type"] != "image/png" {
 		t.Fatalf("xAI response must report the detected MIME type: %v", response.Data)
+	}
+
+	for _, tc := range []struct {
+		size, aspectRatio string
+	}{
+		{size: "1920x1080", aspectRatio: "16:9"},
+		{size: "1080x1920", aspectRatio: "9:16"},
+	} {
+		t.Run(tc.size, func(t *testing.T) {
+			requestImage(t, tc.size)
+			if gotBody["aspect_ratio"] != tc.aspectRatio || gotBody["resolution"] != "2k" {
+				t.Fatalf("xAI Images body=%v, want %s at 2k", gotBody, tc.aspectRatio)
+			}
+		})
 	}
 }
 

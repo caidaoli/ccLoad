@@ -1072,14 +1072,19 @@ func (s *Server) handleUncommittedWebsocketTransportFailure(
 	}, cooldown.ActionRetryChannel
 }
 
-// countTokensUpstreamErrorResult ends a failed count_tokens attempt without
-// cooldown or token stats; the caller writes the count_tokens log. A rejected body fails the same way on
-// every official channel, so 400/413 stop the fan-out; the handler then answers
-// with the local estimate either way.
+/**
+ * @brief 请求正文或客户端签名被拒时直接使用本地估算，不再尝试其他官方账号。
+ * @param cfg 本次尝试的渠道。
+ * @param res 上游失败响应。
+ * @param duration 尝试耗时（秒）。
+ * @return 不写冷却或生成统计的计数结果。
+ * @return 请求级拒绝结束尝试，其他错误换渠道。
+ */
 func countTokensUpstreamErrorResult(cfg *model.Config, res *fwResult, duration float64) (*proxyResult, cooldown.Action) {
 	logCountTokensUpstreamFailure(cfg, res.Status, string(res.Body))
 	action := cooldown.ActionRetryChannel
-	if res.Status == http.StatusBadRequest || res.Status == http.StatusRequestEntityTooLarge {
+	if res.Status == http.StatusBadRequest || res.Status == http.StatusRequestEntityTooLarge ||
+		(res.Status == http.StatusForbidden && util.ClassifyHTTPResponseWithMeta(res.Status, res.Header, res.Body).Level == util.ErrorLevelClient) {
 		action = cooldown.ActionReturnClient
 	}
 	return &proxyResult{

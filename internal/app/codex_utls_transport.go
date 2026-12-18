@@ -338,6 +338,7 @@ var (
 		"anthropic-version",
 		"x-anthropic-additional-protection",
 		"x-app",
+		"x-claude-1p-request-class",
 		"x-claude-code-agent-id",
 		"x-claude-code-agent-type",
 		"x-claude-code-compaction",

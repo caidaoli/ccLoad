@@ -774,6 +774,10 @@ func TestHandleError_StreamFailuresCoolOnlyCurrentModel(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证多 Key 重试和显式冷却规则的优先级。
+ * @param t 测试上下文。
+ */
 func TestHandleErrorWithKeyFallback(t *testing.T) {
 	ctx := context.Background()
 
@@ -852,6 +856,26 @@ func TestHandleErrorWithKeyFallback(t *testing.T) {
 				Model: "test-model", KeyIndex: 0, StatusCode: 503,
 				ErrorBody: []byte(`<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>`),
 				Headers:   map[string][]string{"cf-mitigated": {"challenge"}},
+			},
+			wantAction: ActionRetryChannel, wantChannelCool: true,
+		},
+		{
+			name: "cloudflare browser signature ends the request",
+			input: ErrorInput{
+				Model: "test-model", KeyIndex: 0, StatusCode: http.StatusForbidden,
+				ErrorBody: []byte("error code: 1010"),
+			},
+			wantAction: ActionReturnClient,
+		},
+		{
+			name: "configured forbidden rule takes precedence over cloudflare browser signature",
+			input: ErrorInput{
+				Model: "test-model", KeyIndex: 0, StatusCode: http.StatusForbidden,
+				ErrorBody: []byte("error code: 1010"),
+				CooldownDetectionRules: &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+					Enabled: true, Name: "relay forbidden", Priority: 0, StatusCodes: []int{http.StatusForbidden},
+					Scope: model.CooldownScopeChannel, Mode: model.CooldownModeFixed, CooldownSeconds: 120,
+				}}},
 			},
 			wantAction: ActionRetryChannel, wantChannelCool: true,
 		},

@@ -119,12 +119,7 @@ exclude|internal/util/secret_redaction.go|runtime-credential-diagnostic-helper
 # Newly added upstream tests reviewed and intentionally not ported for this delta.
 
 
-# Reviewed atomic delta: 466d4c96b57575601b078317a09e5ee12a142f54 -> be4991ff33d6b4b9ece4d0f0016dded894f1a551.
-review|source|internal/registry/models/models.json|9576f72dfc3992ae40f52de8a15969dce1b4a38b|9f7ff11b2247e7307c7cd1472a618284f051365e
-review|source|internal/translator/gemini/claude/gemini_claude_response.go|bbef910ed7946e4280331e53e2444ddcb24676d5|769ee37b621a3a303d4392103431e6013dce37c6
-review|test|internal/translator/gemini/claude/gemini_claude_response_test.go|d5bf4d48d0d35ca0916f7b8a36e21292f95627eb|64914afc8af420aa19625b0abbdd00cbb7984d89
-review|source|internal/translator/openai/openai/responses/openai_openai-responses_request.go|35ca8e9d3293fa31276dc19aa9fb2bac02c27245|c3c94ec5e91dc9b14ffdcb62d5dc620233d0b84f
-review|test|internal/translator/openai/openai/responses/openai_openai-responses_request_test.go|63afd43378639239a16962c2a3706e2f8eab8906|83a1e6f22a05fbe93302574ee22c1dbbd6109605
+# Reviewed atomic delta: be4991ff33d6b4b9ece4d0f0016dded894f1a551 -> 4bcc50d0f164888104a1b64a79bb95dd3a459965.
 
 # Core tests coupled to excluded runtime state (logging, thinking summary policy).
 file|test|internal/util/gemini_schema_ref_test.go|internal/protocol/cliproxy/util/gemini_schema_test.go|53d1c24ba6efdfe075fb5a4c22b50469f1e16f63|22cae42ef8fa8a0688e8b78e2288eee81fb2a97d

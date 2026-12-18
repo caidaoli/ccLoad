@@ -257,10 +257,11 @@ func TestClassifyHTTPResponse(t *testing.T) {
 	}
 }
 
-// TestClassifyHTTPResponseCloudflareChallenge 覆盖 Cloudflare 质询页的分类。
-// 质询由出口 IP 与 TLS 指纹决定，与具体 Key 无关：漏判会落到默认 Key 级，
-// OAuth 渠道（无独立 Key）下既不写 Key 冷却也不写渠道冷却，故障永不收敛。
-func TestClassifyHTTPResponseCloudflareChallenge(t *testing.T) {
+/**
+ * @brief 验证 Cloudflare 质询和浏览器签名拒绝的不同故障作用域。
+ * @param t 测试上下文。
+ */
+func TestClassifyHTTPResponseCloudflare(t *testing.T) {
 	const justAMoment = `<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>Verifying you are human</body></html>`
 
 	tests := []struct {
@@ -276,10 +277,10 @@ func TestClassifyHTTPResponseCloudflareChallenge(t *testing.T) {
 			name:                  "cf_mitigated_challenge_header",
 			status:                http.StatusForbidden,
 			headers:               map[string][]string{"cf-mitigated": {"challenge"}},
-			body:                  "<html>...</html>",
+			body:                  "error code: 1010",
 			expected:              ErrorLevelChannel,
 			expectedChannelReason: "cloudflare_challenge",
-			reason:                "cf-mitigated: challenge 是质询页的权威标识",
+			reason:                "显式质询头优先于正文的 1010 标识",
 		},
 		{
 			name:                  "cf_mitigated_case_and_space_insensitive",
@@ -300,57 +301,76 @@ func TestClassifyHTTPResponseCloudflareChallenge(t *testing.T) {
 			reason:                "503 质询同样与出口 IP/TLS 指纹相关，应按渠道级处理",
 		},
 		{
-			name:     "just_a_moment_body_without_header",
+			name:                  "just_a_moment_body_without_header",
+			status:                http.StatusForbidden,
+			body:                  justAMoment,
+			expected:              ErrorLevelChannel,
+			expectedChannelReason: "cloudflare_challenge",
+			reason:                "缺少响应头时应回退到正文关键字",
+		},
+		{
+			name:                  "block_page_still_channel_level",
+			status:                http.StatusForbidden,
+			body:                  `<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body><h1>Sorry, you have been blocked</h1><p>error code: 1010</p></body></html>`,
+			expected:              ErrorLevelChannel,
+			expectedChannelReason: "cloudflare_challenge",
+			reason:                "封锁页共用同一判定函数，行为不应回归",
+		},
+		{
+			name:     "cloudflare_1010_plain_text",
 			status:   http.StatusForbidden,
-			body:     justAMoment,
-			expected: ErrorLevelChannel,
-			reason:   "缺少响应头时应回退到正文关键字",
+			body:     "  Error Code: 1010\r\n",
+			expected: ErrorLevelClient,
+			reason:   "完整 1010 文本只终止当前请求",
 		},
 		{
-			name:     "block_page_still_channel_level",
+			name:     "cloudflare_1010_structured_json",
 			status:   http.StatusForbidden,
-			body:     `<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body><h1>Sorry, you have been blocked</h1></body></html>`,
-			expected: ErrorLevelChannel,
-			reason:   "封锁页共用同一判定函数，行为不应回归",
+			body:     `{"title":"Error 1010: Access denied","status":403,"error_code":1010,"error_name":"browser_signature_banned","cloudflare_error":true,"retryable":false}`,
+			expected: ErrorLevelClient,
+			reason:   "Cloudflare 结构化 JSON 错误同样是边缘拦截",
 		},
 		{
-			name:                  "cloudflare_1010_plain_text",
-			status:                http.StatusForbidden,
-			body:                  "error code: 1010",
-			expected:              ErrorLevelChannel,
-			expectedChannelReason: "cloudflare_challenge",
-			reason:                "1010 浏览器签名封禁由出口指纹决定，换 Key 无意义",
+			name:     "cloudflare_1010_nested_string_code",
+			status:   http.StatusForbidden,
+			body:     `{"errors":[{"cloudflare_error":true,"code":"1010"}]}`,
+			expected: ErrorLevelClient,
+			reason:   "中转包装后的 Cloudflare 错误仍应识别",
 		},
 		{
-			name:                  "cloudflare_1010_structured_json",
-			status:                http.StatusForbidden,
-			body:                  `{"title":"Error 1010: Access denied","status":403,"error_code":1010,"error_name":"browser_signature_banned","cloudflare_error":true,"retryable":false}`,
-			expected:              ErrorLevelChannel,
-			expectedChannelReason: "cloudflare_challenge",
-			reason:                "Cloudflare 结构化 JSON 错误同样是边缘拦截",
-		},
-		{
-			name:                  "cloudflare_1010_nested_string_code",
-			status:                http.StatusForbidden,
-			body:                  `{"errors":[{"cloudflare_error":true,"code":"1010"}]}`,
-			expected:              ErrorLevelChannel,
-			expectedChannelReason: "cloudflare_challenge",
-			reason:                "中转包装后的 Cloudflare 错误仍应识别",
-		},
-		{
-			name:                  "browser_signature_banned_name_only",
-			status:                http.StatusForbidden,
-			body:                  `{"error_name":"browser_signature_banned","detail":"blocked by Cloudflare"}`,
-			expected:              ErrorLevelChannel,
-			expectedChannelReason: "cloudflare_challenge",
-			reason:                "error_name 是 1010 的权威标识",
+			name:     "browser_signature_banned_name_only",
+			status:   http.StatusForbidden,
+			body:     `{"error_name":"browser_signature_banned","detail":"blocked by Cloudflare"}`,
+			expected: ErrorLevelClient,
+			reason:   "error_name 是 1010 的权威标识",
 		},
 		{
 			name:     "unrelated_json_code_1010_keeps_key_level",
 			status:   http.StatusForbidden,
 			body:     `{"error":{"code":1010,"message":"forbidden"}}`,
 			expected: ErrorLevelKey,
-			reason:   "非 Cloudflare 的业务错误码 1010 不应升级为渠道级",
+			reason:   "非 Cloudflare 的业务错误码 1010 按普通 403 处理",
+		},
+		{
+			name:     "plain_text_mentioning_1010_keeps_key_level",
+			status:   http.StatusForbidden,
+			body:     "permission denied: error code: 1010",
+			expected: ErrorLevelKey,
+			reason:   "普通文本中的局部匹配不算浏览器签名封禁",
+		},
+		{
+			name:     "different_plain_text_error_code_keeps_key_level",
+			status:   http.StatusForbidden,
+			body:     "error code: 10100",
+			expected: ErrorLevelKey,
+			reason:   "只有完整的 1010 错误码才生效",
+		},
+		{
+			name:     "cloudflare_1010_on_service_unavailable",
+			status:   http.StatusServiceUnavailable,
+			body:     "error code: 1010",
+			expected: ErrorLevelChannel,
+			reason:   "1010 文本只在 403 时归为请求级",
 		},
 		{
 			name:     "json_message_mentioning_1010_keeps_key_level",
@@ -377,7 +397,7 @@ func TestClassifyHTTPResponseCloudflareChallenge(t *testing.T) {
 				t.Errorf("%s\n  期望: %v\n  实际: %v\n  原因: %s",
 					tt.name, tt.expected, got, tt.reason)
 			}
-			if tt.expectedChannelReason != "" && classification.ChannelCooldownReason != tt.expectedChannelReason {
+			if classification.ChannelCooldownReason != tt.expectedChannelReason {
 				t.Errorf("ChannelCooldownReason=%q, want %q", classification.ChannelCooldownReason, tt.expectedChannelReason)
 			}
 		})
