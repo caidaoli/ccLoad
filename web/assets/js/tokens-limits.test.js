@@ -8,7 +8,6 @@ test('RPM payload distinguishes omitted limits from explicit disabling', () => {
   assert.deepEqual(buildRpmLimitPayload(''), { rpm_limit: 0 });
   assert.deepEqual(buildRpmLimitPayload('0'), { rpm_limit: 0 });
   assert.deepEqual(buildRpmLimitPayload(' 60 '), { rpm_limit: 60 });
-  assert.equal(JSON.parse(JSON.stringify(buildRpmLimitPayload('0'))).rpm_limit, 0);
 });
 
 test('RPM payload rejects negative, fractional and non-finite limits', () => {

@@ -37,13 +37,6 @@ test('image generation payload preserves the wire contract and omits automatic o
   });
 });
 
-test('image generation size options expose native contracts for each API', () => {
-  assert.ok(imageSizeOptions('images').some(([value]) => value === '512x512'));
-  assert.ok(!imageSizeOptions('chat_completions').some(([value]) => value === '512x512'));
-  assert.ok(imageSizeOptions('chat_completions').some(([value]) => value === '3:2@2k'));
-  assert.ok(imageSizeOptions('images', true).some(([value]) => value === '3:2@2k'));
-});
-
 test('image generation response accepts URL and base64 images but rejects empty entries', () => {
   const images = normalizeImages({
     images: [
@@ -128,9 +121,14 @@ test('image option controls restore preferences and keep API capability linkage'
   global.window = fakeWindow;
   try {
     const freshModule = require(modulePath);
+    const channels = [
+      { id: 7, name: 'Images', auth_type: 'api_key' },
+      { id: 8, name: 'xAI', auth_type: 'xai_oauth' }
+    ];
+    freshModule.setChannels(channels);
     freshModule.init({
       getModelOptions: () => ['gpt-image-2'],
-      getChannelsForModel: () => [{ id: 7, name: 'Images', auth_type: 'api_key' }]
+      getChannelsForModel: () => channels
     });
 
     assert.equal(comboboxes.get('imageSizeSelect').getValue(), '1536x1024');
@@ -153,6 +151,11 @@ test('image option controls restore preferences and keep API capability linkage'
     const imageSizes = comboboxes.get('imageSizeSelect').config.getOptions().map(option => option.value);
     assert.ok(imageSizes.includes('512x512'));
     assert.equal(elements.get('imageQualitySelect').disabled, false);
+
+    comboboxes.get('imageChannelSelect').select('8');
+    const nativeSizes = comboboxes.get('imageSizeSelect').config.getOptions().map(option => option.value);
+    assert.ok(nativeSizes.includes('3:2@2k'));
+    assert.equal(elements.get('imageQualitySelect').disabled, true);
   } finally {
     delete require.cache[modulePath];
     if (previousWindow === undefined) delete global.window;

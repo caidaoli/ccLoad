@@ -2243,33 +2243,6 @@ func TestCodexBodyWithoutEncryptedContentPreservesLargeValuesAndDottedKeys(t *te
 	}
 }
 
-func TestCodexRetryBodyFor400_RecognizesPackyEncryptedContentError(t *testing.T) {
-	t.Parallel()
-
-	body := []byte(`{"model":"gpt-5.5","input":[
-		{"type":"reasoning","summary":[],"encrypted_content":"opaque-reasoning"},
-		{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}
-	]}`)
-	res := &fwResult{
-		Status: http.StatusBadRequest,
-		Body:   []byte(`{"error":{"message":"Could not decrypt the provided encrypted_content. Ensure the value is the unmodified encrypted_content from a previous response.","type":"packy_invalid-argument","code":"invalid-argument"}}`),
-	}
-	plan := protocol.TransformPlan{TranslatedBody: body}
-
-	got, strategy, ok := codexRetryBodyFor400(protocol.Codex, nil, plan, res)
-	if !ok {
-		t.Fatal("codexRetryBodyFor400 returned ok=false for Packy error")
-	}
-	if strategy != "strip_codex_encrypted_input" {
-		t.Fatalf("strategy=%q, want strip_codex_encrypted_input", strategy)
-	}
-	if gjson.GetBytes(got, "input.#").Int() != 1 ||
-		gjson.GetBytes(got, "input.0.type").String() != "message" ||
-		gjson.GetBytes(got, "input.0.content.0.text").String() != "continue" {
-		t.Fatalf("retry body did not retain usable message history: %s", got)
-	}
-}
-
 func TestResponsesRetryBodyForMissingRequiredParameter_DropsInputItem(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{

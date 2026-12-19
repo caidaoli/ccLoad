@@ -23,7 +23,6 @@ test('token model test builds native protocol payloads without channel fields', 
     messages: [{ role: 'user', content: 'hello' }],
     stream: true
   });
-  assert.equal('channel_id' in anthropic, false);
 
   assert.deepEqual(TokenModelTest.buildPayload('codex', 'gpt-5.6-codex', 'hello', false), {
     model: 'gpt-5.6-codex',

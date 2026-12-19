@@ -385,42 +385,6 @@ func TestRegistry_Stream_OpenAIToCodex_ToolCalls(t *testing.T) {
 	}
 }
 
-// TestRegistry_Stream_CodexToOpenAI_FunctionCall 验证 Codex stream function_call 转成 OpenAI tool_calls chunk。
-func TestRegistry_Stream_CodexToOpenAI_FunctionCall(t *testing.T) {
-	t.Parallel()
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	// Codex SSE 格式: event: <type>\ndata: <json>\n\n
-	codexChunk := `event: response.output_item.done
-data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_xyz","name":"search","arguments":"{\"q\":\"hello\"}"}}
-
-`
-
-	var state any
-	out, err := reg.TranslateResponseStream(context.Background(), protocol.Codex, protocol.OpenAI, "gpt-4o", nil, nil, []byte(codexChunk), &state)
-	if err != nil {
-		t.Fatalf("stream error: %v", err)
-	}
-	if len(out) == 0 {
-		t.Fatalf("expected output chunks, got none")
-	}
-
-	result := string(bytes.Join(out, nil))
-	if !strings.Contains(result, `"tool_calls"`) {
-		t.Fatalf("expected tool_calls in output, got:\n%s", result)
-	}
-	if !strings.Contains(result, `"id":"call_xyz"`) {
-		t.Fatalf("expected id=call_xyz, got:\n%s", result)
-	}
-	if !strings.Contains(result, `"name":"search"`) {
-		t.Fatalf("expected name=search, got:\n%s", result)
-	}
-	if !strings.Contains(result, `hello`) {
-		t.Fatalf("expected 'hello' in arguments, got:\n%s", result)
-	}
-}
-
 func TestRegistry_Stream_CodexToOpenAI_FunctionCallStringArgumentsStayRawJSON(t *testing.T) {
 	t.Parallel()
 	reg := protocol.NewRegistry()
@@ -511,7 +475,16 @@ data: {"type":"response.completed","response":{"id":"resp_1","model":"gpt-4o","u
 	if len(outputs) != 3 {
 		t.Fatalf("expected tool call chunk + finish chunk + [DONE], got %d", len(outputs))
 	}
-	if !strings.Contains(string(outputs[1]), `"finish_reason":"tool_calls"`) {
+	events := parseSSEEvents(t, string(bytes.Join(outputs, nil)))
+	if len(events) != 3 {
+		t.Fatalf("expected three SSE events, got %q", outputs)
+	}
+	tool := gjson.Get(events[0].RawData, "choices.0.delta.tool_calls.0")
+	args := mustJSONMap(t, []byte(tool.Get("function.arguments").String()))
+	if tool.Get("id").String() != "call_1" || tool.Get("function.name").String() != "lookup" || args["q"] != "one" {
+		t.Fatalf("unexpected tool call: %s", tool.Raw)
+	}
+	if gjson.Get(events[1].RawData, "choices.0.finish_reason").String() != "tool_calls" {
 		t.Fatalf("expected completion finish_reason=tool_calls, got:\n%s", outputs[1])
 	}
 	if string(outputs[2]) != "data: [DONE]\n\n" {

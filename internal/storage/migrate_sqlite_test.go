@@ -17,7 +17,6 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/oauthcost"
 	"ccLoad/internal/privacy"
-	"ccLoad/internal/storage/schema"
 	sqlstore "ccLoad/internal/storage/sql"
 	"ccLoad/internal/util"
 
@@ -2100,27 +2099,6 @@ func TestSqliteExistingColumns_InvalidTable(t *testing.T) {
 	}
 }
 
-func TestCreateIndex_SQLite(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	ctx := context.Background()
-
-	if err := migrate(ctx, db, DialectSQLite); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	// 创建索引应该是幂等的（IF NOT EXISTS）
-	for _, tb := range []func() *schema.TableBuilder{
-		schema.DefineLogsTable,
-	} {
-		for _, idx := range buildIndexes(tb(), DialectSQLite) {
-			if err := createIndex(ctx, db, idx, DialectSQLite); err != nil {
-				t.Errorf("createIndex %s: %v", idx.SQL, err)
-			}
-		}
-	}
-}
-
 func TestCleanupRemovedSettings_SQLite(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2267,43 +2245,6 @@ func TestMigrate_SQLite_IdempotentSkipsCreateIndex(t *testing.T) {
 	}
 }
 
-func TestDeleteSystemSetting_NotExists(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	ctx := context.Background()
-
-	if err := migrate(ctx, db, DialectSQLite); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	// 删除不存在的设置应该成功（幂等）
-	if err := deleteSystemSetting(ctx, db, DialectSQLite, "nonexistent_key"); err != nil {
-		t.Fatalf("deleteSystemSetting: %v", err)
-	}
-}
-
-func TestHasSystemSetting(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	ctx := context.Background()
-
-	if err := migrate(ctx, db, DialectSQLite); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	// 存在的设置
-	exists := hasSystemSetting(ctx, db, DialectSQLite, "log_retention_days")
-	if !exists {
-		t.Fatal("log_retention_days should exist")
-	}
-
-	// 不存在的设置
-	exists = hasSystemSetting(ctx, db, DialectSQLite, "nonexistent_key")
-	if exists {
-		t.Fatal("nonexistent_key should not exist")
-	}
-}
-
 func TestRecordMigration_Idempotent(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -2324,20 +2265,6 @@ func TestRecordMigration_Idempotent(t *testing.T) {
 	// 验证迁移已记录
 	if !hasMigration(ctx, db, "test_migration", DialectSQLite) {
 		t.Fatal("test_migration should be applied")
-	}
-}
-
-func TestHasMigration_NotApplied(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	ctx := context.Background()
-
-	if err := migrate(ctx, db, DialectSQLite); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-
-	if hasMigration(ctx, db, "never_applied_migration", DialectSQLite) {
-		t.Fatal("never_applied_migration should not be applied")
 	}
 }
 

@@ -505,7 +505,7 @@ func TestRegistry_TranslateResponseStream_GeminiToCodex(t *testing.T) {
 	translatedReq := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
 
 	var state any
-	chunks, err := reg.TranslateResponseStream(context.Background(), protocol.Gemini, protocol.Codex, "gemini-2.5-pro", rawReq, translatedReq, []byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":5,\"totalTokenCount\":8},\"modelVersion\":\"gemini-2.5-pro\"}\n\n"), &state)
+	chunks, err := reg.TranslateResponseStream(context.Background(), protocol.Gemini, protocol.Codex, "gemini-2.5-pro", rawReq, translatedReq, []byte("data: {\"responseId\":\"resp_1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":5,\"totalTokenCount\":8},\"modelVersion\":\"gemini-2.5-pro\"}\n\n"), &state)
 	if err != nil {
 		t.Fatalf("TranslateResponseStream failed: %v", err)
 	}
@@ -535,35 +535,8 @@ func TestRegistry_TranslateResponseStream_GeminiToCodex(t *testing.T) {
 	}
 	response := mustMap(t, completed["response"])
 	usage := mustMap(t, response["usage"])
-	if completed["type"] != "response.completed" || response["status"] != "completed" || response["model"] != "gemini-2.5-pro" || mustInt(t, usage["input_tokens"]) != 3 || mustInt(t, usage["output_tokens"]) != 5 || mustInt(t, usage["total_tokens"]) != 8 {
+	if completed["type"] != "response.completed" || response["id"] != "resp_1" || response["status"] != "completed" || response["model"] != "gemini-2.5-pro" || mustInt(t, usage["input_tokens"]) != 3 || mustInt(t, usage["output_tokens"]) != 5 || mustInt(t, usage["total_tokens"]) != 8 {
 		t.Fatalf("unexpected codex done payload: %+v", completed)
-	}
-}
-
-func TestRegistry_TranslateResponseStream_GeminiToCodex_PreservesResponseID(t *testing.T) {
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	var state any
-	if _, err := reg.TranslateResponseStream(context.Background(), protocol.Gemini, protocol.Codex, "gemini-2.5-pro", nil, nil, []byte("data: {\"responseId\":\"resp_1\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":5,\"totalTokenCount\":8},\"modelVersion\":\"gemini-2.5-pro\"}\n\n"), &state); err != nil {
-		t.Fatalf("TranslateResponseStream failed: %v", err)
-	}
-
-	done, err := reg.TranslateResponseStream(context.Background(), protocol.Gemini, protocol.Codex, "gemini-2.5-pro", nil, nil, []byte("data: [DONE]\n\n"), &state)
-	if err != nil {
-		t.Fatalf("TranslateResponseStream done failed: %v", err)
-	}
-	var completed map[string]any
-	for _, event := range parseSSEEvents(t, string(bytes.Join(done, nil))) {
-		if event.Event == "response.completed" {
-			completed = event.Data
-		}
-	}
-	if completed == nil {
-		t.Fatalf("missing codex completion event: %#v", done)
-	}
-	if response := mustMap(t, completed["response"]); response["id"] != "resp_1" {
-		t.Fatalf("expected response id resp_1, got %+v", completed)
 	}
 }
 

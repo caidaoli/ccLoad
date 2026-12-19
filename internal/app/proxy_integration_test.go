@@ -13064,143 +13064,60 @@ func TestProxy_LogsThinkingEffortFromRequestAndSSEOverride(t *testing.T) {
 	}
 }
 
-func TestProxy_CodexPriorityRequestBillsFastModeWithoutResponseTier(t *testing.T) {
+/**
+ * @brief Priority 请求遇到缺省或默认响应档位时保留请求费率，显式加速档位按实际档位计费。
+ * @param t 测试上下文。
+ */
+func TestProxy_CodexPriorityRequestBilling(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		model        string
+		responseTier string
+		wantTier     string
+		multiplier   float64
+	}{
+		{"missing", "gpt-5.6", "", "priority", 2},
+		{"default", "gpt-5.6", "default", "priority", 2},
+		{"auto", "gpt-5.6-sol", "auto", "auto", 2},
+		{"ultrafast", "gpt-5.6", "ultrafast", "ultrafast", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			response := map[string]any{
+				"id": "resp-" + tc.name, "status": "completed", "model": tc.model, "output": []any{},
+				"usage": map[string]int{"input_tokens": 1000, "output_tokens": 1000, "total_tokens": 2000},
+			}
+			if tc.responseTier != "" {
+				response["service_tier"] = tc.responseTier
+			}
+			event, err := json.Marshal(map[string]any{"type": "response.completed", "response": response})
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", event)
+			}))
 
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "event: response.completed\n"+
-			`data: {"type":"response.completed","response":{"id":"resp-fast","status":"completed","model":"gpt-5.6","output":[],"usage":{"input_tokens":1000,"output_tokens":1000,"total_tokens":2000}}}`+"\n\n")
-	}))
-	defer upstream.Close()
-
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "codex-fast", models: "gpt-5.6", upstreamProtocol: util.ProtocolCodex},
-	}, map[int]string{0: upstream.URL})
-
-	w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
-		"model":        "gpt-5.6",
-		"stream":       true,
-		"service_tier": "priority",
-		"input":        "hi",
-	}, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d, want 200: %s", w.Code, w.Body.String())
-	}
-
-	entry := waitForProxyLog(t, env, "gpt-5.6")
-	if entry.ServiceTier != "priority" {
-		t.Fatalf("ServiceTier=%q, want priority", entry.ServiceTier)
-	}
-	wantCost := util.CalculateCostDetailed("gpt-5.6", 1000, 1000, 0, 0, 0) * 2
-	if !floatEquals(entry.Cost, wantCost) {
-		t.Fatalf("Cost=%v, want fast-mode cost %v", entry.Cost, wantCost)
-	}
-}
-
-func TestProxy_CodexPriorityRequestBillsFastModeDespiteUpstreamDefaultTier(t *testing.T) {
-	t.Parallel()
-
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "event: response.completed\n"+
-			`data: {"type":"response.completed","response":{"id":"resp-standard","status":"completed","model":"gpt-5.6","service_tier":"default","output":[],"usage":{"input_tokens":1000,"output_tokens":1000,"total_tokens":2000}}}`+"\n\n")
-	}))
-	defer upstream.Close()
-
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "codex-standard", models: "gpt-5.6", upstreamProtocol: util.ProtocolCodex},
-	}, map[int]string{0: upstream.URL})
-
-	w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
-		"model":        "gpt-5.6",
-		"stream":       true,
-		"service_tier": "priority",
-		"input":        "hi",
-	}, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d, want 200: %s", w.Code, w.Body.String())
-	}
-
-	entry := waitForProxyLog(t, env, "gpt-5.6")
-	if entry.ServiceTier != "priority" {
-		t.Fatalf("ServiceTier=%q, want priority", entry.ServiceTier)
-	}
-	wantCost := util.CalculateCostDetailed("gpt-5.6", 1000, 1000, 0, 0, 0) * 2
-	if !floatEquals(entry.Cost, wantCost) {
-		t.Fatalf("Cost=%v, want fast-mode cost %v", entry.Cost, wantCost)
-	}
-}
-
-func TestProxy_CodexAutoResponseChargesFastMode(t *testing.T) {
-	t.Parallel()
-
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "event: response.completed\n"+
-			`data: {"type":"response.completed","response":{"id":"resp-auto","status":"completed","model":"gpt-5.6-sol","service_tier":"auto","output":[],"usage":{"input_tokens":1000,"output_tokens":1000,"total_tokens":2000}}}`+"\n\n")
-	}))
-	defer upstream.Close()
-
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "codex-auto", models: "gpt-5.6-sol", upstreamProtocol: util.ProtocolCodex},
-	}, map[int]string{0: upstream.URL})
-
-	w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
-		"model":        "gpt-5.6-sol",
-		"stream":       true,
-		"service_tier": "priority",
-		"input":        "hi",
-	}, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d, want 200: %s", w.Code, w.Body.String())
-	}
-
-	entry := waitForProxyLog(t, env, "gpt-5.6-sol")
-	if entry.ServiceTier != "auto" {
-		t.Fatalf("ServiceTier=%q, want auto", entry.ServiceTier)
-	}
-	wantCost := util.CalculateCostDetailed("gpt-5.6-sol", 1000, 1000, 0, 0, 0) * 2
-	if !floatEquals(entry.Cost, wantCost) {
-		t.Fatalf("Cost=%v, want auto fast-mode cost %v", entry.Cost, wantCost)
-	}
-}
-
-func TestProxy_CodexUltrafastResponseChargesSixfold(t *testing.T) {
-	t.Parallel()
-
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "event: response.completed\n"+
-			`data: {"type":"response.completed","response":{"id":"resp-ultrafast","status":"completed","model":"gpt-5.6","service_tier":"ultrafast","output":[],"usage":{"input_tokens":1000,"output_tokens":1000,"total_tokens":2000}}}`+"\n\n")
-	}))
-	defer upstream.Close()
-
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "codex-ultrafast", models: "gpt-5.6", upstreamProtocol: util.ProtocolCodex},
-	}, map[int]string{0: upstream.URL})
-
-	w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
-		"model":        "gpt-5.6",
-		"stream":       true,
-		"service_tier": "priority",
-		"input":        "hi",
-	}, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d, want 200: %s", w.Code, w.Body.String())
-	}
-
-	entry := waitForProxyLog(t, env, "gpt-5.6")
-	if entry.ServiceTier != "ultrafast" {
-		t.Fatalf("ServiceTier=%q, want ultrafast", entry.ServiceTier)
-	}
-	wantCost := util.CalculateCostDetailed("gpt-5.6", 1000, 1000, 0, 0, 0) * 6
-	if !floatEquals(entry.Cost, wantCost) {
-		t.Fatalf("Cost=%v, want ultrafast cost %v", entry.Cost, wantCost)
+			env := setupProxyTestEnv(t, []testChannel{
+				{name: "codex-" + tc.name, models: tc.model, upstreamProtocol: util.ProtocolCodex},
+			}, map[int]string{0: upstream.URL})
+			w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+				"model": tc.model, "stream": true, "service_tier": "priority", "input": "hi",
+			}, nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d, want 200: %s", w.Code, w.Body.String())
+			}
+			entry := waitForProxyLog(t, env, tc.model)
+			if entry.ServiceTier != tc.wantTier {
+				t.Fatalf("ServiceTier=%q, want %q", entry.ServiceTier, tc.wantTier)
+			}
+			wantCost := util.CalculateCostDetailed(tc.model, 1000, 1000, 0, 0, 0) * tc.multiplier
+			if !floatEquals(entry.Cost, wantCost) {
+				t.Fatalf("Cost=%v, want %v", entry.Cost, wantCost)
+			}
+		})
 	}
 }
 

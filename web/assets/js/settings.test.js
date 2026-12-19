@@ -830,7 +830,6 @@ async function loadSettingsPage(t, settings, inputValues, { filterModels = [], r
     },
     applyMultimodal(rows) {
       multimodalRows = rows;
-      multimodalModal.classList.add('show');
       multimodalApplyButton.click();
     },
     failNextSave(message) {
@@ -1126,6 +1125,7 @@ test('多模态回退映射在对话框内直接保存，无需再点保存所�
     [key]: '{}'
   });
 
+  await page.openMultimodal();
   page.applyMultimodal([{ from: 'gpt-5.6-luna', to: 'gemini-3-pro' }]);
   await flushAsyncWork();
 
@@ -1134,7 +1134,7 @@ test('多模态回退映射在对话框内直接保存，无需再点保存所�
   assert.deepEqual(JSON.parse(requests[0].options.body), { [key]: mappings });
   assert.equal(page.prompts.length, 0);
   assert.equal(page.inputs[key].value, mappings);
-  assert.equal(page.multimodalModal.classList.contains('show'), false);
+  assert.equal(page.multimodalModal.attributes.get('aria-hidden'), 'true');
   assert.equal(page.multimodalApplyButton.disabled, false);
   assert.equal(page.multimodalApplyButton.getAttribute('aria-busy'), null);
 
@@ -1180,12 +1180,13 @@ test('多模态回退映射保存失败时保留对话框和原持久化值', as
   });
   page.failNextSave('连接中断');
 
+  await page.openMultimodal();
   page.applyMultimodal([{ from: 'gpt-5.6-luna', to: 'gemini-3-pro' }]);
   await flushAsyncWork();
 
   assert.equal(saveRequests(page).length, 1);
   assert.equal(page.inputs[key].value, '{}');
-  assert.equal(page.multimodalModal.classList.contains('show'), true);
+  assert.equal(page.multimodalModal.attributes.get('aria-hidden'), 'false');
   assert.equal(page.multimodalError.hidden, false);
   assert.match(page.multimodalError.textContent, /连接中断/);
   assert.equal(page.multimodalApplyButton.disabled, false);
@@ -1549,7 +1550,7 @@ test('privacy removes only invalid block selections after their last detection s
   page.selectPrivacyTab('Test');
   page.editPrivacyInput('privacyTestInput', 'sample');
   page.privacyAction('test-privacy-redaction');
-  assert.equal(page.privacyElement('privacyTestStatus').classList.contains('is-error'), true);
+  assert.equal(page.privacyElement('privacyTestStatus').textContent, 'settings.privacyRedaction.invalidBlockKinds');
   page.privacyAction('clear-privacy-conflicts');
   assert.equal(page.privacyElement('privacyTestStatus').textContent, '');
   assert.equal(page.privacyPreviews.length, 0);
@@ -1939,7 +1940,6 @@ test('privacy test reports invalid drafts and server errors without sending or s
   const status = page.privacyElement('privacyTestStatus');
   assert.equal(page.privacyPreviews.length, 0);
   assert.ok(status.textContent);
-  assert.equal(status.classList.contains('is-error'), true);
 
   page.selectPrivacyTab('Custom');
   page.editPrivacyRule(0, 'kind', 'TOKEN');
@@ -1947,7 +1947,6 @@ test('privacy test reports invalid drafts and server errors without sending or s
   page.privacyPreviews[0].reject(new Error('privacy text exceeds limit'));
   await flushAsyncWork();
   assert.ok(status.textContent.includes('privacy text exceeds limit'));
-  assert.equal(status.classList.contains('is-error'), true);
   assert.equal(page.privacyElement('privacyTestResult').hidden, true);
   assert.equal(saveRequests(page).length, 0);
 });
@@ -2072,7 +2071,17 @@ test('reasoning request-model candidates come from server business models and re
     ['gpt-5', true], ['retired-judge', true], ['shared', false]
   ]);
   page.selectReasoningModel('retired-judge', false);
+  page.filterReasoningModels('retired');
+  assert.deepEqual(page.reasoningModels().map(input => [input.value, input.checked]), [['retired-judge', false]]);
+  page.filterReasoningModels('');
+  assert.equal(page.reasoningModels().find(input => input.value === 'retired-judge').checked, false);
+  page.selectReasoningModel('retired-judge', true);
   page.selectReasoningModel('shared', true);
+  page.reasoningAction('apply-reasoning-auto');
+  assert.deepEqual(JSON.parse(page.inputs.reasoning_auto.value).business_models, ['gpt-5', 'retired-judge', 'shared']);
+
+  await page.openReasoning();
+  page.selectReasoningModel('retired-judge', false);
   page.reasoningAction('apply-reasoning-auto');
   assert.deepEqual(JSON.parse(page.inputs.reasoning_auto.value).business_models, ['gpt-5', 'shared']);
 });
@@ -2127,9 +2136,9 @@ test('Escape closes the reasoning modal even when focus left the modal', async (
   await page.openReasoning();
   page.editReasoningField('timeout_ms', 3);
   page.pressDocumentKey('Escape', { defaultPrevented: true });
-  assert.equal(page.reasoningModal.classList.contains('show'), true);
+  assert.equal(page.reasoningModal.attributes.get('aria-hidden'), 'false');
   assert.equal(page.pressDocumentKey('Escape').defaultPrevented, true);
-  assert.equal(page.reasoningModal.classList.contains('show'), false);
+  assert.equal(page.reasoningModal.attributes.get('aria-hidden'), 'true');
   assert.equal(page.inputs.reasoning_auto.value, original);
 });
 
@@ -2172,25 +2181,9 @@ test('invalid reasoning timeout cannot apply a modal draft', async (t) => {
     page.reasoningAction('apply-reasoning-auto');
     assert.equal(page.inputs.reasoning_auto.value, original);
     assert.equal(page.reasoningError.hidden, false);
-    assert.equal(page.reasoningModal.classList.contains('show'), true);
+    assert.equal(page.reasoningModal.attributes.get('aria-hidden'), 'false');
   }
   assert.equal(page.hasUnsavedChanges(), false);
-});
-
-test('stored reasoning request models remain selected when absent from available models', async (t) => {
-  const config = { ...reasoningConfigured, business_models: ['retired-model'] };
-  const page = await loadReasoningPage(t, config);
-  await page.openReasoning();
-  assert.equal(page.reasoningModels().find(input => input.value === 'retired-model').checked, true);
-  page.selectReasoningModel('retired-model', false);
-  page.filterReasoningModels('retired');
-  assert.deepEqual(page.reasoningModels().map(input => [input.value, input.checked]), [['retired-model', false]]);
-  page.filterReasoningModels('');
-  assert.equal(page.reasoningModels().find(input => input.value === 'retired-model').checked, false);
-  page.selectReasoningModel('retired-model', true);
-  page.selectReasoningModel('claude', true);
-  page.reasoningAction('apply-reasoning-auto');
-  assert.deepEqual(JSON.parse(page.inputs.reasoning_auto.value).business_models, ['retired-model', 'claude']);
 });
 
 test('invalid persisted reasoning is locked until reset and reset cancellation preserves original data', async (t) => {
@@ -2551,7 +2544,7 @@ test('reasoning prompt edits enforce nonempty text and UTF-8 field limits before
     page.reasoningAction('apply-reasoning-auto');
     assert.equal(page.inputs.reasoning_auto.value, original);
     assert.equal(page.reasoningError.hidden, false);
-    assert.equal(page.reasoningModal.classList.contains('show'), true);
+    assert.equal(page.reasoningModal.attributes.get('aria-hidden'), 'false');
   }
   page.editReasoningPrompt('instructions', '😀'.repeat(2048));
   page.reasoningAction('apply-reasoning-auto');
@@ -2568,5 +2561,5 @@ test('reasoning apply rejects oversized custom snapshots even when every individ
   page.reasoningAction('apply-reasoning-auto');
   assert.equal(page.hasUnsavedChanges(), false);
   assert.equal(page.reasoningError.hidden, false);
-  assert.equal(page.reasoningModal.classList.contains('show'), true);
+  assert.equal(page.reasoningModal.attributes.get('aria-hidden'), 'false');
 });

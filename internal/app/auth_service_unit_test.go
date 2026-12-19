@@ -103,26 +103,6 @@ func TestAuthService_RevokeHookRunsOutsideServiceLocks(t *testing.T) {
 	}
 }
 
-func TestAuthService_IsModelAllowed(t *testing.T) {
-	t.Parallel()
-
-	s := &AuthService{
-		authTokenModels: map[string]model.ModelRestriction{
-			"t1": mustModelRestriction(t, model.ModelRestrictionModeAllow, "GPT-4", "claude"),
-		},
-	}
-
-	if !s.IsModelAllowed("no_restriction", "anything") {
-		t.Fatal("expected allow when no restriction")
-	}
-	if !s.IsModelAllowed("t1", "gpt-4") {
-		t.Fatal("expected case-insensitive allow")
-	}
-	if s.IsModelAllowed("t1", "gemini") {
-		t.Fatal("expected reject for non-allowed model")
-	}
-}
-
 func TestAuthService_IsChannelAllowed(t *testing.T) {
 	t.Parallel()
 

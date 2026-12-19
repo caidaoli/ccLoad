@@ -154,28 +154,6 @@ func TestSyncManager_RestoreOnStartup_RestoresOAuthQuotaLedger(t *testing.T) {
 	}
 }
 
-func TestSyncManager_RestoreOnStartup_EmptyMySQL(t *testing.T) {
-	t.Parallel()
-	// 模拟空的 MySQL（无数据需要恢复）
-	mysql := createTestSQLiteStore(t)
-	sqlite := createTestSQLiteStore(t)
-	defer func() {
-		_ = mysql.Close()
-		_ = sqlite.Close()
-	}()
-
-	sm := NewSyncManager(mysql, sqlite)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// 空数据库恢复应该成功
-	err := sm.RestoreOnStartup(ctx, 7)
-	if err != nil {
-		t.Fatalf("RestoreOnStartup 失败: %v", err)
-	}
-}
-
 func TestSyncManager_RestoreOnStartup_EmptySourceClearsStaleReplica(t *testing.T) {
 	t.Parallel()
 	source := createTestSQLiteStore(t)
@@ -207,7 +185,7 @@ func TestSyncManager_RestoreOnStartup_EmptySourceClearsStaleReplica(t *testing.T
 		t.Fatalf("create stale replica auth token: %v", err)
 	}
 
-	if err := NewSyncManager(source, target).RestoreOnStartup(ctx, 0); err != nil {
+	if err := NewSyncManager(source, target).RestoreOnStartup(ctx, 7); err != nil {
 		t.Fatalf("restore empty source: %v", err)
 	}
 	configs, err := target.ListConfigs(ctx)

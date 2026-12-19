@@ -2168,20 +2168,33 @@ test('OAuth credential import polls a background job, recovers from network erro
   }
 });
 
-test('manual Codex credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { access_token: 'at-new' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  });
-
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/codex-credential/refresh',
-    options: { method: 'POST' }
-  });
-  await assert.rejects(() => refreshOAuthCredential(0, async () => response), /saved Codex channel/);
+test('manual OAuth credential refresh targets the saved channel for each provider', async () => {
+  const providers = [
+    { authType: undefined, provider: 'codex', label: 'Codex' },
+    { authType: 'antigravity_oauth', provider: 'antigravity', label: 'Antigravity' },
+    { authType: 'anthropic_oauth', provider: 'anthropic', label: 'Anthropic' },
+    { authType: 'cursor_oauth', provider: 'cursor', label: 'Cursor' },
+    { authType: 'xai_oauth', provider: 'xai', label: 'xAI' },
+    { authType: 'zai_oauth', provider: 'zai', label: 'Z.ai' },
+    { authType: 'codebuddy_oauth', provider: 'codebuddy', label: 'CodeBuddy' }
+  ];
+  for (const { authType, provider, label } of providers) {
+    const response = { oauth_credential: { api_key: 'test-key', access_token: 'test-access', refresh_token: 'test-refresh' } };
+    const requests = [];
+    const fetcher = async (url, options) => {
+      requests.push({ url, options });
+      return response;
+    };
+    assert.deepEqual(await refreshOAuthCredential(42, fetcher, authType), response, label);
+    assert.deepEqual(requests, [{
+      url: `/admin/channels/42/${provider}-credential/refresh`,
+      options: { method: 'POST' }
+    }], label);
+    await assert.rejects(() => refreshOAuthCredential(0, fetcher, authType), {
+      message: `A saved ${label} channel is required`
+    });
+    assert.equal(requests.length, 1, label);
+  }
 });
 
 test('credential refresh succeeds in an editor without the channels list', async () => {
@@ -2287,99 +2300,6 @@ test('credential refresh writes a masked synthetic key row and keeps the cost mu
       else delete global[name];
     }
   }
-});
-
-test('manual Antigravity credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { access_token: 'gravity-at' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  }, 'antigravity_oauth');
-
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/antigravity-credential/refresh',
-    options: { method: 'POST' }
-  });
-});
-
-test('manual Anthropic credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { access_token: 'anthropic-at' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  }, 'anthropic_oauth');
-
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/anthropic-credential/refresh',
-    options: { method: 'POST' }
-  });
-});
-
-test('manual Cursor credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { access_token: 'cursor-at' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  }, 'cursor_oauth');
-
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/cursor-credential/refresh',
-    options: { method: 'POST' }
-  });
-  await assert.rejects(() => refreshOAuthCredential(0, async () => response, 'cursor_oauth'), /saved Cursor channel/);
-});
-
-test('manual xAI credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { access_token: 'xai-at' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  }, 'xai_oauth');
-
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/xai-credential/refresh',
-    options: { method: 'POST' }
-  });
-  await assert.rejects(() => refreshOAuthCredential(0, async () => response, 'xai_oauth'), /saved xAI channel/);
-});
-
-test('manual Z.ai credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { api_key: 'zai-key' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  }, 'zai_oauth');
-
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/zai-credential/refresh',
-    options: { method: 'POST' }
-  });
-  await assert.rejects(() => refreshOAuthCredential(0, async () => response, 'zai_oauth'), /saved Z.ai channel/);
-});
-
-test('manual CodeBuddy credential refresh targets the saved channel', async () => {
-  let captured;
-  const response = { oauth_credential: { access_token: 'codebuddy-access', refresh_token: 'rotated-refresh' } };
-  const result = await refreshOAuthCredential(42, async (url, options) => {
-    captured = { url, options };
-    return response;
-  }, 'codebuddy_oauth');
-  assert.equal(result, response);
-  assert.deepEqual(captured, {
-    url: '/admin/channels/42/codebuddy-credential/refresh',
-    options: { method: 'POST' }
-  });
-  await assert.rejects(() => refreshOAuthCredential(0, async () => response, 'codebuddy_oauth'), /saved CodeBuddy channel/);
 });
 
 test('manual credential refresh rejects unsupported auth types', async () => {

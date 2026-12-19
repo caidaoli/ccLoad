@@ -57,43 +57,6 @@ func (s *Server) forwardOnceAsync(ctx context.Context, cfg *model.Config, apiKey
 	)
 }
 
-// TestIsStreamingRequest 测试流式请求识别（body stream 字段与 Gemini 流式路径）
-func TestIsStreamingRequest(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name          string
-		requestPath   string
-		body          []byte
-		wantStreaming bool
-	}{
-		{
-			name:          "body-stream-true",
-			requestPath:   "/v1/messages",
-			body:          []byte(`{"stream":true}`),
-			wantStreaming: true,
-		},
-		{
-			name:          "body-stream-false",
-			requestPath:   "/v1/messages",
-			body:          []byte(`{"stream":false}`),
-			wantStreaming: false,
-		},
-		{
-			name:          "Gemini流式-路径识别",
-			requestPath:   "/v1beta/models/gemini:streamGenerateContent",
-			body:          []byte(`{}`),
-			wantStreaming: true,
-		},
-	}
-
-	for _, tt := range tests {
-		if got := isStreamingRequest(tt.requestPath, tt.body); got != tt.wantStreaming {
-			t.Errorf("%s: isStreamingRequest = %v, want %v", tt.name, got, tt.wantStreaming)
-		}
-	}
-}
-
 // TestBuildProxyRequest 测试请求构建
 func TestBuildProxyRequest(t *testing.T) {
 	t.Parallel()

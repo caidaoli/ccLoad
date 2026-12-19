@@ -254,43 +254,6 @@ test('single and batch model deletion use the same Key scope reconciliation', ()
   }
 });
 
-test('model discovery preserves duplicate Key rows for exact scope mapping', () => {
-  assert.deepEqual(selectModelFetchKeyEntries([
-    { api_key: 'same-key' },
-    { api_key: 'same-key' }
-  ], []), [
-    { keyIndex: 0, apiKey: 'same-key' },
-    { keyIndex: 1, apiKey: 'same-key' }
-  ]);
-  assert.equal(countConfiguredInlineKeys([{ api_key: 'same-key' }, { api_key: 'same-key' }]), 2);
-});
-
-test('model fetch selection excludes scope-auto-disabled Keys unless allowed', () => {
-  const rows = [
-    { api_key: 'sk-manual-off' },
-    { api_key: 'sk-scope-empty', model_scope_empty: true },
-    { api_key: 'sk-normal' }
-  ];
-  const states = [
-    { key_index: 0, disabled: true },
-    { key_index: 1, disabled: true },
-    { key_index: 2, disabled: false }
-  ];
-  assert.deepEqual(selectModelFetchKeyEntries(rows, states, true), [
-    { keyIndex: 2, apiKey: 'sk-normal' }
-  ]);
-  assert.deepEqual(selectModelFetchKeyEntries(rows, states, true, true), [
-    { keyIndex: 2, apiKey: 'sk-normal' },
-    { keyIndex: 1, apiKey: 'sk-scope-empty' }
-  ]);
-  assert.deepEqual(selectModelFetchKeyEntries([
-    { api_key: 'sk-scope-empty', model_scope_empty: true }
-  ], [], false), []);
-  assert.deepEqual(selectModelFetchKeyEntries([
-    { api_key: 'sk-scope-empty', model_scope_empty: true }
-  ], [{ key_index: 0, disabled: false }], false), []);
-});
-
 test('directly enabling a scope-auto-disabled Key clears the stale editor marker', async () => {
   const calls = [];
   const notifications = [];
@@ -369,18 +332,26 @@ test('manually disabling a scope-auto-disabled Key clears the stale editor marke
   }
 });
 
-test('fetchModelsFromAPI includes scope-auto-disabled keys for discovery', async () => {
+test('model fetch excludes empty scopes by default even without a disabled flag', () => {
+  const rows = [{ api_key: 'scope-empty-key', model_scope_empty: true }];
+  assert.deepEqual(selectModelFetchKeyEntries(rows, []), []);
+  assert.deepEqual(selectModelFetchKeyEntries(rows, [{ key_index: 0, disabled: false }]), []);
+});
+
+test('fetchModelsFromAPI includes scope-auto-disabled keys and preserves duplicate Key rows', async () => {
   let requestBody;
   const restore = installFetchModelsGlobals({
     rows: [
       { api_key: 'scope-empty-key', model_scope_empty: true },
       { api_key: 'manual-off-key' },
+      { api_key: 'enabled-key' },
       { api_key: 'enabled-key' }
     ],
     states: [
       { key_index: 0, disabled: true },
       { key_index: 1, disabled: true },
-      { key_index: 2, disabled: false }
+      { key_index: 2, disabled: false },
+      { key_index: 3, disabled: false }
     ],
     onFetch: async (_url, options) => {
       requestBody = JSON.parse(options.body);
@@ -395,7 +366,7 @@ test('fetchModelsFromAPI includes scope-auto-disabled keys for discovery', async
     restore();
   }
 
-  assert.deepEqual(requestBody.api_keys, ['enabled-key', 'scope-empty-key']);
+  assert.deepEqual(requestBody.api_keys, ['enabled-key', 'enabled-key', 'scope-empty-key']);
   assert.equal(requestBody.per_key, true);
 });
 
@@ -2589,9 +2560,10 @@ test('fetchModelsFromAPI uses the earliest recovery key when all enabled keys ar
   assert.deepEqual(requestBody.urls, [{ url: 'https://upstream.test', exact: false, protocols: ['openai'] }]);
 });
 
-test('per-Key discovery proposals map out-of-order results back to original Key rows', () => {
+test('per-Key discovery maps out-of-order results from compact request indices to the original Key rows', () => {
   const { proposeFetchedKeyModelScopes } = loadChannelsModals();
   const result = proposeFetchedKeyModelScopes([
+    { api_key: 'sk-disabled', allowed_models: ['old'] },
     { api_key: 'sk-a', note: '', allowed_models: [] },
     { api_key: 'sk-b', note: '', allowed_models: [] }
   ], [
@@ -2602,16 +2574,18 @@ test('per-Key discovery proposals map out-of-order results back to original Key 
     { key_index: 1, models: [{ model: 'upstream-b' }, { model: 'common' }] },
     { key_index: 0, models: [{ model: 'upstream-a' }, { model: 'common' }] }
   ], [
-    { keyIndex: 0, apiKey: 'sk-a' },
-    { keyIndex: 1, apiKey: 'sk-b' }
+    { keyIndex: 1, apiKey: 'sk-a' },
+    { keyIndex: 2, apiKey: 'sk-b' }
   ]);
 
   assert.equal(result.changedCount, 2);
   assert.equal(result.matchedCount, 2);
   assert.equal(result.unmatchedCount, 0);
   assert.equal(result.complete, true);
-  assert.deepEqual(result.rows.map(row => row.model_scope_auto), [true, true]);
-  assert.deepEqual(result.rows.map(row => row.allowed_models), [
+  assert.deepEqual(result.rows[0], { api_key: 'sk-disabled', allowed_models: ['old'] });
+  assert.deepEqual(result.rows.slice(1).map(row => row.model_scope_auto), [true, true]);
+  assert.deepEqual(result.rows.slice(1).map(row => row.model_scope_empty), [undefined, undefined]);
+  assert.deepEqual(result.rows.slice(1).map(row => row.allowed_models), [
     ['logical-a', 'common'],
     ['common', 'logical-b']
   ]);
@@ -2775,33 +2749,6 @@ test('per-Key discovery marks a successful Key with no matching model as empty',
   assert.deepEqual(result.rows[0], {
     api_key: 'sk-a', note: '', allowed_models: [], model_scope_empty: true, model_scope_auto: true
   });
-});
-
-test('per-Key discovery maps compact request indices to original Key rows', () => {
-  const { proposeFetchedKeyModelScopes } = loadChannelsModals();
-  const result = proposeFetchedKeyModelScopes([
-    { api_key: 'sk-disabled', allowed_models: ['old'] },
-    { api_key: 'sk-a', allowed_models: [] },
-    { api_key: 'sk-b', allowed_models: [] }
-  ], [
-    { model: 'a' }, { model: 'b' }
-  ], [
-    { key_index: 1, models: [{ model: 'b' }] },
-    { key_index: 0, models: [{ model: 'a' }] }
-  ], [
-    { keyIndex: 1, apiKey: 'sk-a' },
-    { keyIndex: 2, apiKey: 'sk-b' }
-  ]);
-
-  assert.deepEqual(result.rows.map(row => ({
-    api_key: row.api_key,
-    allowed_models: row.allowed_models,
-    model_scope_empty: row.model_scope_empty
-  })), [
-    { api_key: 'sk-disabled', allowed_models: ['old'], model_scope_empty: undefined },
-    { api_key: 'sk-a', allowed_models: ['a'], model_scope_empty: undefined },
-    { api_key: 'sk-b', allowed_models: ['b'], model_scope_empty: undefined }
-  ]);
 });
 
 test('per-Key discovery keeps final targets separate for chained variants', () => {

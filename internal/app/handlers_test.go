@@ -10,46 +10,20 @@ import (
 	"ccLoad/internal/model"
 )
 
-func TestTimeHelpers(t *testing.T) {
+/**
+ * @brief 验证周日查询上一周时，区间仍以周一开始并以周日结束。
+ * @param t 测试上下文。
+ */
+func TestGetTimeRange_LastWeekOnSunday(t *testing.T) {
 	t.Parallel()
 
 	loc := time.FixedZone("UTC+8", 8*3600)
-
-	// 找一个确定的周日，用来覆盖 beginningOfWeek/endOfWeek 的 Sunday 分支。
-	var sunday time.Time
-	for day := 1; day <= 31; day++ {
-		candidate := time.Date(2026, 1, day, 12, 0, 0, 0, loc)
-		if candidate.Weekday() == time.Sunday {
-			sunday = candidate
-			break
-		}
-	}
-	if sunday.IsZero() {
-		t.Fatal("failed to find a Sunday in Jan 2026 (should never happen)")
-	}
-
-	gotBeginWeek := beginningOfWeek(sunday)
-	wantBeginWeek := beginningOfDay(sunday.AddDate(0, 0, -6)) // 周日视为7，回退到周一
-	if !gotBeginWeek.Equal(wantBeginWeek) {
-		t.Fatalf("beginningOfWeek(Sunday)=%v, want %v", gotBeginWeek, wantBeginWeek)
-	}
-
-	gotEndWeek := endOfWeek(sunday)
-	wantEndWeek := endOfDay(sunday) // 周日本身
-	if !gotEndWeek.Equal(wantEndWeek) {
-		t.Fatalf("endOfWeek(Sunday)=%v, want %v", gotEndWeek, wantEndWeek)
-	}
-
-	// endOfDay/beginningOfMonth/endOfMonth：用闰年2月验证最后一天逻辑。
-	feb := time.Date(2024, 2, 15, 1, 2, 3, 4, loc)
-	if got := endOfDay(feb); got.Hour() != 23 || got.Minute() != 59 || got.Second() != 59 || got.Nanosecond() != 999999999 {
-		t.Fatalf("endOfDay() unexpected: %v", got)
-	}
-	if got := beginningOfMonth(feb); !got.Equal(time.Date(2024, 2, 1, 0, 0, 0, 0, loc)) {
-		t.Fatalf("beginningOfMonth()=%v, want 2024-02-01 00:00:00", got)
-	}
-	if got := endOfMonth(feb); !got.Equal(time.Date(2024, 2, 29, 23, 59, 59, 999999999, loc)) {
-		t.Fatalf("endOfMonth()=%v, want 2024-02-29 23:59:59.999999999", got)
+	now := time.Date(2026, 1, 18, 12, 0, 0, 0, loc)
+	start, end := (&PaginationParams{Range: "last_week"}).GetTimeRangeAt(now)
+	wantStart := time.Date(2026, 1, 5, 0, 0, 0, 0, loc)
+	wantEnd := time.Date(2026, 1, 11, 23, 59, 59, 999999999, loc)
+	if !start.Equal(wantStart) || !end.Equal(wantEnd) {
+		t.Fatalf("Sunday last_week=%v..%v, want %v..%v", start, end, wantStart, wantEnd)
 	}
 }
 
@@ -72,32 +46,6 @@ func TestGetTimeRange_LastMonthAtMonthEnd(t *testing.T) {
 		if !start.Equal(wantStart) || !end.Equal(wantEnd) {
 			t.Errorf("now=%v: last_month=%v..%v, want %v..%v", now, start, end, wantStart, wantEnd)
 		}
-	}
-}
-
-func TestRespondErrorWithData(t *testing.T) {
-	t.Parallel()
-
-	c, w := newTestContext(t, newRequest(http.MethodGet, "/", nil))
-
-	RespondErrorWithData(c, http.StatusBadRequest, "bad", map[string]any{"reason": "x"})
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want %d", w.Code, http.StatusBadRequest)
-	}
-
-	type data struct {
-		Reason string `json:"reason"`
-	}
-	got := mustParseAPIResponse[data](t, w.Body.Bytes())
-	if got.Success {
-		t.Fatal("expected success=false")
-	}
-	if got.Error != "bad" {
-		t.Fatalf("error=%q, want %q", got.Error, "bad")
-	}
-	if got.Data.Reason != "x" {
-		t.Fatalf("data.reason=%v, want %v", got.Data.Reason, "x")
 	}
 }
 

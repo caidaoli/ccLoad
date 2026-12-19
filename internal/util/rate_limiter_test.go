@@ -69,76 +69,46 @@ func TestAllowAttempt_Lockout(t *testing.T) {
 	}
 }
 
-// TestRecordSuccess 测试成功登录后重置
+/**
+ * @brief 成功登录会清除尝试次数和锁定时间，并允许再次尝试。
+ * @param t 测试上下文
+ */
 func TestRecordSuccess(t *testing.T) {
-	limiter := NewLoginRateLimiter()
-	defer limiter.Stop()
+	for _, tc := range []struct {
+		name     string
+		attempts int
+		locked   bool
+	}{
+		{"before lockout", 3, false},
+		{"after lockout", 6, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limiter := NewLoginRateLimiter()
+			defer limiter.Stop()
+			const ip = "192.168.1.6"
+			for range tc.attempts {
+				limiter.AllowAttempt(ip)
+			}
+			if count := limiter.GetAttemptCount(ip); count != tc.attempts {
+				t.Fatalf("登录尝试次数为%d，期望%d", count, tc.attempts)
+			}
+			if locked := limiter.GetLockoutTime(ip) > 0; locked != tc.locked {
+				t.Fatalf("是否锁定为%v，期望%v", locked, tc.locked)
+			}
 
-	ip := "192.168.1.5"
+			limiter.RecordSuccess(ip)
 
-	// 尝试3次
-	for i := 1; i <= 3; i++ {
-		limiter.AllowAttempt(ip)
+			if count := limiter.GetAttemptCount(ip); count != 0 {
+				t.Errorf("成功登录后计数应重置为0，实际%d", count)
+			}
+			if lockoutTime := limiter.GetLockoutTime(ip); lockoutTime != 0 {
+				t.Errorf("成功登录后锁定应解除，实际剩余%d秒", lockoutTime)
+			}
+			if !limiter.AllowAttempt(ip) {
+				t.Error("成功登录后应该允许新的尝试")
+			}
+		})
 	}
-
-	// 验证计数
-	count := limiter.GetAttemptCount(ip)
-	if count != 3 {
-		t.Errorf("3次尝试后计数应为3，实际%d", count)
-	}
-
-	// 记录成功登录
-	limiter.RecordSuccess(ip)
-
-	// 验证计数已重置
-	count = limiter.GetAttemptCount(ip)
-	if count != 0 {
-		t.Errorf("成功登录后计数应重置为0，实际%d", count)
-	}
-
-	// 验证锁定时间已清除
-	lockoutTime := limiter.GetLockoutTime(ip)
-	if lockoutTime != 0 {
-		t.Errorf("成功登录后锁定时间应为0，实际%d秒", lockoutTime)
-	}
-
-	t.Logf("[INFO] 成功登录重置正确：计数从3重置为0，锁定时间清除")
-}
-
-// TestRecordSuccess_AfterLockout 测试锁定后成功登录重置
-func TestRecordSuccess_AfterLockout(t *testing.T) {
-	limiter := NewLoginRateLimiter()
-	defer limiter.Stop()
-
-	ip := "192.168.1.6"
-
-	// 触发锁定
-	for i := 1; i <= 6; i++ {
-		limiter.AllowAttempt(ip)
-	}
-
-	// 验证已锁定
-	lockoutTime := limiter.GetLockoutTime(ip)
-	if lockoutTime <= 0 {
-		t.Error("应该处于锁定状态")
-	}
-
-	// 记录成功登录（例如：管理员解锁或使用其他验证方式）
-	limiter.RecordSuccess(ip)
-
-	// 验证锁定已解除
-	lockoutTime = limiter.GetLockoutTime(ip)
-	if lockoutTime != 0 {
-		t.Errorf("成功登录后锁定应解除，实际剩余%d秒", lockoutTime)
-	}
-
-	// 验证可以再次尝试
-	allowed := limiter.AllowAttempt(ip)
-	if !allowed {
-		t.Error("成功登录后应该允许新的尝试")
-	}
-
-	t.Logf("[INFO] 锁定后成功登录重置正确：锁定解除，可以重新尝试")
 }
 
 // TestConcurrentAccess 测试并发访问

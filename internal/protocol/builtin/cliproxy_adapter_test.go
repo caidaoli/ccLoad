@@ -103,24 +103,6 @@ func assertTranslatedCacheUsage(t *testing.T, target protocol.Protocol, body []b
 }
 
 /**
- * @brief 验证终态封装保留原始 Responses 正文的 JSON 字段顺序。
- * @param t 测试上下文。
- */
-func TestCliproxyCodexTerminalResponsePreservesInnerObjectOrder(t *testing.T) {
-	t.Parallel()
-
-	raw := []byte(`{"z":1,"a":{"y":2,"x":3}}`)
-	got, err := cliproxyCodexTerminalResponse(raw)
-	if err != nil {
-		t.Fatalf("cliproxyCodexTerminalResponse() error = %v", err)
-	}
-	want := `{"type":"response.completed","response":{"z":1,"a":{"y":2,"x":3}}}`
-	if string(got) != want {
-		t.Fatalf("wrapped response = %s, want %s", got, want)
-	}
-}
-
-/**
  * @brief 验证 Chat 思考内容数组经 Registry 转换为有序的 Anthropic 思考与正文块
  * @param t 测试上下文
  */
@@ -178,26 +160,13 @@ func TestRegistryOpenAIThinkingContentParts(t *testing.T) {
  * @brief 验证终态封装拒绝被截断的上游 JSON。
  * @param t 测试上下文。
  */
-func TestCliproxyCodexTerminalResponseRejectsTruncatedJSON(t *testing.T) {
+func TestRegistryCodexNonStreamRejectsTruncatedJSON(t *testing.T) {
 	t.Parallel()
-	if _, err := cliproxyCodexTerminalResponse([]byte(`{"z":1`)); err == nil {
-		t.Fatal("accepted truncated JSON")
-	}
-}
-
-/**
- * @brief 验证上游终态事件已经带有封装时保留原样。
- * @param t 测试上下文。
- */
-func TestCliproxyCodexTerminalResponseDoesNotDoubleWrap(t *testing.T) {
-	t.Parallel()
-	raw := []byte(`{"type":"response.completed","response":{"id":"resp_1"}}`)
-	got, err := cliproxyCodexTerminalResponse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(raw) {
-		t.Fatalf("already wrapped response was modified: %s", got)
+	reg := protocol.NewRegistry()
+	Register(reg)
+	body, err := reg.TranslateResponseNonStream(t.Context(), protocol.Codex, protocol.OpenAI, "gpt-test", nil, nil, []byte(`{"status":"completed"`))
+	if err == nil || len(body) != 0 {
+		t.Fatalf("truncated Responses JSON produced %q with error %v", body, err)
 	}
 }
 

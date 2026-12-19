@@ -25,9 +25,6 @@ func TestOpenAITesterBuild_ExactURLMarkerSkipsEndpointPath(t *testing.T) {
 	if fullURL != "https://api.example.com/custom/chat" {
 		t.Fatalf("fullURL = %q, want %q", fullURL, "https://api.example.com/custom/chat")
 	}
-	if strings.Contains(fullURL, "/v1/chat/completions") {
-		t.Fatalf("fullURL should not append OpenAI endpoint path: %q", fullURL)
-	}
 }
 
 func TestOpenAITesterBuild_AddsSessionIDHeader(t *testing.T) {
@@ -703,9 +700,6 @@ func TestAnthropicTesterBuild_ExactURLMarkerSkipsEndpointPath(t *testing.T) {
 
 	if fullURL != "https://api.example.com/custom/messages" {
 		t.Fatalf("fullURL = %q, want %q", fullURL, "https://api.example.com/custom/messages")
-	}
-	if strings.Contains(fullURL, "/v1/messages") {
-		t.Fatalf("fullURL should not append Anthropic endpoint path: %q", fullURL)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,67 @@ import (
 
 func newJSONTime(t time.Time) model.JSONTime {
 	return model.JSONTime{Time: t}
+}
+
+/**
+ * @brief 日志列表和总数使用相同的来源筛选，检测筛选包含三类检测日志。
+ * @param t 测试上下文
+ */
+func TestLog_ListRangeWithCountFiltersSources(t *testing.T) {
+	t.Parallel()
+
+	store := newTestStore(t)
+	ctx := context.Background()
+	channelID := createTestChannel(t, ctx, store, "log-source-channel")
+	now := time.Now()
+	for _, source := range []string{
+		model.LogSourceProxy,
+		model.LogSourceScheduledCheck,
+		model.LogSourceManualTest,
+		model.LogSourceManualChat,
+		model.LogSourceCheckin,
+	} {
+		entry := &model.LogEntry{
+			Time:       newJSONTime(now),
+			ChannelID:  channelID,
+			Model:      "gpt-4o",
+			StatusCode: 200,
+			LogSource:  source,
+		}
+		if err := store.AddLog(ctx, entry); err != nil {
+			t.Fatalf("add %s log: %v", source, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		filter *model.LogFilter
+		want   []string
+	}{
+		{"nil filter", nil, []string{model.LogSourceProxy}},
+		{"empty filter", &model.LogFilter{}, []string{model.LogSourceProxy}},
+		{"scheduled check", &model.LogFilter{LogSource: model.LogSourceScheduledCheck}, []string{model.LogSourceScheduledCheck}},
+		{"checkin", &model.LogFilter{LogSource: model.LogSourceCheckin}, []string{model.LogSourceCheckin}},
+		{"detection", &model.LogFilter{LogSource: model.LogSourceDetection}, []string{
+			model.LogSourceScheduledCheck, model.LogSourceManualTest, model.LogSourceManualChat,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs, total, err := store.ListLogsRangeWithCount(ctx, now.Add(-time.Minute), now.Add(time.Minute), 10, 0, tc.filter)
+			if err != nil {
+				t.Fatalf("list logs: %v", err)
+			}
+			got := make([]string, 0, len(logs))
+			for _, entry := range logs {
+				got = append(got, entry.LogSource)
+			}
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) || total != len(tc.want) {
+				t.Fatalf("log sources = %v, total = %d, want %v, %d", got, total, tc.want, len(tc.want))
+			}
+		})
+	}
 }
 
 func TestLog_AddAndList(t *testing.T) {

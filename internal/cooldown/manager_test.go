@@ -14,47 +14,30 @@ import (
 	"ccLoad/internal/util"
 )
 
-// TestHandleError_ClientError 测试客户端错误处理（不冷却）
+/**
+ * @brief 406 应直接返回客户端，渠道仍然可用。
+ * @param t 测试上下文。
+ */
 func TestHandleError_ClientError(t *testing.T) {
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
-	manager := NewManager(store)
 	ctx := context.Background()
-
-	// 创建测试渠道
 	cfg := createTestChannel(t, store, "test-client-error")
 
-	testCases := []struct {
-		name       string
-		statusCode int
-		errorBody  []byte
-	}{
-		{"406不可接受", 406, []byte(`{"error":"not acceptable"}`)},
-		// 注意：405/404 已改为渠道级错误（上游endpoint配置问题）
-		// 400 是模型级错误，不属于客户端直返错误。
+	action := NewManager(store).HandleError(ctx, ErrorInput{
+		ChannelID:  cfg.ID,
+		StatusCode: http.StatusNotAcceptable,
+		ErrorBody:  []byte(`{"error":"not acceptable"}`),
+	})
+	if action != ActionReturnClient {
+		t.Errorf("action=%v, want ActionReturnClient", action)
 	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			action := manager.HandleError(ctx, ErrorInput{
-				ChannelID:      cfg.ID,
-				KeyIndex:       0,
-				StatusCode:     tc.statusCode,
-				ErrorBody:      tc.errorBody,
-				IsNetworkError: false,
-				Headers:        nil,
-			})
-
-			if action != ActionReturnClient {
-				t.Errorf("Expected ActionReturnClient for %d, got %v", tc.statusCode, action)
-			}
-
-			// 验证未冷却
-			channelCfg, _ := store.GetConfig(ctx, cfg.ID)
-			if channelCfg.CooldownUntil > 0 {
-				t.Errorf("Client error should not trigger cooldown")
-			}
-		})
+	channel, err := store.GetConfig(ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if channel.CooldownUntil > 0 {
+		t.Error("client error should not trigger cooldown")
 	}
 }
 
@@ -538,237 +521,68 @@ func TestHandleError_ModelCooldownUsesExponentialBackoff(t *testing.T) {
 	assertCooldown(503, 4*time.Minute)
 }
 
-func TestHandleError_HTTP400CoolsOnlyCurrentModel(t *testing.T) {
+/**
+ * @brief 上游请求错误、服务错误和断流只冷却出错模型，保留同渠道的其他模型。
+ * @param t 测试上下文。
+ */
+func TestHandleError_CoolsOnlyCurrentModel(t *testing.T) {
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
 	manager := NewManager(store)
 	ctx := context.Background()
 
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:     "test-http-400-model-scope",
-		URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority: 10,
-		Enabled:  true,
-		ModelEntries: []model.ModelEntry{
-			{Model: "model-a"},
-			{Model: "model-b"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create config: %v", err)
+	type testCase struct {
+		name  string
+		input ErrorInput
 	}
-
-	action := manager.HandleError(ctx, ErrorInput{
-		ChannelID:  cfg.ID,
-		Model:      "model-a",
-		KeyIndex:   0,
-		StatusCode: 400,
-		ErrorBody:  []byte(`{"error":{"message":"invalid request"}}`),
-	})
-
-	if action != ActionRetryModel {
-		t.Fatalf("action=%v, want ActionRetryModel", action)
+	tests := []testCase{
+		{"http_400", ErrorInput{StatusCode: 400, ErrorBody: []byte(`{"error":{"message":"invalid request"}}`)}},
+		{"http_413", ErrorInput{StatusCode: 413, ErrorBody: []byte(`{"code":"RequestTooLarge","message":"Request body size exceeds maximum allowed size"}`)}},
+		{"upstream_499", ErrorInput{StatusCode: 499, ErrorBody: []byte(`{"error":"client closed request"}`)}},
+		{"sse_overloaded", ErrorInput{StatusCode: util.StatusSSEError, ErrorBody: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"service overloaded"}}`)}},
+		{"first_byte_timeout", ErrorInput{StatusCode: util.StatusFirstByteTimeout, IsNetworkError: true}},
+		{"stream_incomplete", ErrorInput{StatusCode: util.StatusStreamIncomplete}},
+		{"connection_reset", ErrorInput{StatusCode: 502, IsNetworkError: true, ModelScoped: true}},
 	}
-	until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
-	if !exists || !until.After(time.Now()) {
-		t.Fatalf("model-a should be cooled, until=%v exists=%v", until, exists)
-	}
-	channelCfg, err := store.GetConfig(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("get config: %v", err)
-	}
-	if channelCfg.IsCoolingDown(time.Now()) {
-		t.Fatal("HTTP 400 must not cool the whole channel while another model is available")
-	}
-}
-
-func TestHandleError_HTTP413CoolsOnlyCurrentModel(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:     "test-http-413-model-scope",
-		URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority: 10,
-		Enabled:  true,
-		ModelEntries: []model.ModelEntry{
-			{Model: "model-a"},
-			{Model: "model-b"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create config: %v", err)
-	}
-
-	action := manager.HandleError(ctx, ErrorInput{
-		ChannelID:  cfg.ID,
-		Model:      "model-a",
-		KeyIndex:   0,
-		StatusCode: 413,
-		ErrorBody:  []byte(`{"code":"RequestTooLarge","message":"Request body size exceeds maximum allowed size"}`),
-	})
-
-	if action != ActionRetryModel {
-		t.Fatalf("action=%v, want ActionRetryModel", action)
-	}
-	until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
-	if !exists || !until.After(time.Now()) {
-		t.Fatalf("model-a should be cooled, until=%v exists=%v", until, exists)
-	}
-	channelCfg, err := store.GetConfig(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("get config: %v", err)
-	}
-	if channelCfg.IsCoolingDown(time.Now()) {
-		t.Fatal("HTTP 413 must not cool the whole channel while another model is available")
-	}
-}
-
-func TestHandleError_Upstream499CoolsOnlyCurrentModel(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:     "test-upstream-499-model-scope",
-		URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority: 10,
-		Enabled:  true,
-		ModelEntries: []model.ModelEntry{
-			{Model: "model-a"},
-			{Model: "model-b"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create config: %v", err)
-	}
-
-	action := manager.HandleError(ctx, ErrorInput{
-		ChannelID:  cfg.ID,
-		Model:      "model-a",
-		KeyIndex:   0,
-		StatusCode: 499,
-		ErrorBody:  []byte(`{"error":"client closed request"}`),
-	})
-
-	if action != ActionRetryModel {
-		t.Fatalf("action=%v, want ActionRetryModel", action)
-	}
-	until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
-	if !exists || !until.After(time.Now()) {
-		t.Fatalf("model-a should be cooled, until=%v exists=%v", until, exists)
-	}
-	channelCfg, err := store.GetConfig(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("get config: %v", err)
-	}
-	if channelCfg.IsCoolingDown(time.Now()) {
-		t.Fatal("upstream HTTP 499 must not cool the whole channel while another model is available")
-	}
-}
-
-func TestHandleError_SSEChannelErrorCoolsOnlyCurrentModel(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:     "test-sse-model-scope",
-		URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority: 10,
-		Enabled:  true,
-		ModelEntries: []model.ModelEntry{
-			{Model: "model-a"},
-			{Model: "model-b"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create config: %v", err)
-	}
-
-	action := manager.HandleError(ctx, ErrorInput{
-		ChannelID:  cfg.ID,
-		Model:      "model-a",
-		KeyIndex:   0,
-		StatusCode: util.StatusSSEError,
-		ErrorBody:  []byte(`{"type":"error","error":{"type":"overloaded_error","message":"service overloaded"}}`),
-	})
-
-	if action != ActionRetryModel {
-		t.Fatalf("action=%v, want ActionRetryModel", action)
-	}
-	until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
-	if !exists || !until.After(time.Now()) {
-		t.Fatalf("model-a should be cooled, until=%v exists=%v", until, exists)
-	}
-	channelCfg, err := store.GetConfig(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("get config: %v", err)
-	}
-	if channelCfg.IsCoolingDown(time.Now()) {
-		t.Fatal("SSE service error must not cool the whole channel while another model is available")
-	}
-}
-
-func TestHandleError_StreamFailuresCoolOnlyCurrentModel(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	tests := []struct {
-		name           string
-		statusCode     int
-		isNetworkError bool
-		modelScoped    bool
-	}{
-		{name: "first_byte_timeout", statusCode: util.StatusFirstByteTimeout, isNetworkError: true},
-		{name: "stream_incomplete", statusCode: util.StatusStreamIncomplete, isNetworkError: false},
-		{name: "connection_reset", statusCode: 502, isNetworkError: true, modelScoped: true},
+	for _, status := range []int{500, 502, 503, 504, 520, 521, 524} {
+		tests = append(tests, testCase{
+			fmt.Sprintf("http_%d", status),
+			ErrorInput{StatusCode: status, ErrorBody: []byte(`{"error":"upstream failure"}`)},
+		})
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := store.CreateConfig(ctx, &model.Config{
-				Name:     "test-" + tt.name + "-model-scope",
-				URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-				Priority: 10,
-				Enabled:  true,
-				ModelEntries: []model.ModelEntry{
-					{Model: "model-a"},
-					{Model: "model-b"},
-				},
+				Name:         "test-" + tt.name + "-model-scope",
+				URLs:         model.ChannelURLs{{URL: "https://api.example.com"}},
+				Priority:     10,
+				Enabled:      true,
+				ModelEntries: []model.ModelEntry{{Model: "model-a"}, {Model: "model-b"}},
 			})
 			if err != nil {
 				t.Fatalf("create config: %v", err)
 			}
 
-			action := manager.HandleError(ctx, ErrorInput{
-				ChannelID:      cfg.ID,
-				Model:          "model-a",
-				KeyIndex:       0,
-				StatusCode:     tt.statusCode,
-				IsNetworkError: tt.isNetworkError,
-				ModelScoped:    tt.modelScoped,
-			})
-
-			if action != ActionRetryModel {
+			input := tt.input
+			input.ChannelID = cfg.ID
+			input.Model = "model-a"
+			if action := manager.HandleError(ctx, input); action != ActionRetryModel {
 				t.Fatalf("action=%v, want ActionRetryModel", action)
 			}
-			until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
-			if !exists || !until.After(time.Now()) {
-				t.Fatalf("model-a should be cooled, until=%v exists=%v", until, exists)
-			}
-			channelCfg, err := store.GetConfig(ctx, cfg.ID)
+			cooldowns, err := store.GetAllModelCooldowns(ctx)
 			if err != nil {
-				t.Fatalf("get config: %v", err)
+				t.Fatal(err)
 			}
-			if channelCfg.IsCoolingDown(time.Now()) {
-				t.Fatalf("status %d must not cool the whole channel while another model is available", tt.statusCode)
+			if models := cooldowns[cfg.ID]; len(models) != 1 || !models["model-a"].After(time.Now()) {
+				t.Fatalf("expected only model-a to be cooled, got %v", models)
+			}
+			channel, err := store.GetConfig(ctx, cfg.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if channel.IsCoolingDown(time.Now()) {
+				t.Fatal("channel should remain available while model-b is available")
 			}
 		})
 	}
@@ -946,61 +760,6 @@ func TestHandleErrorWithKeyFallback(t *testing.T) {
 			_, modelCooled := cooldowns[cfg.ID]["test-model"]
 			if modelCooled != tt.wantModelCooldown {
 				t.Fatalf("model cooled=%v, want %v", modelCooled, tt.wantModelCooldown)
-			}
-		})
-	}
-}
-
-func TestHandleError_HTTP5xxCoolsOnlyCurrentModel(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	cfg, err := store.CreateConfig(ctx, &model.Config{
-		Name:     "test-http-5xx-model-cooldown",
-		URLs:     model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority: 10,
-		Enabled:  true,
-		ModelEntries: []model.ModelEntry{
-			{Model: "model-a"},
-			{Model: "model-b"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("create config: %v", err)
-	}
-
-	for _, statusCode := range []int{500, 502, 503, 504, 520, 521, 524} {
-		t.Run(fmt.Sprintf("status_%d", statusCode), func(t *testing.T) {
-			if err := store.ResetChannelCooldown(ctx, cfg.ID); err != nil {
-				t.Fatalf("reset channel cooldown: %v", err)
-			}
-			if err := store.ResetModelCooldown(ctx, cfg.ID, "model-a"); err != nil {
-				t.Fatalf("reset model cooldown: %v", err)
-			}
-
-			action := manager.HandleError(ctx, ErrorInput{
-				ChannelID:  cfg.ID,
-				Model:      "model-a",
-				KeyIndex:   0,
-				StatusCode: statusCode,
-				ErrorBody:  []byte(`{"error":"upstream failure"}`),
-			})
-
-			if action != ActionRetryModel {
-				t.Fatalf("action=%v, want ActionRetryModel", action)
-			}
-			until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
-			if !exists || !until.After(time.Now()) {
-				t.Fatalf("model-a should be cooled, until=%v exists=%v", until, exists)
-			}
-			channelCfg, err := store.GetConfig(ctx, cfg.ID)
-			if err != nil {
-				t.Fatalf("get config: %v", err)
-			}
-			if channelCfg.IsCoolingDown(time.Now()) {
-				t.Fatalf("status %d must not cool the whole channel while model-b is available", statusCode)
 			}
 		})
 	}
@@ -1454,80 +1213,64 @@ func TestHandleError_RateLimitClassification(t *testing.T) {
 }
 
 /**
- * @brief 配额错误缺少明确上游恢复时间时，429 统一冷却失败 Key 一分钟。
+ * @brief 配额错误只冷却失败的 Key，冷却时间取决于上游错误类型。
  * @param t 测试上下文。
  */
-func TestHandleError_Structured429QuotaCooldown(t *testing.T) {
+func TestHandleError_QuotaCoolsOnlyCurrentKey(t *testing.T) {
 	store, cleanup := setupTestStore(t)
 	defer cleanup()
 	manager := NewManager(store)
 	ctx := context.Background()
+	const freeTier = `{"type":"error","error":{"type":"api_error","message":"403 {\"error\":{\"code\":\"FREE_TIER_BUDGET_EXCEEDED\",\"message\":\"Free tier monthly spend limit exceeded. Please upgrade to a paid plan to continue using this service.\"}}"}}`
 
-	cfg := createTestChannel(t, store, "test-structured-429-quota")
-	keys := make([]*model.APIKey, 2)
-	for i := range 2 {
-		keys[i] = &model.APIKey{
-			ChannelID:   cfg.ID,
-			KeyIndex:    i,
-			APIKey:      "sk-quota-" + string(rune('0'+i)),
-			KeyStrategy: model.KeyStrategySequential,
-		}
+	for _, tc := range []struct {
+		name     string
+		status   int
+		keyIndex int
+		body     []byte
+		duration time.Duration
+	}{
+		{"daily_limit", 429, 0, []byte(`{"code":"USAGE_LIMIT_EXCEEDED","message":"error: code=429 reason=\"DAILY_LIMIT_EXCEEDED\" message=\"daily usage limit exceeded\" metadata=map[]"}`), time.Minute},
+		{"key_exhausted", 429, 1, []byte(`{"code":"API_KEY_QUOTA_EXHAUSTED","message":"API key 额度已用完"}`), time.Minute},
+		{"free_tier_http", 500, 0, []byte(freeTier), 30 * time.Minute},
+		{"free_tier_sse", util.StatusSSEError, 0, []byte(freeTier), 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := createTestChannel(t, store, tc.name)
+			if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{
+				{ChannelID: cfg.ID, KeyIndex: 0, APIKey: "sk-quota-0", KeyStrategy: model.KeyStrategySequential},
+				{ChannelID: cfg.ID, KeyIndex: 1, APIKey: "sk-quota-1", KeyStrategy: model.KeyStrategySequential},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			before := time.Now()
+			action := manager.HandleError(ctx, ErrorInput{
+				ChannelID:  cfg.ID,
+				KeyIndex:   tc.keyIndex,
+				StatusCode: tc.status,
+				ErrorBody:  tc.body,
+			})
+			if action != ActionRetryKey {
+				t.Fatalf("action=%v, want ActionRetryKey", action)
+			}
+			cooldowns, err := store.GetAllKeyCooldowns(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := cooldowns[cfg.ID]
+			if len(keys) != 1 || !cooldownWithinDuration(keys[tc.keyIndex], before, time.Now(), tc.duration) {
+				t.Fatalf("cooldowns=%v, want only key %d for %v from %v", keys, tc.keyIndex, tc.duration, before)
+			}
+			channel, err := store.GetConfig(ctx, cfg.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if channel.IsCoolingDown(time.Now()) {
+				t.Fatal("channel should remain available with another key")
+			}
+		})
 	}
-	_ = store.CreateAPIKeysBatch(ctx, keys)
-
-	t.Run("DAILY_LIMIT_EXCEEDED cools key for one minute", func(t *testing.T) {
-		before := time.Now()
-		action := manager.HandleError(ctx, ErrorInput{
-			ChannelID:      cfg.ID,
-			KeyIndex:       0,
-			StatusCode:     429,
-			ErrorBody:      []byte(`{"code":"USAGE_LIMIT_EXCEEDED","message":"error: code=429 reason=\"DAILY_LIMIT_EXCEEDED\" message=\"daily usage limit exceeded\" metadata=map[]"}`),
-			IsNetworkError: false,
-			Headers:        nil,
-		})
-		after := time.Now()
-
-		if action != ActionRetryKey {
-			t.Fatalf("expected ActionRetryKey, got %v", action)
-		}
-
-		cooldownUntil, exists := getKeyCooldownUntil(ctx, store, cfg.ID, 0)
-		if !exists {
-			t.Fatal("expected key cooldown")
-		}
-
-		if !cooldownWithinDuration(cooldownUntil, before, after, time.Minute) {
-			t.Fatalf("cooldown=%v, want one minute", cooldownUntil)
-		}
-	})
-
-	t.Run("API_KEY_QUOTA_EXHAUSTED cools key for one minute", func(t *testing.T) {
-		if err := store.ResetKeyCooldown(ctx, cfg.ID, 0); err != nil {
-			t.Fatalf("reset key 0 cooldown: %v", err)
-		}
-		before := time.Now()
-		action := manager.HandleError(ctx, ErrorInput{
-			ChannelID:      cfg.ID,
-			KeyIndex:       1,
-			StatusCode:     429,
-			ErrorBody:      []byte(`{"code":"API_KEY_QUOTA_EXHAUSTED","message":"API key 额度已用完"}`),
-			IsNetworkError: false,
-			Headers:        nil,
-		})
-
-		if action != ActionRetryKey {
-			t.Fatalf("expected ActionRetryKey, got %v", action)
-		}
-
-		cooldownUntil, exists := getKeyCooldownUntil(ctx, store, cfg.ID, 1)
-		if !exists {
-			t.Fatal("expected key cooldown")
-		}
-
-		if !cooldownWithinDuration(cooldownUntil, before, time.Now(), time.Minute) {
-			t.Fatalf("cooldown=%v, want one minute", cooldownUntil)
-		}
-	})
 }
 
 /**
@@ -1817,112 +1560,6 @@ func TestHandleError_GeminiResourceExhaustedRetryIn(t *testing.T) {
 				channelCooldownUntil.Format(time.RFC3339))
 		}
 	})
-}
-
-func TestHandleError_FreeTierBudgetExceededWrappedIn500CoolsKeyThirtyMinutes(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	cfg := createTestChannel(t, store, "test-free-tier-budget-exceeded")
-	_ = store.CreateAPIKeysBatch(ctx, []*model.APIKey{
-		{
-			ChannelID:   cfg.ID,
-			KeyIndex:    0,
-			APIKey:      "sk-free-tier-0",
-			KeyStrategy: model.KeyStrategySequential,
-		},
-		{
-			ChannelID:   cfg.ID,
-			KeyIndex:    1,
-			APIKey:      "sk-free-tier-1",
-			KeyStrategy: model.KeyStrategySequential,
-		},
-	})
-
-	before := time.Now()
-	action := manager.HandleError(ctx, ErrorInput{
-		ChannelID:  cfg.ID,
-		KeyIndex:   0,
-		StatusCode: 500,
-		ErrorBody:  []byte(`{"type":"error","error":{"type":"api_error","message":"403 {\"error\":{\"code\":\"FREE_TIER_BUDGET_EXCEEDED\",\"message\":\"Free tier monthly spend limit exceeded. Please upgrade to a paid plan to continue using this service.\"}}"}}`),
-	})
-
-	if action != ActionRetryKey {
-		t.Fatalf("expected ActionRetryKey, got %v", action)
-	}
-
-	cooldownUntil, exists := getKeyCooldownUntil(ctx, store, cfg.ID, 0)
-	if !exists {
-		t.Fatal("expected key cooldown")
-	}
-
-	duration := cooldownUntil.Sub(before)
-	if duration < 29*time.Minute+55*time.Second || duration > 30*time.Minute+5*time.Second {
-		t.Fatalf("cooldown duration=%v, want about 30m", duration)
-	}
-
-	channelCfg, err := store.GetConfig(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("get config: %v", err)
-	}
-	if channelCfg.CooldownUntil > 0 && time.Unix(channelCfg.CooldownUntil, 0).After(time.Now()) {
-		t.Fatalf("channel should not be cooled for wrapped free tier quota error")
-	}
-}
-
-func TestHandleError_FreeTierBudgetExceededSSEErrorCoolsKeyThirtyMinutes(t *testing.T) {
-	store, cleanup := setupTestStore(t)
-	defer cleanup()
-	manager := NewManager(store)
-	ctx := context.Background()
-
-	cfg := createTestChannel(t, store, "test-free-tier-budget-exceeded-sse")
-	_ = store.CreateAPIKeysBatch(ctx, []*model.APIKey{
-		{
-			ChannelID:   cfg.ID,
-			KeyIndex:    0,
-			APIKey:      "sk-free-tier-sse-0",
-			KeyStrategy: model.KeyStrategySequential,
-		},
-		{
-			ChannelID:   cfg.ID,
-			KeyIndex:    1,
-			APIKey:      "sk-free-tier-sse-1",
-			KeyStrategy: model.KeyStrategySequential,
-		},
-	})
-
-	before := time.Now()
-	action := manager.HandleError(ctx, ErrorInput{
-		ChannelID:  cfg.ID,
-		KeyIndex:   0,
-		StatusCode: util.StatusSSEError,
-		ErrorBody:  []byte(`{"type":"error","error":{"type":"api_error","message":"403 {\"error\":{\"code\":\"FREE_TIER_BUDGET_EXCEEDED\",\"message\":\"Free tier monthly spend limit exceeded. Please upgrade to a paid plan to continue using this service.\"}}"}}`),
-	})
-
-	if action != ActionRetryKey {
-		t.Fatalf("expected ActionRetryKey, got %v", action)
-	}
-
-	cooldownUntil, exists := getKeyCooldownUntil(ctx, store, cfg.ID, 0)
-	if !exists {
-		t.Fatal("expected key cooldown")
-	}
-
-	duration := cooldownUntil.Sub(before)
-	if duration < 29*time.Minute+55*time.Second || duration > 30*time.Minute+5*time.Second {
-		t.Fatalf("cooldown duration=%v, want about 30m", duration)
-	}
-
-	channelCfg, err := store.GetConfig(ctx, cfg.ID)
-	if err != nil {
-		t.Fatalf("get config: %v", err)
-	}
-	if channelCfg.CooldownUntil > 0 && time.Unix(channelCfg.CooldownUntil, 0).After(time.Now()) {
-		t.Fatalf("channel should not be cooled for SSE free tier quota error")
-	}
 }
 
 func TestHandleError_Structured429QuotaSingleKeyPromotesChannel(t *testing.T) {
