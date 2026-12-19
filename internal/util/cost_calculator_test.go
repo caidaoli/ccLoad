@@ -160,6 +160,7 @@ func TestCalculateCost_SystemOneInputOnly(t *testing.T) {
 		"drex-max-finance": 0.03, "drex-v1.5": 0.04, "drex-v1.1": 0.04,
 		"subq-snap-1.3": 0.04, "subq-snap-latest": 0.04, "subq-snap-1.2": 0.04,
 		"subq-snap-1.1": 0.04, "subq-snap-preview": 0.04,
+		"gemini-decision-2": 0.10,
 		"gemini-decision-1": 0.10, "gemini-decision-1-preview": 0.10,
 		"decision-model":   0.042,
 		"vllm-sr/d3-ultra": 0, "vllm-sr/d3-turbo": 0, "vllm-sr/d3": 0,

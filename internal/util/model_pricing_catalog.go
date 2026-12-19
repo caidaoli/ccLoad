@@ -410,7 +410,8 @@ var basePricing = map[string]ModelPricing{
 	"babbage-002":          {InputPrice: 0.40, OutputPrice: 0.40},
 
 	// ========== Gemini 模型 ==========
-	// https://aistudio.google.com/docs/pricing#gemini-decision：仅输入计费，不支持缓存。
+	// https://aistudio.google.com/docs/pricing#gemini-decision-2：两代均仅输入计费，不支持缓存。
+	"gemini-decision-2": {InputPrice: 0.10, OutputPrice: 0.00},
 	"gemini-decision-1": {InputPrice: 0.10, OutputPrice: 0.00},
 	// 官方 2026-12-08 核实（Global，无长上下文分档）：Argon 优惠价已于 2026-11-30 结束，
 	// 与 Carbon 同为 $4/$20/$0.20；2026-12-15 起 Argon 请求由上游改路由到 Carbon 并按 Carbon 计费。
