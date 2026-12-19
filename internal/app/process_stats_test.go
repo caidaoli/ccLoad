@@ -62,3 +62,23 @@ func TestParseStatmResidentBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStatusPeakRSSBytes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		status string
+		want   uint64
+	}{
+		{"normal", "Name:\tccload\nVmPeak:\t 1585768 kB\nVmHWM:\t  230004 kB\nVmRSS:\t  157656 kB\n", 230004 * 1024},
+		{"missing", "Name:\tccload\nVmRSS:\t  157656 kB\n", 0},
+		{"garbage", "VmHWM:\t abc kB\n", 0},
+		{"empty value", "VmHWM:\n", 0},
+	}
+	for _, tc := range cases {
+		if got := parseStatusPeakRSSBytes(tc.status); got != tc.want {
+			t.Errorf("%s: parseStatusPeakRSSBytes=%d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

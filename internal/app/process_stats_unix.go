@@ -2,26 +2,21 @@
 
 package app
 
-import (
-	"runtime"
-	"syscall"
-)
+import "syscall"
 
-// readProcessRusage 一次 getrusage 同时取进程累计 CPU 时间与峰值 RSS。
-// Linux 的 Maxrss 单位是 KiB,macOS 是字节,此处统一换算为字节。
-func readProcessRusage() (userSeconds, systemSeconds float64, maxRSSBytes uint64, ok bool) {
+/**
+ * @brief 读取进程映像累计的用户态与内核态 CPU 时间
+ * @return 用户态 CPU 秒数
+ * @return 内核态 CPU 秒数
+ * @return getrusage 失败时为 false，前两个返回值为零
+ * @note Linux/macOS 的 rusage 跨 execve 保留，结果包含自重启前的历史；展示前需扣除启动基准
+ */
+func readProcessCPUSeconds() (userSeconds, systemSeconds float64, ok bool) {
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		return 0, 0, 0, false
+		return 0, 0, false
 	}
-	maxRSS := usage.Maxrss
-	if maxRSS > 0 {
-		maxRSSBytes = uint64(maxRSS)
-		if runtime.GOOS == "linux" {
-			maxRSSBytes *= 1024
-		}
-	}
-	return timevalSeconds(usage.Utime), timevalSeconds(usage.Stime), maxRSSBytes, true
+	return timevalSeconds(usage.Utime), timevalSeconds(usage.Stime), true
 }
 
 func timevalSeconds(tv syscall.Timeval) float64 {

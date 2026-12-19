@@ -50,6 +50,7 @@ func (s *Server) processRuntimeMetrics(now time.Time) processRuntimeMetrics {
 		MaxConcurrency:        s.maxConcurrency,
 		Goroutines:            runtime.NumGoroutine(),
 		RSSBytes:              readCurrentRSSBytes(),
+		MaxRSSBytes:           readPeakRSSBytes(),
 		HeapAllocBytes:        memory.HeapAlloc,
 		HeapSysBytes:          memory.HeapSys,
 		GCCount:               memory.NumGC,
@@ -57,10 +58,11 @@ func (s *Server) processRuntimeMetrics(now time.Time) processRuntimeMetrics {
 		GCCPUPercent:          memory.GCCPUFraction * 100,
 		SSEFramingRepairs:     sseFramingRepairs.Load(),
 	}
-	if user, system, maxRSS, ok := readProcessRusage(); ok {
+	if user, system, ok := readProcessCPUSeconds(); ok {
+		user -= s.cpuUserSecondsAtStart
+		system -= s.cpuSystemSecondsAtStart
 		metrics.CPUUserSeconds = user
 		metrics.CPUSystemSeconds = system
-		metrics.MaxRSSBytes = maxRSS
 		metrics.CPUUsagePercent = s.cpuUsage.percent(user+system, now, uptime.Seconds())
 	}
 	return metrics

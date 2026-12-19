@@ -59,3 +59,27 @@ func parseStatmResidentBytes(statm string, pageSize int) uint64 {
 	}
 	return pages * uint64(pageSize)
 }
+
+/**
+ * @brief 解析 /proc/self/status 的 VmHWM（峰值常驻内存）并换算为字节
+ * @param status /proc/self/status 全文
+ * @return 峰值字节数；缺少 VmHWM 行或数值非法时为 0
+ */
+func parseStatusPeakRSSBytes(status string) uint64 {
+	for line := range strings.SplitSeq(status, "\n") {
+		value, found := strings.CutPrefix(line, "VmHWM:")
+		if !found {
+			continue
+		}
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			return 0
+		}
+		kib, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			return 0
+		}
+		return kib * 1024
+	}
+	return 0
+}

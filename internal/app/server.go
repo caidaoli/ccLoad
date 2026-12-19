@@ -63,6 +63,8 @@ type Server struct {
 	// ============================================================================
 	startedAt                     time.Time
 	cpuUsage                      cpuUsageTracker // 运行状态查询间的 CPU 占用率采样(零值可用)
+	cpuUserSecondsAtStart         float64         ///< 启动时进程已累计的用户态 CPU 秒数（含 exec 自重启前的历史）
+	cpuSystemSecondsAtStart       float64         ///< 启动时进程已累计的内核态 CPU 秒数（含 exec 自重启前的历史）
 	store                         storage.Store
 	channelCache                  *storage.ChannelCache      // 高性能渠道缓存层
 	keySelector                   *KeySelector               // Key选择器（多Key支持）
@@ -284,6 +286,7 @@ func newServer(configService *ConfigService, logBatchTimeout time.Duration) *Ser
 	antigravityClient := newAntigravityHTTPClient(transport, runtimeCfg.UpstreamConnectionMaxAge)
 	s := newProxyServer(configService, runtimeCfg, client, antigravityClient, logBatchTimeout)
 	s.startedAt = startedAt
+	s.cpuUserSecondsAtStart, s.cpuSystemSecondsAtStart, _ = readProcessCPUSeconds()
 	s.skipTLSVerify = skipTLSVerify
 	s.upstreamChannelCount = len(channels)
 	s.protocolRegistry = newProtocolRegistry()
