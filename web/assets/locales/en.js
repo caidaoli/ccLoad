@@ -1283,8 +1283,6 @@ window.I18N_LOCALES['en'] = {
   'logs.sourceCountTokensBadge': 'Count',
   'logs.privacyMaskedTitle': 'Privacy redaction: {groups}',
   'logs.privacyMaskDuration': 'Redaction time {duration}',
-  'logs.privacyBlocked': 'Blocked by privacy policy',
-  'logs.privacyBlockedKinds': 'Blocked by privacy policy. Matched {kinds}',
   'logs.loading': 'Loading logs...',
   'logs.noData': 'No log data',
   'logs.adjustFilter': 'Please adjust filter criteria or check time range',

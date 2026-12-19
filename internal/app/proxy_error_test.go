@@ -140,14 +140,17 @@ func Test_HandleNetworkError_Basic(t *testing.T) {
 	}
 
 	t.Run("context canceled returns client error", func(t *testing.T) {
+		err := fmt.Errorf("%w (last read=0.123s)", context.Canceled)
 		result, action := srv.handleNetworkError(
-			ctx, cfg, 0, "test-model", "test-key", 0, "", 0.1, context.Canceled, nil, reqCtx, false,
+			ctx, cfg, 0, "test-model", "test-key", 0, "", 0.1, err, nil, reqCtx, false,
 		)
 
 		if result == nil {
 			t.Error("期望返回错误结果")
 		} else if !result.isClientCanceled {
 			t.Error("期望 isClientCanceled=true")
+		} else if string(result.body) != context.Canceled.Error() {
+			t.Errorf("unexpected cancellation body: %s", result.body)
 		}
 		if action != cooldown.ActionReturnClient {
 			t.Errorf("期望 action=ActionReturnClient, 实际=%v", action)

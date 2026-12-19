@@ -211,13 +211,33 @@ func (c *responsesStreamCursor) observe(event gjson.Result, terminalType string)
 	}
 }
 
-// writeResponsesStreamFailedEvent 在已提交的 Responses SSE 流末尾追加 response.failed，
-// 接续流内的 response id 与 sequence_number。
-func writeResponsesStreamFailedEvent(w http.ResponseWriter, cursor responsesStreamCursor, message string) {
+/**
+ * @brief 在已开启的 Responses SSE 流末尾追加失败终态，保留上游错误类型和错误码。
+ * @param w 下游 HTTP 响应。
+ * @param cursor 已发出的响应 ID 与事件序号，只有保活时为零值。
+ * @param body 上游错误正文，断流时可为空。
+ */
+func writeResponsesStreamFailedEvent(w http.ResponseWriter, cursor responsesStreamCursor, body []byte) {
 	payload := []byte(`{"type":"response.failed","sequence_number":0,"response":{"id":"","object":"response","status":"failed","error":{"type":"server_error","code":"upstream_stream_interrupted","message":"","param":null}}}`)
 	payload, _ = sjson.SetBytes(payload, "sequence_number", cursor.nextSequence)
 	payload, _ = sjson.SetBytes(payload, "response.id", cursor.responseID)
-	payload, _ = sjson.SetBytes(payload, "response.error.message", message)
+	payload, _ = sjson.SetBytes(payload, "response.error.message", committedStreamFailureMessage(body))
+	event := gjson.ParseBytes(body)
+	code := event.Get("code").Str
+	for _, path := range [...]string{"error", "response.error", "body.error"} {
+		failure := event.Get(path)
+		if failure.IsObject() {
+			// 平铺错误的顶层 type 是事件名，只有嵌套错误才提供错误类别。
+			if typ := failure.Get("type").Str; typ != "" {
+				payload, _ = sjson.SetBytes(payload, "response.error.type", typ)
+			}
+			code = cmp.Or(failure.Get("code").Str, code)
+			break
+		}
+	}
+	if code != "" {
+		payload, _ = sjson.SetBytes(payload, "response.error.code", code)
+	}
 	if _, err := fmt.Fprintf(w, "event: response.failed\ndata: %s\n\n", payload); err != nil {
 		return
 	}
@@ -343,11 +363,14 @@ func committedStreamFailureMessage(sseErrorEvent []byte) string {
 		return "upstream stream interrupted before completion"
 	}
 	event := gjson.ParseBytes(sseErrorEvent)
-	for _, path := range [...]string{"error", "response.error"} {
+	for _, path := range [...]string{"error", "response.error", "body.error"} {
 		failure := event.Get(path)
 		if message := cmp.Or(failure.Str, failure.Get("message").Str); strings.TrimSpace(message) != "" {
 			return message
 		}
+	}
+	if message := event.Get("message").Str; strings.TrimSpace(message) != "" {
+		return message
 	}
 	return "upstream stream failed before completion"
 }
@@ -442,7 +465,8 @@ type fwResult struct {
 	ImageUsage               *util.ImageGenerationToolUsage
 
 	// 转发诊断信息（2025-12新增）
-	StreamDiagMsg string // 诊断消息（例如：流中断/不完整、上游响应体读取失败），合并到日志的 Message 字段
+	StreamDiagMsg    string ///< 流故障的详细诊断，非空会触发失败分类。
+	streamLogMessage string ///< 仅供日志列展示的摘要，不参与错误分类。
 
 	// 重试策略（例如 Codex 400 后剥离 reasoning/thinking 再成功）
 	RetryStrategy string
@@ -1425,6 +1449,11 @@ func stringMapValue(values map[string]any, key string) string {
 	return strings.TrimSpace(value)
 }
 
+/**
+ * @brief 普通代理日志包含来源和重试信息的字节上限。
+ */
+const maxProxyLogMessageBytes = 2048
+
 // logEntryParams 日志条目构建参数（避免多个 string 参数顺序混淆）
 type logEntryParams struct {
 	RequestModel     string // 客户端请求的原始模型名称
@@ -1507,47 +1536,7 @@ func buildLogEntry(p logEntryParams) *model.LogEntry {
 	}
 	entry.ResponseModel = p.ResponseModel
 
-	if p.ErrMsg != "" {
-		// [FIX] 2026-02: 错误场景下也保留诊断信息（特别是499客户端取消）
-		// 场景：流式请求中途取消，此时已有 FirstByteTime 和 BytesReceived
-		// 将字节数追加到 message 中便于诊断
-		msg := p.ErrMsg
-		if p.StatusCode >= http.StatusInternalServerError && p.Result != nil && p.Result.UpstreamStatus == 0 {
-			msg = fmt.Sprintf("upstream transport error before HTTP response (no response body): %s", msg)
-		}
-		if p.Result != nil && len(p.Result.Body) > 0 {
-			body := strings.TrimSpace(safeBodyToString(p.Result.Body))
-			if body != "" && body != strings.TrimSpace(p.ErrMsg) {
-				msg = fmt.Sprintf("%s: %s", msg, body)
-			}
-		}
-		if p.Result != nil && p.IsStreaming && p.Result.BytesReceived > 0 {
-			msg = fmt.Sprintf("%s (received %s)", msg, formatBytes(p.Result.BytesReceived))
-		}
-		entry.Message = truncateErr(msg)
-	} else if p.Result != nil {
-		res := p.Result
-		if p.StatusCode >= 200 && p.StatusCode < 300 {
-			// [INFO] 2025-12: 流传输诊断信息优先于 "ok"
-			if res.StreamDiagMsg != "" {
-				entry.Message = res.StreamDiagMsg
-			} else {
-				entry.Message = "ok"
-			}
-		} else {
-			msg := fmt.Sprintf("upstream status %d", p.StatusCode)
-			// 诊断信息优先：body 已存于 fwResult.Body 可随时查阅，但 diag 仅记录在 Message
-			if res.StreamDiagMsg != "" {
-				msg = fmt.Sprintf("%s [%s]", msg, truncateErr(res.StreamDiagMsg))
-			}
-			if len(res.Body) > 0 {
-				msg = fmt.Sprintf("%s: %s", msg, truncateErr(safeBodyToString(res.Body)))
-			}
-			entry.Message = truncateErr(msg)
-		}
-	} else {
-		entry.Message = "unknown"
-	}
+	entry.Message = p.message()
 
 	// 用量与消息分支无关：流式中途失败（499/599）也带着已解析的 usage。
 	if res := p.Result; res != nil {
@@ -1579,15 +1568,71 @@ func buildLogEntry(p logEntryParams) *model.LogEntry {
 	}
 	if p.Result != nil {
 		entry.Message = appendRetryStrategyToMessage(entry.Message, p.Result.RetryStrategy)
-	}
-
-	if p.Result != nil {
 		if effort := normalizeThinkingEffort(p.Result.ThinkingEffort); effort != "" {
 			entry.ThinkingEffort = effort
 		}
 	}
+	entry.Message = truncateUTF8(strings.TrimSpace(entry.Message), maxProxyLogMessageBytes)
 	entry.DebugData = p.DebugData
 	return entry
+}
+
+/**
+ * @brief 生成普通日志摘要，保留可粘贴到冷却规则测试的上游状态和正文。
+ * @return 本次尝试的消息，未取得结果或错误时返回 unknown。
+ */
+func (p logEntryParams) message() string {
+	res := p.Result
+	if res != nil && res.streamLogMessage != "" && (p.StatusCode == StatusClientClosedRequest || p.StatusCode == util.StatusStreamIncomplete) {
+		return res.streamLogMessage
+	}
+	msg := strings.TrimSpace(p.ErrMsg)
+	if msg == "" {
+		if res == nil {
+			return "unknown"
+		}
+		if p.StatusCode >= 200 && p.StatusCode < 300 {
+			if res.StreamDiagMsg != "" {
+				return res.StreamDiagMsg
+			}
+			return "ok"
+		}
+		switch {
+		case len(res.SSEErrorEvent) > 0:
+			msg = "upstream SSE error"
+		case res.UpstreamStatus >= http.StatusBadRequest:
+			msg = fmt.Sprintf("upstream status %d", res.UpstreamStatus)
+		case p.StatusCode == util.StatusFirstByteTimeout:
+			return "gateway: upstream first byte timeout"
+		case p.StatusCode == util.StatusStreamIncomplete:
+			msg = "incomplete stream"
+		default:
+			msg = fmt.Sprintf("upstream status %d", p.StatusCode)
+		}
+		if res.StreamDiagMsg != "" && len(res.SSEErrorEvent) == 0 {
+			msg += " [" + truncateUTF8(res.StreamDiagMsg, maxProxyLogMessageBytes) + "]"
+		}
+	} else if p.UpstreamProtocol != protocol.SystemOne && msg != errOperatorAbort.Error() {
+		switch {
+		case p.StatusCode == StatusClientClosedRequest:
+			msg = "downstream: " + msg
+		case p.StatusCode == util.StatusFirstByteTimeout || p.StatusCode == http.StatusGatewayTimeout:
+			msg = "gateway: " + strings.TrimSuffix(msg, ": "+util.ErrUpstreamFirstByteTimeout.Error())
+		case p.StatusCode == http.StatusBadGateway && res != nil && res.UpstreamStatus == 0:
+			msg = "upstream connection failed before HTTP response: " + msg
+		}
+	}
+	if res != nil {
+		body := strings.TrimSpace(safeBodyToString(res.Body))
+		included := body == p.ErrMsg || body == res.StreamDiagMsg || (len(res.SSEErrorEvent) > 0 && strings.HasSuffix(p.ErrMsg, body))
+		if body != "" && !included {
+			msg += ": " + truncateUTF8(body, maxProxyLogMessageBytes)
+		}
+		if p.ErrMsg != "" && p.IsStreaming && res.BytesReceived > 0 {
+			msg += " | in=" + formatBytes(res.BytesReceived)
+		}
+	}
+	return msg
 }
 
 func appendRetryStrategyToMessage(message, strategy string) string {
@@ -1599,7 +1644,7 @@ func appendRetryStrategyToMessage(message, strategy string) string {
 	if message == "" {
 		message = "ok"
 	}
-	return truncateErr(fmt.Sprintf("%s [%s]", message, strategy))
+	return fmt.Sprintf("%s [%s]", message, strategy)
 }
 
 /**
@@ -1768,14 +1813,9 @@ func resolveBillingServiceTier(requested, observed string) string {
 	return observed
 }
 
-// truncateErr 截断错误信息到512字符（防止日志过长）
+// truncateErr 限制控制台和管理接口的错误摘要长度。
 func truncateErr(s string) string {
-	const maxLen = 512
-	s = strings.TrimSpace(s)
-	if len(s) > maxLen {
-		return s[:maxLen]
-	}
-	return s
+	return truncateUTF8(strings.TrimSpace(s), 512)
 }
 
 // formatBytes 格式化字节数为人类可读的格式（KB/MB）

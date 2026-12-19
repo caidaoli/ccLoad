@@ -83,6 +83,24 @@ func TestWriteResponseWithHeaders_DisablesWriteTimeoutBeforeWriting(t *testing.T
 func TestBuildLogEntry_StreamDiagMsg(t *testing.T) {
 	channelID := int64(1)
 
+	t.Run("上游错误按 UTF-8 字符边界截断", func(t *testing.T) {
+		const prefix = "upstream status 503: "
+		for _, last := range []string{"x", "中"} {
+			body := strings.Repeat("x", 2047-len(prefix)) + last + "tail"
+			entry := buildLogEntry(logEntryParams{
+				StatusCode: http.StatusServiceUnavailable,
+				Result:     &fwResult{UpstreamStatus: http.StatusServiceUnavailable, Body: []byte(body)},
+			})
+			want := prefix + strings.Repeat("x", 2047-len(prefix))
+			if last == "x" {
+				want += last
+			}
+			if entry.Message != want {
+				t.Fatalf("truncation at %q: got %d bytes, want %d", last, len(entry.Message), len(want))
+			}
+		}
+	})
+
 	t.Run("正常成功响应", func(t *testing.T) {
 		res := &fwResult{
 			Status:       200,
@@ -196,7 +214,7 @@ func TestBuildLogEntry_StreamDiagMsg(t *testing.T) {
 			Result:       res,
 			ErrMsg:       "unexpected EOF",
 		})
-		if !strings.Contains(entry.Message, "before HTTP response (no response body)") ||
+		if !strings.HasPrefix(entry.Message, "upstream connection failed before HTTP response") ||
 			!strings.Contains(entry.Message, "unexpected EOF") {
 			t.Fatalf("transport error message=%q", entry.Message)
 		}

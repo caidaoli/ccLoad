@@ -439,6 +439,36 @@ func TestPrivacyResponseWriterGeminiEmptyArgumentTerminator(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 还原跨帧占位符期间，固定心跳先发，原始文本仍按顺序还原。
+ * @param t 测试上下文。
+ */
+func TestPrivacyResponseWriterResponsesKeepalive(t *testing.T) {
+	session := privacyOutputTestSession(t)
+	const secret = "private-response-text"
+	token := privacyOutputTestToken(t, session, secret)
+	recorder := httptest.NewRecorder()
+	writer := newPrivacyResponseWriter(recorder, session)
+	delta := func(text string) string {
+		return "data: " + privacyOutputTestJSON(t, map[string]string{"type": "response.output_text.delta", "delta": text}) + "\n\n"
+	}
+	privacyOutputTestWrite(t, writer, delta(token[:1])+responsesKeepaliveEvent, 1)
+	writer.Flush()
+	if !recorder.Flushed || recorder.Body.String() != responsesKeepaliveEvent {
+		t.Fatalf("only a keepalive should be visible, got %q", recorder.Body)
+	}
+	privacyOutputTestWrite(t, writer, "data: "+`{"type":"keepalive","timestamp":123}`+"\n\n", 1)
+	privacyOutputTestWrite(t, writer, delta(token[1:]), 1)
+	if err := writer.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	events := privacyOutputTestEvents(t, recorder.Body.String())
+	if len(events) != 4 || events[1].Get("timestamp").Int() != 123 ||
+		events[2].Get("delta").String()+events[3].Get("delta").String() != secret {
+		t.Fatalf("unexpected restored stream: %s", recorder.Body)
+	}
+}
+
 func TestPrivacyResponseWriterProtocolChannels(t *testing.T) {
 	secret := "private\"\\value\n值"
 	session := privacyOutputTestSession(t)

@@ -1,14 +1,9 @@
-"""Behavioral tests for the local-only Codex client version updater CLI."""
-
-import os
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
 import unittest
 
+import codex_profile
+from test_client_profile import ProfileCases
 
-HELPER = Path(__file__).with_name("codex_profile.py")
+
 BASELINE = b'''package codexauth
 const (
     DefaultClientVersion    = "0.170.0"
@@ -18,89 +13,49 @@ const (
 // Preserve all unrelated bytes.\n'''
 
 
-def native_fixture(version="0.171.0"):
-    return b"\xcf\xfa\xed\xfe" + b"\0" * 60 + (
-        f"\0codex-mcp-client/{version}\0\0"
-        f"codex-doctor/{version}version response exceeds size limit"
-        f"clicodex-tui{version}failed to start embedded app server"
-    ).encode()
+class CodexProfileCLITest(ProfileCases, unittest.TestCase):
+    name = "codex"
+    main = staticmethod(codex_profile.main)
+    path = "internal/codexauth/service.go"
+    baseline = BASELINE
+    updated = BASELINE.replace(b"0.170.0", b"0.179.0")
+    change = "0.170.0 -> 0.179.0"
+    skipped = ("0.170.0", "0.99.9", "1.0.0")
+    final_event = "response.completed"
+    version = "0.179.0"
 
+    def version_output(self):
+        return f"codex-cli {self.version}\n"
 
-class CodexProfileCLITest(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.source = self.root / "internal/codexauth/service.go"
-        self.source.parent.mkdir(parents=True)
-        self.source.write_bytes(BASELINE)
-        self.binary = self.root / "native-codex"
-        self.binary.write_bytes(native_fixture())
-        self.binary.chmod(0o755)
+    def send_requests(self, env):
+        url = env["OPENAI_BASE_URL"] + "/responses"
+        headers = [("Authorization", "Bearer " + env["CODEX_API_KEY"]),
+                   ("User-Agent", f"codex_exec/{self.version} (Mac OS 27.3.0; arm64)")]
+        self.request(url, headers, expected=426, method="GET")
+        self.request(url, headers + [("Version", self.version)])
 
-    def run_cli(self, *args, explicit=True, env=None):
-        command = [sys.executable, str(HELPER), "--repo-root", str(self.root)]
-        if explicit:
-            command.extend(["--codex", str(self.binary)])
-        return subprocess.run(command + list(args), capture_output=True, text=True, env=env, timeout=15)
+    def test_missing_or_mismatched_version_and_conflicting_requests(self):
+        def send(env):
+            url = env["OPENAI_BASE_URL"] + "/responses"
+            for version, version_header in requests:
+                headers = [("Authorization", "Bearer " + env["CODEX_API_KEY"]),
+                           ("User-Agent", f"codex_exec/{version}")]
+                self.request(url, headers + ([("Version", version_header)] if version_header else []))
 
-    def assert_kept(self, result, code=0):
-        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-        self.assertEqual(self.source.read_bytes(), BASELINE)
+        self.send_requests = send
+        for requests in ([(self.version, None)], [(self.version, "0.180.0")],
+                         [(self.version, self.version), ("0.180.0", "0.180.0")]):
+            with self.subTest(requests=requests):
+                self.assert_kept("--apply")
 
-    def test_check_is_read_only(self):
-        result = self.run_cli("--check")
-        self.assert_kept(result)
-        self.assertIn("0.170.0 -> 0.171.0", result.stdout)
+    def test_wrong_key_and_wrong_endpoint_are_ignored(self):
+        def send(env):
+            url = env["OPENAI_BASE_URL"]
+            self.request(url + "/responses", [("Authorization", "Bearer wrong")], expected=403)
+            self.request(url + "/other", [("Authorization", "Bearer " + env["CODEX_API_KEY"])], expected=404)
 
-    def test_apply_updates_only_client_version(self):
-        result = self.run_cli("--apply")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.source.read_bytes(), BASELINE.replace(b'"0.170.0"', b'"0.171.0"'))
-
-    def test_equal_older_and_other_major_do_not_write(self):
-        for version in ("0.170.0", "0.99.9", "1.0.0"):
-            with self.subTest(version=version):
-                self.binary.write_bytes(native_fixture(version))
-                self.assert_kept(self.run_cli("--apply"))
-
-    def test_discovers_path_symlink_without_running_tools(self):
-        marker = self.root / "executed"
-        for name in ("curl", "npm", "brew"):
-            tool = self.root / name
-            tool.write_text(f'#!/bin/sh\nprintf invoked > "{marker}"\nexit 99\n')
-            tool.chmod(0o755)
-        (self.root / "codex").symlink_to(self.binary)
-        result = self.run_cli("--apply", explicit=False, env={**os.environ, "PATH": str(self.root)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(marker.exists())
-        self.assertIn(b'"0.171.0"', self.source.read_bytes())
-
-    def test_unknown_conflicting_and_script_sources_keep_baseline(self):
-        complete = native_fixture()
-        variants = {
-            "missing anchor": complete.replace(b"codex-doctor/", b"codex-other/"),
-            "renamed originator": complete.replace(b"clicodex-tui", b"clicodex-cli"),
-            "conflict": complete + native_fixture("0.172.0"),
-            "prerelease": native_fixture("0.172.0-alpha.1"),
-            "mixed stable and prerelease anchors": complete + native_fixture("0.171.0-rc.1"),
-            "build metadata": native_fixture("0.172.0+local.1"),
-            "trailing digit": complete.replace(b"codex-tui0.171.0f", b"codex-tui0.171.01"),
-            "script": b"#!/bin/sh\nexec node codex.js\n",
-        }
-        for name, data in variants.items():
-            with self.subTest(name=name):
-                self.binary.write_bytes(data)
-                result = self.run_cli("--apply")
-                self.assert_kept(result)
-                self.assertIn("WARNING", result.stderr)
-
-    def test_invalid_baseline_fails(self):
-        invalid = BASELINE.replace(b'"0.170.0"', b'"unknown"')
-        self.source.write_bytes(invalid)
-        result = self.run_cli("--apply")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(self.source.read_bytes(), invalid)
+        self.send_requests = send
+        self.assert_kept("--apply", message="missing or conflicting authenticated requests")
 
 
 if __name__ == "__main__":

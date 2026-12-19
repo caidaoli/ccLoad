@@ -41,11 +41,13 @@ Tag 形状固定：
    python3 scripts/codex_profile.py --check
    ```
 
-   已授权发布时改用 `python3 scripts/claude_profile.py --apply`。脚本只静态读取 PATH 中 `claude` 指向的本地原生安装，不执行客户端、不联网下载、不安装或升级 Claude。需要指定已核实的本地安装时可传 `--claude /absolute/path/to/claude`。当前识别已验证的 darwin-arm64 原生布局，包括内嵌 JavaScript（2.1.312 / 2.1.314）和 Bun AOT（2.1.346 / 2.1.347）。AOT 版校验 Stainless 请求头对象，并交叉核对 CLI 与 Node 版本。2.1.346 按已验证的常量序列定位 SDK 版本。2.1.347 的常量分散在不同位置，脚本通过对象表和 arm64 指令追踪 `X-Stainless-Package-Version` 的赋值，只有能确定唯一来源时才接受该版本。其他布局或脚本包装器按不支持处理，不执行它们来探测版本。
+   已授权发布时改用两个脚本的 `--apply`。脚本在 macOS 探测 PATH 中 `claude` 和 `codex` 指向的本地安装，也可用 `--claude /absolute/path/to/claude` 和 `--codex /absolute/path/to/codex` 指定。验证官方签名后，在临时目录和干净环境中运行 `--version`，再用随机测试 Key 执行 `claude --bare -p` 或 `codex exec`。`sandbox-exec` 将客户端网络限制在 `127.0.0.1` 的探针临时端口。实际请求的 `User-Agent` 版本必须与 `--version` 一致。探测失败时警告并保留已有基线。
 
-   仅当提取到同一安装中无歧义的 CLI / Stainless SDK / Node 兼容版本，且 CLI 与内置基线同主版本并更高时，才原子更新 `internal/app/anthropic_wire.go` 的三个软件版本常量。相同或更旧版本保持不动；找不到安装、格式不支持或提取有歧义时报告原因并沿用已有基线，禁止猜测缺失值。宿主机 OS/Arch 不进入账号指纹。源码常量异常或写入失败属于错误，修复后再继续。
+   外层沙箱可能禁止嵌套执行 `sandbox-exec`。若出现 `sandbox-exec failed to start client`，按环境的审批流程在外层沙箱之外重跑对应脚本，保留脚本内的签名和网络隔离检查。探测警告也会返回退出码 0，核对输出中是否有 `Extracted`。
 
-   Codex 同理：`codex_profile.py --apply` 只静态读取 PATH 中 `codex` 指向的本地原生安装（可用 `--codex` 指定），要求 `codex-mcp-client/`、`codex-doctor/` 与 `codex-tui` 三处内嵌版本一致且同主版本更高，才更新 `internal/codexauth/service.go` 的 `DefaultClientVersion`；UA 与 `Version` 由它派生，UA 中的宿主机 OS/终端保持内置值。当前识别已验证的 darwin-arm64 Homebrew 原生布局（0.171.0），npm 脚本包装器按不支持处理。
+   Claude 探针要求同一次请求使用 `js` 和 `node`，并读取 `X-Stainless-Package-Version` 和 `X-Stainless-Runtime-Version`。仅当拿到完整有效的 CLI / Stainless SDK / Node 版本，且 CLI 与内置基线同主版本并更高时，才原子更新 `internal/app/anthropic_wire.go` 的三个软件版本常量。宿主机 OS/Arch 不进入账号指纹。源码常量异常或写入失败属于错误，修复后再继续。
+
+   Codex 探针还校验请求的 `Version` 与 CLI 版本一致。只有探测得到同主版本且更高的无后缀正式版本时，才更新 `internal/codexauth/service.go` 的 `DefaultClientVersion`。UA 与 `Version` 由它派生，UA 中的宿主机 OS/终端保持内置值。
 
    若 Claude 基线已更新，先刷新受影响的 wire golden 并核对 diff 只包含预期版本、billing 指纹等变化：
 

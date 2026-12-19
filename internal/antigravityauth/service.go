@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -141,11 +141,15 @@ func (e *MetadataError) Is(target error) bool {
 // AccessTokenRejected reports a metadata authentication failure, excluding 403.
 func AccessTokenRejected(err error) bool { return errors.Is(err, errAccessTokenRejected) }
 
+/**
+ * @brief 渠道发现列表排除的上游模型 ID，不影响手动配置的模型转发。
+ */
 var unavailableModelIDs = map[string]struct{}{
 	"chat_20706":                  {},
 	"chat_23310":                  {},
 	"gemini-2.5-flash-thinking":   {},
 	"gemini-2.5-pro":              {},
+	"gemini-4-hydrogen-sonar":     {},
 	"tab_flash_lite_preview":      {},
 	"tab_jump_flash_lite_preview": {},
 }
@@ -627,12 +631,12 @@ func (s *Service) projectIDFromCodeAssist(ctx context.Context, accessToken strin
 }
 
 /**
- * @brief Discover model IDs from the selected Antigravity API.
- * @param ctx Request context.
- * @param baseURL Configured provider endpoint.
- * @param credential Selected account credential.
- * @return Model IDs authorized on this endpoint.
- * @return Error for an unusable credential, route, or catalog.
+ * @brief 从当前账号的 Antigravity 端点获取用于渠道配置的模型列表。
+ * @param ctx 请求上下文。
+ * @param baseURL 配置的上游地址。
+ * @param credential 当前账号凭证。
+ * @return 按名称排序的模型 ID，同组思考档优先保留 high。
+ * @return 凭证、地址或模型目录不可用时返回错误，成功时为 nil。
  */
 func (s *Service) FetchAvailableModels(ctx context.Context, baseURL string, credential *Credential) ([]string, error) {
 	if host, err := aicodeEndpoint(baseURL); err != nil {
@@ -642,7 +646,7 @@ func (s *Service) FetchAvailableModels(ctx context.Context, baseURL string, cred
 		if err != nil {
 			return nil, err
 		}
-		return catalog.availableModelIDs(), nil
+		return filterDiscoveredModels(catalog.availableModelIDs())
 	}
 
 	if credential == nil || strings.TrimSpace(credential.AccessToken) == "" {
@@ -675,15 +679,46 @@ func (s *Service) FetchAvailableModels(ctx context.Context, baseURL string, cred
 		if name == "" {
 			continue
 		}
-		if _, unavailable := unavailableModelIDs[name]; unavailable {
-			continue
-		}
 		models = append(models, name)
 	}
+	slices.Sort(models)
+	return filterDiscoveredModels(models)
+}
+
+/**
+ * @brief 排除黑名单和重复思考档，普通 high 优先于同一模型的 tiered-high。
+ * @param models 当前账号新生成的可选模型列表，原地筛选，不修改推理使用的上游目录。
+ * @return 保留原始大小写和顺序的模型列表。
+ * @return 过滤后没有可选模型时返回错误，成功时为 nil。
+ */
+func filterDiscoveredModels(models []string) ([]string, error) {
+	hasHigh := make(map[string]bool)
+	for _, id := range models {
+		if family, ok := strings.CutSuffix(strings.ToLower(id), "-high"); ok {
+			hasHigh[family] = true
+		}
+	}
+	models = slices.DeleteFunc(models, func(id string) bool {
+		id = strings.ToLower(id)
+		if _, blocked := unavailableModelIDs[id]; blocked {
+			return true
+		}
+		if family, tiered := strings.CutSuffix(id, "-tiered-high"); tiered {
+			return hasHigh[family]
+		}
+		sep := strings.LastIndexByte(id, '-')
+		if sep <= 0 || !hasHigh[id[:sep]] {
+			return false
+		}
+		switch id[sep+1:] {
+		case "minimal", "low", "medium", "xhigh", "max":
+			return true
+		}
+		return false
+	})
 	if len(models) == 0 {
 		return nil, errors.New("models: Antigravity returned an empty model list")
 	}
-	sort.Strings(models)
 	return models, nil
 }
 

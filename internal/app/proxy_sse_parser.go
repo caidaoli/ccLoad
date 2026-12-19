@@ -72,6 +72,7 @@ type sseUsageParser struct {
 	oversized        bool         // 当前事件超出大小限制，丢弃到事件边界后恢复解析
 	upstreamProtocol string       // 实际上游协议，用于精确平台判断。
 	responsesSSE     bool         ///< 上游声明 Responses 或已经发送 Responses 事件。
+	heartbeats       int          ///< 已解析的 JSON 保活事件数，供前缀探测和逐帧转发使用。
 	discardTail      string       // 丢弃超大事件时保留少量尾部，用于识别跨chunk的空行边界
 	scanner          jsonUsageParser
 	scanVersion      int
@@ -700,6 +701,7 @@ func (p *sseUsageParser) parseEvent(eventType, data string) error {
 	payloadType, _ := event["type"].(string)
 	effectiveType := cmp.Or(payloadType, eventType)
 	if isHeartbeatEventType(effectiveType) {
+		p.heartbeats++
 		return nil
 	}
 	if p.observeEvent != nil {

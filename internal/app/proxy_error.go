@@ -504,7 +504,8 @@ func buildProxyLogEntry(
 		ThinkingEffort:   reqCtx.thinkingEffort,
 	})
 	if cfg.UsesAntigravityOAuth() && cfg.AntigravityCredits {
-		entry.Message += " [credits]"
+		const suffix = " [credits]"
+		entry.Message = truncateUTF8(entry.Message, maxProxyLogMessageBytes-len(suffix)) + suffix
 	}
 	entry.ReasoningDecision = reqCtx.reasoningLogMetadata()
 	if reqCtx.privacyMasked.Total() > 0 {
@@ -640,15 +641,20 @@ func (s *Server) handleNetworkError(
 	// 记录日志：requestModel=原始请求模型，actualModel=实际转发模型
 	// Duration 使用「当前渠道开始到现在」的累计耗时：覆盖渠道内多 Key/多 URL 的累计等待时间，
 	// 但不跨越渠道边界，避免把先前渠道耗时算到本渠道日志上。
-	s.logProxyResult(reqCtx, cfg, actualModel, selectedKey, statusCode, time.Since(reqCtx.channelStartTime).Seconds(), res, err.Error())
+	message := err.Error()
+	s.logProxyResult(reqCtx, cfg, actualModel, selectedKey, statusCode, time.Since(reqCtx.channelStartTime).Seconds(), res, message)
 
+	clientCanceled := errors.Is(err, context.Canceled)
+	if clientCanceled {
+		message = context.Canceled.Error() // 流时序仅用于日志。
+	}
 	failure := &proxyResult{
 		status:           statusCode,
-		body:             []byte(err.Error()),
+		body:             []byte(message),
 		channelID:        &cfg.ID,
 		duration:         duration,
 		succeeded:        false,
-		isClientCanceled: errors.Is(err, context.Canceled),
+		isClientCanceled: clientCanceled,
 		proxyLogWritten:  true,
 	}
 	if errors.Is(err, util.ErrUpstreamPromptBlocked) && res != nil && res.ResponseCommitted {
@@ -1145,17 +1151,11 @@ func (s *Server) handleProxyErrorResponse(
 	if isAntigravityModelNotFound(cfg, res.Status) {
 		input.ModelScoped = true
 	}
-	// 日志改进: 明确标识上游返回的499错误
-	errMsg := ""
-	if res.Status == 499 {
-		errMsg = "upstream returned 499 (not client cancel)"
-	}
-
 	// Duration 使用「当前渠道开始到现在」的累计耗时（覆盖同渠道多URL尝试，不跨渠道）。
 	// Antigravity URL 回退错误要等重试器决定最终结果后再落日志；否则一次逻辑请求会产生多条日志。
 	logEntry := buildProxyLogEntry(
 		reqCtx, cfg, actualModel, selectedKey, res.Status,
-		time.Since(reqCtx.channelStartTime).Seconds(), res, errMsg,
+		time.Since(reqCtx.channelStartTime).Seconds(), res, "",
 	)
 
 	s.updateTokenStatsForProxy(reqCtx, failureTokenStatsOutcome(res.Status), duration, res, actualModel)

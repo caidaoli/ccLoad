@@ -593,8 +593,8 @@ func TestRunScheduledChannelChecks_CodexOAuthWithoutAPIKeys(t *testing.T) {
 	}{
 		{name: "current credential"},
 		{name: "expired credential", expired: true},
-		{name: "invalid credential", invalid: true, wantSkip: "加载 Codex OAuth 凭证失败"},
-		{name: "refresh failure", expired: true, refreshFails: true, wantSkip: "加载 Codex OAuth 凭证失败"},
+		{name: "invalid credential", invalid: true, wantSkip: "Codex OAuth credential load failed"},
+		{name: "refresh failure", expired: true, refreshFails: true, wantSkip: "Codex OAuth credential load failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var inferenceCalls, refreshCalls atomic.Int32

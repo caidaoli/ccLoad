@@ -2328,6 +2328,10 @@ func antigravityCatalogModels() []string {
 	return cliproxyregistry.CatalogModelIDs(antigravityauth.ChannelType)
 }
 
+/**
+ * @brief 验证 Antigravity 授权新建渠道时使用精简后的上游模型列表。
+ * @param t 测试上下文。
+ */
 func TestAntigravityOAuthCreatesDatabaseChannel(t *testing.T) {
 	t.Parallel()
 	store := newCodexAuthTestStore(t)
@@ -2410,7 +2414,7 @@ func TestAntigravityOAuthCreatesDatabaseChannel(t *testing.T) {
 		t.Fatalf("created Antigravity channel = %#v", channel)
 	}
 	wantModels := []model.ModelEntry{
-		{Model: "claude-opus-5-5-high"}, {Model: "claude-opus-5-5-low"},
+		{Model: "claude-opus-5-5-high"},
 		{Model: "gemini-3-flash"}, {Model: "gemini-3.8-flash-medium"},
 	}
 	wantURLs := []string{antigravityDailyBaseURL}

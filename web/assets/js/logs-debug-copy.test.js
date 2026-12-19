@@ -336,7 +336,7 @@ test('channelless count_tokens logs link to their debug-log entry', async () => 
   });
 });
 
-test('local privacy block logs display translated rule types and escape the message', async () => {
+test('privacy block logs display the original message with HTML escaping in both languages', async () => {
   const blocked = 'local: request blocked by privacy policy';
   const messages = [
     `${blocked}: PRIVATE_KEY, API_KEY, CUSTOM_TOKEN`,
@@ -347,14 +347,12 @@ test('local privacy block logs display translated rule types and escape the mess
   const entries = messages.map(message => ({
     time: Date.now(), status_code: 400, duration: 0, log_source: 'proxy', message
   }));
-  for (const [locale, expected] of [
-    ['zh-CN', ['隐私策略拦截，命中私钥、API 密钥、CUSTOM_TOKEN', '隐私策略拦截', '隐私策略拦截，命中&lt;custom&gt;&quot;']],
-    ['en', ['Blocked by privacy policy. Matched Private key, API key, CUSTOM_TOKEN', 'Blocked by privacy policy', 'Blocked by privacy policy. Matched &lt;custom&gt;&quot;']]
-  ]) {
+  const expected = [messages[0], blocked, `${blocked}: &lt;custom&gt;&quot;`, messages[3]];
+  for (const locale of ['zh-CN', 'en']) {
     await withLoadedLogsPage({ entries, locale }, ({ tbody }) => {
       const rendered = [...tbody.innerHTML.matchAll(/logs-message-text[^>]* title="([^"]*)">([^<]*)<\/span>/g)]
         .map(([, title, label]) => [title, label]);
-      assert.deepEqual(rendered, [...expected, messages[3]].map(message => [message, message]));
+      assert.deepEqual(rendered, expected.map(message => [message, message]));
     });
   }
 });

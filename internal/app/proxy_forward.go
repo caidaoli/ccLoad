@@ -975,7 +975,7 @@ func (s *Server) handleErrorResponse(
  * @param w 本次转发的响应写入器。
  * @param contentType 上游声明的媒体类型。
  * @param upstreamProtocol 本次尝试的上游协议。
- * @param responsesCursor 非空时为原生 HTTP Responses 按完整 SSE 事件转发并记录位置。
+ * @param responses 非空时为原生 HTTP Responses 按完整事件转发并单独保活。
  * @param beforeWrite 解析数据后、写入前的回调，可中止转发。
  * @return 本次使用的解析器，含已接收到的用量与结束状态。
  * @return 读取、解析、回调、取消或写入产生的错误。
@@ -986,7 +986,7 @@ func streamAndParseResponse(
 	w http.ResponseWriter,
 	contentType string,
 	upstreamProtocol string,
-	responsesCursor *responsesStreamCursor,
+	responses *responsesHTTPStream,
 	beforeWrite func(usageParser) error,
 ) (usageParser, error) {
 	makeFeed := func(parser usageParser) func([]byte) error {
@@ -1014,14 +1014,27 @@ func streamAndParseResponse(
 			}
 			return true
 		}
-		if responsesCursor != nil {
+		if responses != nil {
+			var dataEvent bool
 			parser.observeEvent = func(data string, _ map[string]any) {
-				responsesCursor.observe(gjson.Parse(data), "")
+				dataEvent = true
+				responses.cursor.observe(gjson.Parse(data), "")
 			}
 			// 只有完整事件才写给客户端，避免干净 EOF 留下的半帧污染随后的失败事件。
 			return streamTransformSSEEventsUntil(reqCtx.ctx, stream, w, nil, func(event []byte) ([][]byte, error) {
+				dataEvent = false
+				heartbeats := parser.heartbeats
 				if err := feed(event); err != nil {
 					return nil, err
+				}
+				if parser.heartbeats > heartbeats {
+					if !parser.HasStreamOutput() {
+						return nil, responses.heartbeat(event)
+					}
+					dataEvent = true
+				}
+				if dataEvent && parser.HasStreamOutput() {
+					responses.next = time.Now().Add(responsesKeepaliveInterval)
 				}
 				return [][]byte{event}, nil
 			}, stopAtTerminal)
@@ -1125,7 +1138,7 @@ func buildStreamDiagnostics(streamErr error, readStats *streamReadStats, streamC
 		if streamComplete {
 			return "" // 不触发冷却，数据已完整
 		}
-		return fmt.Sprintf("[WARN] 流传输中断: 错误=%v | 已读取=%d字节(分%d次) | 流结束标志=%v | 渠道=%s | Content-Type=%s | %s",
+		return fmt.Sprintf("stream interrupted: %v | in=%dB reads=%d complete=%v protocol=%s type=%s | %s",
 			streamErr, bytesRead, readCount, streamComplete, upstreamProtocol, contentType,
 			streamTimingDiagnostics(readStats))
 	}
@@ -1135,7 +1148,7 @@ func buildStreamDiagnostics(streamErr error, readStats *streamReadStats, streamC
 	if streamErr == nil && !streamComplete && bytesRead > 0 &&
 		upstreamProtocol == string(protocol.Anthropic) &&
 		strings.Contains(strings.ToLower(contentType), "text/event-stream") {
-		return fmt.Sprintf("[WARN] 流响应不完整: 正常EOF但缺少stop_reason/message_stop | 已读取=%d字节(分%d次) | 渠道=%s | Content-Type=%s | %s",
+		return fmt.Sprintf("upstream: EOF before stop_reason/message_stop | in=%dB reads=%d protocol=%s type=%s | %s",
 			bytesRead, readCount, upstreamProtocol, contentType, streamTimingDiagnostics(readStats))
 	}
 
@@ -1155,10 +1168,10 @@ func annotateStreamDisconnectError(streamErr error, readStats *streamReadStats) 
 
 func streamTimingDiagnostics(readStats *streamReadStats) string {
 	if readStats == nil {
-		return "流时序: 上游最后读取=未知 | 下游最后写入=未知 | 下游最后Flush=未知 | 下游已写=0字节"
+		return "stream timing unavailable"
 	}
 	return fmt.Sprintf(
-		"流时序: 上游最后读取=%.3fs | 下游最后写入=%.3fs(次数%d) | 下游最后Flush=%.3fs(次数%d) | 下游已写=%d字节",
+		"last read=%.3fs write=%.3fs (%d) flush=%.3fs (%d) out=%dB",
 		readStats.lastReadSec,
 		readStats.lastWriteSec, readStats.downstreamWrites,
 		readStats.lastFlushSec, readStats.downstreamFlushes,
@@ -1259,7 +1272,7 @@ func translatedStreamTruncationDiagnostics(client protocol.Protocol, readStats *
 	if readStats == nil || readStats.totalBytes == 0 || (client != protocol.Anthropic && client != protocol.Codex && client != protocol.OpenAI) {
 		return ""
 	}
-	return fmt.Sprintf("[WARN] 转换流不完整: 正常EOF但上游与转换输出均无终态 | 客户端=%s | 已读取=%d字节(分%d次) | 渠道=%s | Content-Type=%s | %s",
+	return fmt.Sprintf("upstream: EOF before terminal event | client=%s in=%dB reads=%d protocol=%s type=%s | %s",
 		client, readStats.totalBytes, readStats.readCount, upstreamProtocol, contentType, streamTimingDiagnostics(readStats))
 }
 
@@ -1549,6 +1562,27 @@ func isResponsesWebsocketResponseWriter(w http.ResponseWriter) bool {
 }
 
 /**
+ * @brief 仅为直通 Responses HTTP 流安装保活，正文探测和正常转发共用同一计时器。
+ * @param reqCtx 本次尝试的请求及协议转换计划。
+ * @param resp 上游响应，匹配时包装其正文。
+ * @param w 带写入统计的下游。
+ * @param upstreamProtocol 已知或探测出的上游协议。
+ * @return 原生 Responses 流状态，其他路径返回 nil。
+ */
+func prepareResponsesHTTPStream(reqCtx *requestContext, resp *http.Response, w http.ResponseWriter, upstreamProtocol string) *responsesHTTPStream {
+	if !reqCtx.isStreaming || upstreamProtocol != util.ProtocolCodex ||
+		reqCtx.transformPlan.ClientProtocol != protocol.Codex ||
+		reqCtx.transformPlan.RequestFamily != protocol.RequestFamilyResponses ||
+		!responseContentTypeIsSSE(resp, true) || isResponsesWebsocketResponseWriter(w) {
+		return nil
+	}
+	disableResponseWriteTimeout(w, "Responses SSE")
+	stream := &responsesHTTPStream{ReadCloser: resp.Body, target: w, next: time.Now().Add(responsesKeepaliveInterval)}
+	resp.Body = stream
+	return stream
+}
+
+/**
  * @brief 转发成功的上游响应并保留流内业务错误及已消耗用量
  * @param reqCtx 当前请求及协议转换状态
  * @param resp 上游 HTTP 响应
@@ -1575,6 +1609,9 @@ func (s *Server) handleSuccessResponse(
 	}
 	finishStreaming := func(result *fwResult, duration float64, streamErr error) (*fwResult, float64, error) {
 		if reqCtx != nil && reqCtx.isStreaming {
+			if result != nil && (streamErr != nil || result.StreamDiagMsg != "") {
+				result.streamLogMessage = readStats.failureSummary(streamErr)
+			}
 			streamErr = annotateStreamDisconnectError(streamErr, readStats)
 		}
 		return result, duration, streamErr
@@ -1656,6 +1693,10 @@ func (s *Server) handleSuccessResponse(
 			isSSE = responseIsSSE(resp, true)
 		}
 	}
+	responses, _ := resp.Body.(*responsesHTTPStream)
+	if responses == nil && isSSE {
+		responses = prepareResponsesHTTPStream(reqCtx, resp, w, upstreamProtocol)
+	}
 	if isSSE && isCodexResponses {
 		resp.Body = wrapCodexSSEBody(resp.Body)
 	}
@@ -1705,8 +1746,17 @@ func (s *Server) handleSuccessResponse(
 			}
 			return finishStreaming(result, reqCtx.Duration().Seconds(), err)
 		}
+		if reqCtx.transformPlan.ClientProtocol == protocol.Codex && !responseContentTypeIsSSE(resp, false) && responseWritten(w) {
+			// 前一渠道可能已发出 HTTP 200 和心跳，不能再把普通 JSON 当作 SSE 转发。
+			return finishStreaming(&fwResult{
+				Status: resp.StatusCode, UpstreamStatus: resp.StatusCode, Header: hdrClone, BytesReceived: readStats.totalBytes,
+			}, reqCtx.Duration().Seconds(), fmt.Errorf("%w: expected SSE after Responses keepalive", util.ErrUpstreamInvalidResponse))
+		}
 		if transform {
 			return finishStreaming(s.handleTranslatedStreamSuccessResponse(reqCtx, resp, hdrClone, w, string(detectedProtocol), readStats, observer))
+		}
+		if responses == nil && detectedProtocol == protocol.Codex {
+			responses = prepareResponsesHTTPStream(reqCtx, resp, w, upstreamProtocol)
 		}
 	}
 
@@ -1743,9 +1793,9 @@ func (s *Server) handleSuccessResponse(
 
 	// [FIX] 流式请求：禁用 WriteTimeout，避免长时间流被服务器自己切断
 	// Go 1.20+ http.ResponseController 支持动态调整 WriteDeadline
-	if reqCtx.isStreaming {
+	if reqCtx.isStreaming && responses == nil {
 		disableResponseWriteTimeout(w, "流式")
-	} else {
+	} else if !reqCtx.isStreaming {
 		disableResponseWriteTimeout(w, "非流式")
 	}
 
@@ -1763,15 +1813,8 @@ func (s *Server) handleSuccessResponse(
 
 	// 流式传输并解析usage
 	contentType := resp.Header.Get("Content-Type")
-	var responsesCursor *responsesStreamCursor
-	if reqCtx.isStreaming && upstreamProtocol == util.ProtocolCodex &&
-		reqCtx.transformPlan.ClientProtocol == protocol.Codex &&
-		reqCtx.transformPlan.RequestFamily == protocol.RequestFamilyResponses &&
-		!isResponsesWebsocketResponseWriter(w) {
-		responsesCursor = &responsesStreamCursor{}
-	}
 	parser, streamErr := streamAndParseResponse(
-		reqCtx, resp.Body, streamWriter, contentType, upstreamProtocol, responsesCursor,
+		reqCtx, resp.Body, streamWriter, contentType, upstreamProtocol, responses,
 		func(parser usageParser) error {
 			if deferredWriter == nil || deferredWriter.Committed() {
 				return nil
@@ -1801,7 +1844,7 @@ func (s *Server) handleSuccessResponse(
 	nativeResponsesTruncated := false
 	if sseParser, ok := parser.(*sseUsageParser); ok {
 		streamErr = sseParser.geminiFilterBlockError(streamErr)
-		if responsesCursor != nil && streamErr == nil && parser.GetLastError() == nil &&
+		if responses != nil && streamErr == nil && parser.GetLastError() == nil &&
 			!parser.IsStreamComplete() && (parser.HasStreamOutput() || sseParser.HasStreamMetadata()) {
 			streamErr = context.Cause(reqCtx.ctx)
 			if streamErr == nil {
@@ -1898,7 +1941,7 @@ func (s *Server) handleSuccessResponse(
 		}
 	}
 	if nativeResponsesTruncated && result.ResponseCommitted {
-		result.UnterminatedStream = responsesCursor
+		result.UnterminatedStream = &responses.cursor
 	}
 
 	// 生成流诊断消息（仅流请求）
@@ -3039,19 +3082,26 @@ func (s *Server) handleResponse(
 	if handled, res, duration, err := s.probeSoftErrorResponse(reqCtx, resp, hdrClone, cfg, upstreamProtocol, readStats); handled {
 		return res, duration, err
 	}
+	var filtered *oauthQuotaResponseWriter
+	if hideOAuthQuota(cfg) {
+		filtered = &oauthQuotaResponseWriter{ResponseWriter: w, streaming: reqCtx.isStreaming}
+		w = filtered
+	}
 	if rules != nil {
+		if reqCtx.isStreaming {
+			w = wrapStreamResponseWriter(w, readStats, reqCtx.startTime)
+			prepareResponsesHTTPStream(reqCtx, resp, w, upstreamProtocol)
+		}
 		if res := probeConfiguredSuccessResponse(reqCtx, resp, probeBody, rules, readStats, upstreamProtocol); res != nil {
 			return res, reqCtx.Duration().Seconds(), nil
 		}
 	}
 
-	if !hideOAuthQuota(cfg) {
-		return s.handleSuccessResponse(reqCtx, resp, hdrClone, w, upstreamProtocol, readStats, observer)
-	}
-	filtered := &oauthQuotaResponseWriter{ResponseWriter: w, streaming: reqCtx.isStreaming}
-	result, duration, err := s.handleSuccessResponse(reqCtx, resp, hdrClone, filtered, upstreamProtocol, readStats, observer)
-	if finishErr := filtered.finish(); finishErr != nil && err == nil {
-		err = finishErr
+	result, duration, err := s.handleSuccessResponse(reqCtx, resp, hdrClone, w, upstreamProtocol, readStats, observer)
+	if filtered != nil {
+		if finishErr := filtered.finish(); finishErr != nil && err == nil {
+			err = finishErr
+		}
 	}
 	return result, duration, err
 }
@@ -3593,11 +3643,9 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 		}
 		log.Printf("[TIMEOUT] [流式请求超时-流传输中断] 渠道ID=%d: %v", cfg.ID, err)
 	} else if err != nil {
-		// Cancellation closes the response body to unblock a pending read. Depending
-		// on scheduling, that read may report io.ErrClosedPipe/net.ErrClosed before
-		// the transport returns ctx.Err(). Preserve the cause that controls retries.
-		// 保留管理员中断的控制信号，不能退化成客户端取消。
-		if cause := context.Cause(reqCtx.ctx); cause != nil {
+		// 取消关闭响应体时可能只读到 closed pipe，此时以取消原因为准。
+		// 已包装同一原因的错误还包含流时序，直接保留。
+		if cause := context.Cause(reqCtx.ctx); cause != nil && !errors.Is(err, cause) {
 			err = cause
 		}
 	}
@@ -3893,7 +3941,7 @@ func (s *Server) handleCommittedAwareProxyError(
 			writeOpenAIStreamErrorEvent(w, message)
 		case reqCtx.clientProtocol == protocol.Codex:
 			if !isResponsesWebsocketResponseWriter(w) {
-				writeResponsesStreamFailedEvent(w, *res.UnterminatedStream, message)
+				writeResponsesStreamFailedEvent(w, *res.UnterminatedStream, res.SSEErrorEvent)
 			}
 		}
 	}
@@ -4380,6 +4428,7 @@ func (s *Server) forwardAttempt(
 			return nil, cooldown.ActionRetryChannel, err
 		}
 		if errors.Is(err, util.ErrUpstreamStreamTimeout) && res != nil {
+			res.streamLogMessage = "gateway: " + strings.TrimSuffix(err.Error(), ": "+util.ErrUpstreamStreamTimeout.Error())
 			res.StreamDiagMsg = err.Error()
 		}
 		if res != nil && res.StreamDiagMsg != "" {

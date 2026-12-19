@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -597,6 +598,101 @@ func TestDeferredResponseWriterTracksCommittedOutput(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证上游沉默、仅有元数据、以及正文后的注释均不会阻断 Responses 保活。
+ * @param t 测试上下文。
+ */
+func TestResponsesHTTPIdleKeepalive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, upstream := io.Pipe()
+		defer func() { _ = upstream.Close() }()
+		req := &requestContext{
+			ctx: t.Context(), startTime: time.Now(), isStreaming: true,
+			transformPlan: protocol.TransformPlan{
+				ClientProtocol: protocol.Codex, UpstreamProtocol: protocol.Codex,
+				RequestFamily: protocol.RequestFamilyResponses,
+			},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK, Body: reader,
+			Header: http.Header{"Content-Type": {"text/event-stream"}},
+		}
+		w := httptest.NewRecorder()
+		stats := &streamReadStats{}
+		attachFirstByteDetector(req, resp, stats, nil)
+		finished := make(chan error, 1)
+		var result *fwResult
+		go func() {
+			var err error
+			result, _, err = (&Server{}).handleSuccessResponse(req, resp, resp.Header.Clone(), w, util.ProtocolCodex, stats, nil)
+			finished <- err
+		}()
+		send := func(data string) {
+			t.Helper()
+			if _, err := io.WriteString(upstream, data+"\n\n"); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		time.Sleep(16 * time.Second)
+		send(`data: {"type":"response.created","response":{"id":"resp_1"}}`)
+		time.Sleep(6 * time.Second)
+		send(`data: {"type":"response.output_text.delta","delta":"ok"}`)
+		time.Sleep(8 * time.Second)
+		send(": ping")
+		time.Sleep(3 * time.Second)
+		send(`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`)
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+		if result.FirstByteTime != 22 {
+			t.Fatalf("first output = %v seconds, want 22", result.FirstByteTime)
+		}
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		for _, typ := range []string{"keepalive", "keepalive", "response.created", "response.output_text.delta", "", "keepalive", "response.completed"} {
+			frame, ok := nextSSEEvent(w.Body)
+			_, data := parseSSEEventChunk(frame)
+			if !ok || gjson.GetBytes(data, "type").String() != typ {
+				t.Fatalf("expected %q, got %q", typ, frame)
+			}
+		}
+		if w.Body.Len() != 0 {
+			t.Fatalf("unexpected SSE output after completion: %s", w.Body)
+		}
+	})
+}
+
+/**
+ * @brief 上游首帧迟迟未到且下游心跳写失败时，中断读取并保留下游错误，不触发上游冷却。
+ * @param t 测试上下文。
+ */
+func TestResponsesHTTPKeepaliveWriteFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, upstream := io.Pipe()
+		defer func() { _ = upstream.Close() }()
+		req := &requestContext{
+			ctx: t.Context(), startTime: time.Now(), isStreaming: true,
+			transformPlan: protocol.TransformPlan{
+				ClientProtocol: protocol.Codex, UpstreamProtocol: protocol.Codex,
+				RequestFamily: protocol.RequestFamilyResponses,
+			},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK, Body: reader,
+			Header: http.Header{"Content-Type": {"text/event-stream"}},
+		}
+		w := &streamStatsResponseWriter{writeErr: io.ErrClosedPipe}
+		result, _, err := (&Server{}).handleSuccessResponse(req, resp, resp.Header.Clone(), w, util.ProtocolCodex, &streamReadStats{}, nil)
+		if !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected downstream cancellation with original write error, got %v", err)
+		}
+		if w.writeCalls != 1 || result.ResponseCommitted || result.StreamDiagMsg != "" || result.FirstByteTime != 0 {
+			t.Fatalf("writes=%d, result=%+v", w.writeCalls, result)
+		}
+	})
+}
+
 func TestHandleSuccessResponseTracksRawStreamAndClientCancel(t *testing.T) {
 	const body = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"
 	reqCtx := &requestContext{
@@ -624,7 +720,7 @@ func TestHandleSuccessResponseTracksRawStreamAndClientCancel(t *testing.T) {
 	if result == nil || result.StreamDiagMsg != "" {
 		t.Fatalf("client cancellation should keep StreamDiagMsg empty, result=%#v", result)
 	}
-	if !strings.Contains(err.Error(), "流时序:") || !strings.Contains(err.Error(), "下游最后写入") {
+	if !strings.Contains(err.Error(), "last read=") || !strings.Contains(err.Error(), "write=") {
 		t.Fatalf("client cancellation error lacks timing diagnostics: %v", err)
 	}
 	if readStats.lastReadSec <= 0 || readStats.downstreamBytes != int64(len(body)) ||

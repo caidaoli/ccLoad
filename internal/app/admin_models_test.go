@@ -1527,6 +1527,10 @@ func TestAdminModels_HandleFetchModels(t *testing.T) {
 	})
 }
 
+/**
+ * @brief 验证手动获取和批量刷新只合并同组有 high 的思考档，保留上游名称和独立变体。
+ * @param t 测试上下文。
+ */
 func TestAdminModels_HandleFetchModels_AntigravityOAuth(t *testing.T) {
 	const accessToken = "antigravity-access-token-that-must-not-leak"
 	var primaryUnavailable atomic.Bool
@@ -1557,12 +1561,25 @@ func TestAdminModels_HandleFetchModels_AntigravityOAuth(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"models":{
 			"CLAUDE-SONNET-5-5-HIGH":{},
+			"claude-sonnet-5-5-low":{},
+			"claude-sonnet-5-5-medium":{},
 			"chat_20706":{},
 			"chat_23310":{},
 			"gemini-2.5-flash-thinking":{},
 			"gemini-2.5-pro":{},
 			"gemini-3-flash":{},
 			"gemini-3.8-flash-medium":{},
+			"gemini-4-hydrogen":{},
+			"gemini-4-hydrogen-minimal":{},
+			"gemini-4-hydrogen-high":{},
+			"gemini-4-hydrogen-max":{},
+			"gemini-4-hydrogen-sonar":{},
+			"gemini-4-hydrogen-tiered":{},
+			"gemini-4-hydrogen-tiered-high":{},
+			"gemini-4-hydrogen-tiered-xhigh":{},
+			"gemini-helium-high":{},
+			"gemini-helium-tiered-high":{},
+			"gemini-helium-tiered-xhigh":{},
 			"tab_flash_lite_preview":{},
 			"tab_jump_flash_lite_preview":{},
 			"upstream-only-model":{}
@@ -1623,6 +1640,10 @@ func TestAdminModels_HandleFetchModels_AntigravityOAuth(t *testing.T) {
 		{Model: "CLAUDE-SONNET-5-5-HIGH", RedirectModel: "CLAUDE-SONNET-5-5-HIGH"},
 		{Model: "gemini-3-flash", RedirectModel: "gemini-3-flash"},
 		{Model: "gemini-3.8-flash-medium", RedirectModel: "gemini-3.8-flash-medium"},
+		{Model: "gemini-4-hydrogen", RedirectModel: "gemini-4-hydrogen"},
+		{Model: "gemini-4-hydrogen-high", RedirectModel: "gemini-4-hydrogen-high"},
+		{Model: "gemini-4-hydrogen-tiered", RedirectModel: "gemini-4-hydrogen-tiered"},
+		{Model: "gemini-helium-high", RedirectModel: "gemini-helium-high"},
 		{Model: "upstream-only-model", RedirectModel: "upstream-only-model"},
 	}
 	if !resp.Success || !reflect.DeepEqual(resp.Data.Models, want) || resp.Data.Protocol != "gemini" {

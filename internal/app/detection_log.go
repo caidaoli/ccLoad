@@ -12,19 +12,19 @@ import (
 
 func selectScheduledCheckModel(cfg *model.Config) (string, string) {
 	if cfg == nil || len(cfg.ModelEntries) == 0 {
-		return "", "未配置模型"
+		return "", "no models configured"
 	}
 	if cfg.ScheduledCheckModel == "" {
 		models := cfg.GetModels()
 		if len(models) == 0 {
-			return "", "未配置已启用模型"
+			return "", "no enabled models"
 		}
 		return models[0], ""
 	}
 	if cfg.SupportsModel(cfg.ScheduledCheckModel) {
 		return cfg.ScheduledCheckModel, ""
 	}
-	return "", "scheduled_check_model 不在渠道模型列表中"
+	return "", "scheduled_check_model is not configured on this channel"
 }
 
 func detectionLogFromResult(cfg *model.Config, logSource, requestModel, actualModel string, key channelTestKeySelection, clientIP, requestThinkingEffort string, result map[string]any) *model.LogEntry {
@@ -84,7 +84,7 @@ func detectionSkipLog(cfg *model.Config, logSource, modelName, reason string) *m
 		ChannelID:      cfg.ID,
 		Model:          modelName,
 		StatusCode:     0,
-		Message:        strings.TrimSpace(reason),
+		Message:        detectionLogError(reason),
 		CostMultiplier: cfg.CostMultiplier,
 	}
 }
@@ -157,14 +157,110 @@ func populateLogEntryUsage(entry *model.LogEntry, usage map[string]any) {
 	}
 }
 
+/**
+ * @brief 提取检测的日志文本，保留上游原文及管理接口的本地化响应。
+ * @param result 手动或定时检测结果。
+ * @return 检测摘要，没有消息时返回 unknown。
+ */
 func detectionMessage(result map[string]any) string {
+	if msg := strings.TrimSpace(getResultString(result, "error")); msg != "" {
+		apiError, _ := getResultMap(result, "api_error")
+		if extractTestAPIErrorMessage(apiError) == msg || strings.Contains(getResultString(result, "upstream_response_body"), msg) {
+			return truncateUTF8(msg, maxProxyLogMessageBytes)
+		}
+		return detectionLogError(msg)
+	}
 	if msg := getResultString(result, "message"); strings.TrimSpace(msg) != "" {
 		return msg
 	}
-	if msg := getResultString(result, "error"); strings.TrimSpace(msg) != "" {
-		return msg
-	}
 	return "unknown"
+}
+
+/**
+ * @brief 管理接口的中文提示还用于 URL 故障分类，仅在写检测日志时替换本地标题。
+ */
+var detectionErrorTitles = map[string]string{
+	"流式请求首个有效内容超时":                 "gateway timeout",
+	"流式请求总超时":                      "gateway timeout",
+	"非流式请求超时":                      "gateway timeout",
+	"网络请求失败":                       "upstream request failed",
+	"读取响应失败":                       "upstream read failed",
+	"读取流式响应失败":                     "upstream stream read failed",
+	"API返回错误状态":                    "upstream status",
+	"渠道测试已取消":                      "channel test canceled",
+	"客户端已取消请求":                     "downstream: canceled",
+	"渠道已达到RPM限制":                   "channel RPM limit reached",
+	"渠道已达到并发限制":                    "channel concurrency limit reached",
+	"渠道URL为空":                      "missing channel URL",
+	"渠道测试失败":                       "channel test failed",
+	"未找到可用URL":                     "no available channel URL",
+	"未找到支持 OpenAI Images API 的URL": "no URL supports the OpenAI Images API",
+	"上游返回空结果":                      "empty upstream result",
+	"上游返回空响应":                      "empty upstream response",
+	"上游返回空响应体":                     "empty upstream response",
+	"上游返回了非预期响应":                   "unexpected upstream response",
+	"上游返回了无效的 JSON 响应":             "invalid upstream JSON",
+	"上游返回错误":                       "upstream error",
+	"上游返回了结构化错误":                   "upstream error",
+	"上游响应中没有可显示文本":                 "no text in upstream response",
+	"上游响应中没有可显示图片":                 "no image in upstream response",
+	"Chat Completions 响应中没有可显示图片":  "no image in chat completion",
+	"解析 WebSocket URL 失败":          "invalid WebSocket URL",
+	"创建HTTP请求失败":                   "HTTP request creation failed",
+	"构造测试请求失败":                     "test request creation failed",
+	"构造 Anthropic 测试身份失败":          "Anthropic identity setup failed",
+	"解码 Anthropic 测试响应失败":          "Anthropic response decoding failed",
+	"解码 Anthropic 对话响应失败":          "Anthropic response decoding failed",
+	"解包 Antigravity 测试请求失败":        "Antigravity request unwrapping failed",
+	"解包 Antigravity 测试响应失败":        "Antigravity response unwrapping failed",
+	"转换测试响应失败":                     "response conversion failed",
+	"刷新 OAuth 凭证失败":                "OAuth refresh failed",
+	"Cursor 凭证不可用":                 "Cursor credentials unavailable",
+	"Cursor 推理需要导入 User API Key":   "Cursor requires a user API key",
+	"Cursor SDK Bridge 未返回结果":      "empty Cursor SDK bridge result",
+	"该模型未配置可用 Key":                 "no available API key for model",
+	"URL 不支持 OpenAI Images API":    "URL does not support the OpenAI Images API",
+}
+
+/**
+ * @brief 保留模型、协议、凭证类型和底层错误等诊断信息。
+ * @param message 检测失败或跳过原因。
+ * @return 英文摘要，外部错误保留原文。
+ */
+func detectionLogError(message string) string {
+	message = truncateUTF8(strings.TrimSpace(message), maxProxyLogMessageBytes)
+	title, detail, _ := strings.Cut(message, ": ")
+	switch {
+	case strings.HasPrefix(title, "加载 ") && strings.HasSuffix(title, " 凭证失败"):
+		title = strings.TrimSuffix(strings.TrimPrefix(title, "加载 "), " 凭证失败") + " credential load failed"
+	case strings.HasPrefix(title, "URL 不支持当前协议 "):
+		title = "URL does not support " + strings.TrimPrefix(title, "URL 不支持当前协议 ")
+	case strings.HasPrefix(title, "上游返回错误 HTTP "):
+		title = "upstream status " + strings.TrimPrefix(title, "上游返回错误 HTTP ")
+	case strings.HasSuffix(title, "没有可用的 API Key"):
+		title = "no available API key for model"
+	case strings.HasSuffix(title, "的配置行均已停用"):
+		title = "all model entries disabled"
+	case strings.HasSuffix(title, "不在此渠道的支持列表中"):
+		title = "model not supported by channel"
+	case strings.HasPrefix(title, "生图响应超过 "):
+		title = "image response too large"
+	case strings.HasPrefix(title, "不支持的 OAuth 认证类型 "):
+		title = "unsupported OAuth type " + strings.TrimPrefix(title, "不支持的 OAuth 认证类型 ")
+	case strings.HasSuffix(title, "不受 Codex Images API 支持；可用模型"), strings.HasPrefix(title, "xAI Images API 不支持模型 "):
+		title = "unsupported image model, available models"
+	case detectionErrorTitles[title] != "":
+		title = detectionErrorTitles[title]
+	default:
+		return message
+	}
+	if detail != "" {
+		if translated := detectionErrorTitles[detail]; translated != "" {
+			detail = translated
+		}
+		title += ": " + detail
+	}
+	return truncateUTF8(title, maxProxyLogMessageBytes)
 }
 
 func getResultString(result map[string]any, key string) string {

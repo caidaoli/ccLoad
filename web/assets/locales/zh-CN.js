@@ -1283,8 +1283,6 @@ window.I18N_LOCALES['zh-CN'] = {
   'logs.sourceCountTokensBadge': '计数',
   'logs.privacyMaskedTitle': '隐私脱敏：{groups}',
   'logs.privacyMaskDuration': '脱敏耗时 {duration}',
-  'logs.privacyBlocked': '隐私策略拦截',
-  'logs.privacyBlockedKinds': '隐私策略拦截，命中{kinds}',
   'logs.loading': '正在加载日志...',
   'logs.noData': '暂无日志数据',
   'logs.adjustFilter': '请调整筛选条件或检查时间范围',

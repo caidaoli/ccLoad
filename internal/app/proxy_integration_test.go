@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"compress/gzip"
@@ -13583,7 +13584,7 @@ func TestProxy_DebugLogDistinguishesTransportErrorFromEmptyHTTPResponse(t *testi
 		}
 
 		entry := waitForProxyLog(t, env, "gpt-transport-debug")
-		if !strings.Contains(entry.Message, "before HTTP response (no response body)") ||
+		if !strings.HasPrefix(entry.Message, "upstream connection failed before HTTP response") ||
 			!strings.Contains(entry.Message, "unexpected EOF") {
 			t.Fatalf("log message=%q", entry.Message)
 		}
@@ -20147,6 +20148,42 @@ func TestProxy_Upstream408CoolsModelAndFailsOver(t *testing.T) {
 }
 
 /**
+ * @brief 上游 499 在日志中保留原始状态，支持复制到冷却规则测试。
+ * @param t 当前测试上下文。
+ */
+func TestProxy_Upstream499LogSupportsCooldownDetection(t *testing.T) {
+	t.Parallel()
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(499)
+		_, _ = io.WriteString(w, `{"error":{"message":"context canceled"}}`)
+	}))
+	defer upstream.Close()
+	env := setupProxyTestEnv(t, []testChannel{{name: "primary", models: "gpt-4"}}, map[int]string{0: upstream.URL})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-api-key")
+	response := httptest.NewRecorder()
+	env.engine.ServeHTTP(response, req)
+	entry := waitForProxyLog(t, env, "gpt-4")
+	if response.Code != http.StatusBadGateway || entry.StatusCode != 499 || !strings.HasPrefix(entry.Message, "upstream status 499: ") {
+		t.Fatalf("response=%d log=%d %q", response.Code, entry.StatusCode, entry.Message)
+	}
+
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/cooldown-detection/test",
+		map[string]any{"status_code": 200, "error_body": entry.Message}))
+	env.server.HandleCooldownDetectionTest(c)
+	var data struct {
+		StatusCode int  `json:"status_code"`
+		ParsedLog  bool `json:"parsed_log"`
+	}
+	mustUnmarshalAPIResponseData(t, w.Body.Bytes(), &data)
+	if !data.ParsedLog || data.StatusCode != 499 {
+		t.Fatalf("cooldown test did not recognize upstream 499: %+v", data)
+	}
+}
+
+/**
  * @brief 验证上游 broken pipe 在取消或下游提交前后的换渠边界。
  * @param t 当前测试上下文。
  */
@@ -20215,6 +20252,15 @@ func TestProxy_UpstreamBrokenPipe(t *testing.T) {
 			entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool { return entry.StatusCode != http.StatusOK })
 			if entry == nil || entry.StatusCode != tc.wantLog {
 				t.Fatalf("primary attempt log=%+v, want status %d", entry, tc.wantLog)
+			}
+			wantSource := "upstream connection failed "
+			if tc.cancel {
+				wantSource = "downstream: "
+			} else if tc.committed {
+				wantSource = "upstream: "
+			}
+			if !strings.HasPrefix(entry.Message, wantSource) {
+				t.Fatalf("log message=%q, want source %q", entry.Message, wantSource)
 			}
 			if tc.cancel {
 				cooldowns, err := env.store.GetAllChannelCooldowns(t.Context())
@@ -22590,9 +22636,9 @@ func TestProxy_CanceledCommittedStreamKeepsRateLimitCooldown(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			env := setupProxyTestEnv(t, []testChannel{
+			env := setupProxyTestEnvWithSettings(t, []testChannel{
 				{name: "primary", models: "gpt-4"}, {name: "fallback", models: "gpt-4"},
-			}, map[int]string{0: upstream.URL, 1: upstream.URL})
+			}, map[int]string{0: upstream.URL, 1: upstream.URL}, debugLogEnabledSettings)
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
 				strings.NewReader(`{"model":"gpt-4","stream":true,"messages":[{"role":"user","content":"hi"}]}`)).WithContext(ctx)
 			req.Header.Set("Content-Type", "application/json")
@@ -22601,8 +22647,20 @@ func TestProxy_CanceledCommittedStreamKeepsRateLimitCooldown(t *testing.T) {
 			if client.Code != http.StatusOK || !strings.Contains(client.Body.String(), cancelOn) || upstreamCalls.Load() != 1 {
 				t.Fatalf("status=%d body=%s upstream calls=%d", client.Code, client.Body, upstreamCalls.Load())
 			}
-			if entry := waitForProxyLog(t, env, "gpt-4"); entry.StatusCode != 499 {
+			entry := waitForProxyLog(t, env, "gpt-4")
+			if entry.StatusCode != 499 {
 				t.Fatalf("client cancel status=%d, want 499", entry.StatusCode)
+			}
+			want := fmt.Sprintf("downstream: canceled | in=%dB out=%dB | last read/write/flush=", client.Body.Len(), client.Body.Len())
+			if !strings.HasPrefix(entry.Message, want) || !strings.HasSuffix(entry.Message, "ms") {
+				t.Fatalf("499 log=%q, want %q and timing in ms", entry.Message, want)
+			}
+			debugLog, err := env.store.GetDebugLogByLogID(t.Context(), entry.ID)
+			if err != nil || debugLog == nil {
+				t.Fatalf("missing 499 debug log: %v", err)
+			}
+			if !strings.Contains(debugLog.UpstreamError, "context canceled (last read=") || !strings.Contains(debugLog.UpstreamError, "flush=") {
+				t.Fatalf("cancellation lost stream timings: %q", debugLog.UpstreamError)
 			}
 			cooldowns, err := env.store.GetAllKeyCooldowns(t.Context())
 			if err != nil {
@@ -22674,6 +22732,153 @@ func TestProxy_ResponsesMetadataThenSSEError_RetriesNextChannel(t *testing.T) {
 	}
 	if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
 		t.Fatalf("upstream calls first=%d second=%d, want 1/1", firstCalls.Load(), secondCalls.Load())
+	}
+}
+
+/**
+ * @brief 保活先于模型输出到达客户端，后续仍可切换渠道或回传 SSE 失败终态。
+ * @param t 测试上下文。
+ */
+func TestProxy_CodexKeepaliveBeforeFailover(t *testing.T) {
+	t.Parallel()
+
+	const overload = "event: error\n" + `data: {"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Overloaded"}}` + "\n\n"
+	for _, tc := range []struct {
+		name         string
+		secondSSE    string
+		secondJSON   string
+		wantCode     string
+		successRules *model.CooldownDetectionRules
+	}{
+		{
+			name: "second channel completes after first channel success body probe",
+			secondSSE: "event: response.output_text.delta\n" + `data: {"type":"response.output_text.delta","delta":"backup"}` + "\n\n" +
+				"event: response.completed\n" + `data: {"type":"response.completed","response":{"id":"resp-second","status":"completed","output":[]}}` + "\n\n",
+			successRules: &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{
+				Enabled: true, Name: "Explicit success body", StatusCodes: []int{http.StatusOK},
+				MessagePattern: "^quota unavailable", Scope: model.CooldownScopeChannel,
+				Mode: model.CooldownModeFixed, CooldownSeconds: 90,
+			}}},
+		},
+		{name: "all channels fail", secondSSE: overload, wantCode: "server_is_overloaded"},
+		{name: "flat error", secondSSE: "event: error\n" + `data: {"type":"error","code":"server_is_overloaded","message":"Overloaded"}` + "\n\n", wantCode: "server_is_overloaded"},
+		{name: "wrapped error", secondSSE: "event: error\n" + `data: {"type":"error","body":{"error":{"code":"server_is_overloaded","message":"Overloaded"}}}` + "\n\n", wantCode: "server_is_overloaded"},
+		{name: "second channel returns JSON", secondJSON: `{"id":"resp-json","status":"completed","output":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("X-Codex-Turn-State", "first-channel-state")
+				_, _ = io.WriteString(w, "event: response.created\n"+`data: {"type":"response.created","response":{"id":"resp-first","status":"in_progress"}}`+"\n\n"+
+					"event: keepalive\n"+`data: {"type":"keepalive","timestamp":123}`+"\n\n")
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					return
+				}
+				select {
+				case <-release:
+					_, _ = io.WriteString(w, overload)
+				case <-r.Context().Done():
+				}
+			}))
+			defer first.Close()
+			var secondCalls atomic.Int32
+			second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				secondCalls.Add(1)
+				if tc.secondJSON != "" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, tc.secondJSON)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.secondSSE)
+			}))
+			defer second.Close()
+
+			env := setupProxyTestEnv(t, []testChannel{
+				{name: "first", upstreamProtocol: util.ProtocolCodex, models: "gpt-test", priority: 100, cooldownDetectionRules: tc.successRules},
+				{name: "second", upstreamProtocol: util.ProtocolCodex, models: "gpt-test", priority: 50},
+			}, map[int]string{0: first.URL, 1: second.URL})
+			env.server.client = first.Client()
+			proxy := httptest.NewServer(env.engine)
+			defer proxy.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, proxy.URL+"/v1/responses",
+				strings.NewReader(`{"model":"gpt-test","stream":true,"input":"hi"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer test-api-key")
+			req.Header.Set("User-Agent", "codex_cli_rs/0.153.4")
+			resp, err := proxy.Client().Do(req)
+			if err != nil {
+				t.Fatalf("wait for keepalive before releasing upstream failure: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+				t.Fatalf("status=%d headers=%v, want 200 SSE", resp.StatusCode, resp.Header)
+			}
+			if state := resp.Header.Get("X-Codex-Turn-State"); state != "" {
+				t.Fatalf("keepalive exposed first channel turn state %q", state)
+			}
+
+			reader := bufio.NewReader(resp.Body)
+			heartbeat, err := readSSEBlock(reader)
+			if err != nil {
+				t.Fatalf("read keepalive before releasing upstream failure: %v", err)
+			}
+			event, data := parseSSEEventChunk([]byte(heartbeat))
+			if event != "keepalive" || gjson.GetBytes(data, "type").String() != "keepalive" || gjson.GetBytes(data, "timestamp").Int() != 123 {
+				t.Fatalf("first visible SSE frame = %q, want keepalive", heartbeat)
+			}
+			active := env.server.activeRequests.List()
+			if len(active) != 1 || active[0].ClientFirstByteTime != 0 {
+				t.Fatalf("keepalive changed active request first-byte time: %+v", active)
+			}
+
+			close(release)
+			remaining, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("read remaining SSE stream: %v", err)
+			}
+			if calls := secondCalls.Load(); calls != 1 {
+				t.Fatalf("second channel called %d times, want 1", calls)
+			}
+			var types []string
+			var terminal []byte
+			for frame := range strings.SplitSeq(strings.TrimSpace(string(remaining)), "\n\n") {
+				for line := range strings.SplitSeq(frame, "\n") {
+					if !strings.HasPrefix(line, "event:") && !strings.HasPrefix(line, "data:") {
+						t.Fatalf("invalid SSE field %q in %s", line, remaining)
+					}
+				}
+				event, terminal = parseSSEEventChunk([]byte(frame))
+				if !gjson.ValidBytes(terminal) {
+					t.Fatalf("invalid SSE data in %q", frame)
+				}
+				types = append(types, gjson.GetBytes(terminal, "type").String())
+			}
+			if tc.wantCode != "" || tc.secondJSON != "" {
+				if !slices.Equal(types, []string{"response.failed"}) || event != "response.failed" ||
+					gjson.GetBytes(terminal, "response.status").String() != "failed" ||
+					gjson.GetBytes(terminal, "response.error.message").String() == "" {
+					t.Fatalf("expected a single Responses failure event, got %s", remaining)
+				}
+				if tc.wantCode != "" && (gjson.GetBytes(terminal, "response.error.code").String() != tc.wantCode ||
+					gjson.GetBytes(terminal, "response.error.message").String() != "Overloaded" ||
+					gjson.GetBytes(terminal, "response.error.type").String() == "error") {
+					t.Fatalf("lost upstream error details in %s", terminal)
+				}
+				return
+			}
+			if !slices.Equal(types, []string{"response.output_text.delta", "response.completed"}) ||
+				gjson.GetBytes(terminal, "response.id").String() != "resp-second" {
+				t.Fatalf("expected only second-channel output and completion, got %s", remaining)
+			}
+		})
 	}
 }
 
@@ -22951,9 +23156,10 @@ func TestProxy_ResponsesFailureAfterHeartbeatOnChatChannel(t *testing.T) {
 	}
 }
 
-// Codex 上游在响应开始与终态之间会插入 `event: keepalive`（data: {"type":"keepalive",...}）。
-// 它既不是 ping 心跳，也不在 Responses 元数据事件列表里，修复前会被算成语义输出，
-// 导致 deferredWriter 提前 commit，随后的 server_is_overloaded 无法切渠道。
+/**
+ * @brief 验证 Codex 上游心跳对客户端可见，同时保留过载时切换渠道的能力。
+ * @param t 测试上下文。
+ */
 func TestProxy_ResponsesKeepaliveThenSSEError_RetriesNextChannel(t *testing.T) {
 	t.Parallel()
 
@@ -23008,8 +23214,16 @@ func TestProxy_ResponsesKeepaliveThenSSEError_RetriesNextChannel(t *testing.T) {
 	if !strings.Contains(body, "resp-ch2") {
 		t.Fatalf("expected completed response from second channel, got: %s", body)
 	}
+	heartbeat, err := readSSEBlock(bufio.NewReader(strings.NewReader(body)))
+	if err != nil {
+		t.Fatalf("read first frame: %v", err)
+	}
+	event, data := parseSSEEventChunk([]byte(heartbeat))
+	if event != "keepalive" || gjson.GetBytes(data, "type").String() != "keepalive" {
+		t.Fatalf("first visible SSE frame = %q, want keepalive", heartbeat)
+	}
 	if strings.Contains(body, "resp-ch1-created") || strings.Contains(body, "server_is_overloaded") {
-		t.Fatalf("expected first channel metadata/keepalive/error not to leak to client, body: %s", body)
+		t.Fatalf("expected first channel metadata/error not to leak to client, body: %s", body)
 	}
 	if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
 		t.Fatalf("upstream calls first=%d second=%d, want 1/1", firstCalls.Load(), secondCalls.Load())
@@ -24632,7 +24846,7 @@ func TestProxy_AnthropicStreamIdleTimeout(t *testing.T) {
 					if eventType != "error" {
 						t.Fatalf("last event=%q, want error; body=%s", eventType, w.Body.String())
 					}
-					if entry.StatusCode != util.StatusStreamIncomplete || !strings.Contains(entry.Message, "idle timeout") {
+					if entry.StatusCode != util.StatusStreamIncomplete || !strings.HasPrefix(entry.Message, "gateway: ") || !strings.Contains(entry.Message, "idle timeout") {
 						t.Fatalf("log status=%d message=%q, want 599 idle timeout", entry.StatusCode, entry.Message)
 					}
 					return

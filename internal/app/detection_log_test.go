@@ -6,6 +6,31 @@ import (
 	"ccLoad/internal/model"
 )
 
+/**
+ * @brief 检测日志使用英文错误摘要，管理响应和上游文本保持原样。
+ * @param t 当前测试上下文。
+ */
+func TestDetectionLogFromResult_ErrorMessages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		message string
+		body    string
+		want    string
+	}{
+		{"网络请求失败: connection refused", "", "upstream request failed: connection refused"},
+		{"渠道测试失败: 未找到可用URL", "", "channel test failed: no available channel URL"},
+		{"渠道已达到并发限制", "", "channel concurrency limit reached"},
+		{"URL 不支持当前协议 gemini", "", "URL does not support gemini"},
+		{"上游返回错误", `{"error":{"message":"上游返回错误"}}`, "上游返回错误"},
+	} {
+		result := map[string]any{"success": false, "error": tc.message, "upstream_response_body": tc.body}
+		entry := detectionLogFromResult(nil, model.LogSourceManualTest, "m", "m", channelTestKeySelection{}, "", "", result)
+		if entry.Message != tc.want || result["error"] != tc.message {
+			t.Errorf("source=%q log=%q, want %q", result["error"], entry.Message, tc.want)
+		}
+	}
+}
+
 func TestDetectionLogFromResult_AllowsNilConfig(t *testing.T) {
 	t.Parallel()
 

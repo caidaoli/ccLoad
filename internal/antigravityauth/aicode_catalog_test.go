@@ -9,6 +9,9 @@ import (
 	"testing"
 )
 
+/**
+ * @brief 同时包含多档思考模型、禁用项和内部模型的 AICode 账号目录。
+ */
 const testAICodeCatalog = `{
 	"agySurfaceConfig":{"agentExperiences":{"experienceNames":["agent"],"defaultExperience":"agent"}},
 	"availableExperiences":[
@@ -17,6 +20,10 @@ const testAICodeCatalog = `{
 	],
 	"available_models":[
 		{"modelName":"models/gemini-4-carbon-high"},
+		{"modelName":"models/gemini-4-carbon-low"},
+		{"modelId":"gemini-4-hydrogen-sonar"},
+		{"modelId":"gemini-4-hydrogen-tiered-high"},
+		{"modelId":"gemini-4-hydrogen-tiered-xhigh"},
 		{"modelId":"blocked-model"},
 		{"model_id":"flash-extra"},
 		{"model_id":"internal-model","visibility":"INTERNAL"}
@@ -159,7 +166,7 @@ func TestServiceFetchAvailableModelsUsesScopedAICodeGrant(t *testing.T) {
 	service.DailyAPIBaseURL = AICodeAPIBaseURL
 	account := &Credential{AccessToken: "broad-token", RefreshToken: "account-grant"}
 	models, err := service.FetchAvailableModels(t.Context(), service.DailyAPIBaseURL, account)
-	if err != nil || !slices.Equal(models, []string{"flash-extra", "gemini-4-carbon", "gemini-4-carbon-high"}) {
+	if err != nil || !slices.Equal(models, []string{"flash-extra", "gemini-4-carbon", "gemini-4-carbon-high", "gemini-4-hydrogen-tiered-high"}) {
 		t.Fatalf("catalog = %v, err = %v", models, err)
 	}
 	project, err := service.FetchProjectID(t.Context(), account.AccessToken)

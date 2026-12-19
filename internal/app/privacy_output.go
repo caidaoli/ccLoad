@@ -325,9 +325,6 @@ const (
  * @note 将未就绪的帧留在队列，等待后续帧完成占位符。
  */
 func (w *privacyResponseWriter) addFrame(wire []byte) error {
-	frame := &privacyOutputFrame{wire: wire}
-	w.frames = append(w.frames, frame)
-	w.queuedBytes += len(wire)
 	event, data := parseSSEEventChunk(wire)
 	if len(data) == 0 {
 		// Google SDKs read in-stream API errors from bare JSON lines.
@@ -336,7 +333,18 @@ func (w *privacyResponseWriter) addFrame(wire []byte) error {
 			event, data = "error", raw
 		}
 	}
-	frame.data = data
+	frame := &privacyOutputFrame{wire: wire, data: data}
+	if len(w.frames) > 0 && (event == "keepalive" || event == "") &&
+		gjson.GetBytes(data, "type").Str == "keepalive" && gjson.ValidBytes(data) && !isResponsesWebsocketResponseWriter(w) {
+		// 保活不参与跨帧拼接，单独还原后发送，不释放等待下半个占位符的业务帧。
+		restored, err := frame.restore(w.observer)
+		if err != nil {
+			return err
+		}
+		return w.writeOutput(restored)
+	}
+	w.frames = append(w.frames, frame)
+	w.queuedBytes += len(wire)
 	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 		if err := w.releaseChannels(""); err != nil {
 			return err

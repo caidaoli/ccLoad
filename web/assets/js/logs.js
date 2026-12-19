@@ -680,21 +680,6 @@ function reasoningDecisionDescription(entry) {
 }
 
 /**
- * @brief 将本地隐私拒绝消息和命中类型翻译为当前语言。
- * @param message 日志 API 的消息。
- * @return 可显示的消息，其他日志沿用原文。
- */
-function formatLogMessage(message) {
-  const blocked = /^local: request blocked by privacy policy(?:: (.+))?$/.exec(message);
-  if (!blocked) return message;
-  if (!blocked[1]) return t('logs.privacyBlocked');
-  const kinds = blocked[1].split(', ')
-    .map(kind => window.i18nText('settings.privacyRedaction.blockKind.' + kind, kind))
-    .join(t('settings.msg.listSeparator'));
-  return t('logs.privacyBlockedKinds', {kinds});
-}
-
-/**
  * @brief 生成日志消息及详情入口，传递本条日志的脱敏耗时。
  * @param entry 日志 API 条目。
  * @return 转义后的消息及徽章 HTML。
@@ -703,7 +688,7 @@ function buildLogMessageContent(entry) {
   const badgeHtml = renderLogSourceBadge(entry.log_source || 'proxy') + renderLogPrivacyBadge(entry.privacy_masked);
   const badges = badgeHtml ? `<span class="log-badges">${badgeHtml}</span>` : '';
   const decisionText = reasoningDecisionDescription(entry);
-  const messageText = escapeHtml([formatLogMessage(entry.message), decisionText].filter(Boolean).join(' · '));
+  const messageText = escapeHtml([entry.message, decisionText].filter(Boolean).join(' · '));
   if (!badges && !messageText) {
     return '';
   }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,7 +97,7 @@ func (r *successProbeBody) Close() error {
 }
 
 /**
- * @brief 在下游提交前探测显式配置的成功响应错误，未命中则原样重放全部字节
+ * @brief 在业务输出前探测显式配置的成功响应错误，未命中时重放除已发心跳外的全部字节
  * @param reqCtx 请求上下文与超时控制
  * @param resp 上游成功响应，Body 会被替换为可重放读取器
  * @param timed 底层有界等待读取器，必须位于读取统计包装器内侧
@@ -107,6 +108,7 @@ func (r *successProbeBody) Close() error {
  */
 func probeConfiguredSuccessResponse(reqCtx *requestContext, resp *http.Response, timed *successProbeBody, rules *model.CooldownDetectionRules, stats *streamReadStats, upstreamProtocol string) *fwResult {
 	original := resp.Body
+	responses, _ := original.(*responsesHTTPStream)
 	var prefix []byte
 	var readErr error
 	var timer *time.Timer
@@ -115,21 +117,49 @@ func probeConfiguredSuccessResponse(reqCtx *requestContext, resp *http.Response,
 			timer.Stop()
 		}
 		timed.deadline = nil
-		resp.Body = replayResponseProbe(original, prefix, readErr)
+		if responses != nil {
+			responses.ReadCloser = replayResponseProbe(responses.ReadCloser, prefix, readErr)
+		} else {
+			resp.Body = replayResponseProbe(original, prefix, readErr)
+		}
 	}()
 	parser := newSSEUsageParser(upstreamProtocol)
 	buf := make([]byte, 2048)
-	for len(prefix) < successProbeBytes {
-		n, err := resp.Body.Read(buf[:min(len(buf), successProbeBytes-len(prefix))])
+	parsed := 0
+	for received := 0; received < successProbeBytes; {
+		n, err := resp.Body.Read(buf[:min(len(buf), successProbeBytes-received)])
 		if errors.Is(err, errSuccessProbeExpired) {
 			break
 		}
 		readErr = err
+		received += n
 		prefix = append(prefix, buf[:n]...)
 		isSSE, _ := classifySSEPrefix(prefix)
 		isSSE = isSSE || responseContentTypeIsSSE(resp, false)
 		if isSSE {
-			_ = parser.Feed(buf[:n])
+			if responses == nil {
+				_ = parser.Feed(buf[:n])
+			} else {
+				// 心跳可跨多次 Read，必须等到完整帧再透传，且仍计入探测字节上限。
+				for {
+					size := firstSSEEventEnd(prefix[parsed:])
+					if size < 0 {
+						break
+					}
+					frame := prefix[parsed : parsed+size]
+					before := parser.heartbeats
+					_ = parser.Feed(frame)
+					if parser.heartbeats == before {
+						parsed += size
+						continue
+					}
+					if writeErr := responses.heartbeat(frame); writeErr != nil {
+						readErr, prefix = writeErr, nil
+						return nil
+					}
+					prefix = slices.Delete(prefix, parsed, parsed+size)
+				}
+			}
 			if shouldMarkUpstreamFirstByte(parser) {
 				markFirstStreamResponse(reqCtx, stats)
 			}

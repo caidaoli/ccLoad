@@ -300,6 +300,35 @@ func TestHandleSuccessResponse_DynamicCodexMalformedSSEUsesFraming(t *testing.T)
 	}
 }
 
+/**
+ * @brief 验证动态识别为原生 Responses 的流缺少终态时仍保留补发失败帧的位置。
+ * @param t 测试上下文。
+ */
+func TestHandleSuccessResponse_DynamicCodexTruncatedStream(t *testing.T) {
+	req := &requestContext{
+		ctx: t.Context(), startTime: time.Now(), isStreaming: true,
+		transformPlan: protocol.TransformPlan{
+			ClientProtocol: protocol.Codex, UpstreamProtocol: protocol.OpenAI,
+			RequestFamily: protocol.RequestFamilyResponses, NeedsTransform: true,
+		},
+	}
+	const input = `data: {"type":"response.created","response":{"id":"resp_1"}}` + "\n\n" +
+		`data: {"type":"response.output_text.delta","sequence_number":3,"delta":"partial"}` + "\n\n"
+	resp := &http.Response{
+		StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(input)),
+		Header: http.Header{"Content-Type": {"text/event-stream"}},
+	}
+	stats := &streamReadStats{}
+	attachFirstByteDetector(req, resp, stats, nil)
+	res, _, err := (&Server{}).handleSuccessResponse(req, resp, resp.Header.Clone(), newRecorder(), util.ProtocolOpenAI, stats, nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !res.ResponseCommitted || res.UnterminatedStream == nil {
+		t.Fatalf("expected committed stream with unexpected EOF, result=%+v err=%v", res, err)
+	}
+	if cursor := res.UnterminatedStream; cursor.responseID != "resp_1" || cursor.nextSequence != 4 {
+		t.Fatalf("unexpected failure event position: %+v", cursor)
+	}
+}
+
 func TestHandleSuccessResponse_DynamicCodexGluedSSEWithoutBlankLines(t *testing.T) {
 	reg := protocol.NewRegistry()
 	builtin.Register(reg)

@@ -1311,8 +1311,14 @@ func writeEmptyAlphaSearchResponse(w http.ResponseWriter) {
 	writeResponseWithHeaders(w, http.StatusOK, header, []byte(`{"encrypted_output":null,"output":"","results":[]}`))
 }
 
-// writeFinalProxyResponse 所有渠道失败时写最终响应：
-// 计算 finalStatus、决定 skipLog、透传 body 或 JSON 错误。
+/**
+ * @brief 汇总最后一次渠道失败，已发保活的 Responses 流使用协议内错误终态。
+ * @param c 下游 HTTP 请求。
+ * @param reqCtx 请求路由与日志信息。
+ * @param isStreaming 客户端是否请求流式响应。
+ * @param lastResult 最后一次尝试结果，未到达上游时可能为 nil。
+ * @param candidateCount 可用渠道数。
+ */
 func (s *Server) writeFinalProxyResponse(
 	c *gin.Context,
 	reqCtx *proxyRequestContext,
@@ -1320,14 +1326,15 @@ func (s *Server) writeFinalProxyResponse(
 	lastResult *proxyResult,
 	candidateCount int,
 ) {
+	if lastResult != nil && lastResult.isClientCanceled && c.Writer.Written() {
+		return // 已提交的流不能再追加本地 499 错误正文。
+	}
 	// 所有渠道都失败：返回“最后一次实际失败”的状态码（并映射内部状态码），避免一律伪装成503。
 	upstreamFinalStatus := determineFinalClientStatus(lastResult)
 	finalStatus := s.clientFacingFinalStatus(reqCtx.codexClient, lastResult)
 
 	msg := "exhausted backends"
-	if lastResult != nil && lastResult.isClientCanceled {
-		msg = "client closed request (context canceled)"
-	} else if lastResult != nil && lastResult.zaiLocalPlanKind != "" {
+	if lastResult != nil && lastResult.zaiLocalPlanKind != "" {
 		msg = "local ZAI Trial admission: " + lastResult.zaiLocalPlanKind
 	} else if lastResult != nil && lastResult.status == 499 && finalStatus != 499 {
 		// 上游返回 499 没有任何“客户端取消”的语义价值：对外统一视为网关错误。
@@ -1358,6 +1365,16 @@ func (s *Server) writeFinalProxyResponse(
 		})
 	}
 
+	if isStreaming && reqCtx.clientProtocol == protocol.Codex && c.Writer.Written() {
+		// 保活只提交了 HTTP 200，没有向客户端暴露任何一次尝试的响应 ID。
+		disableResponseWriteTimeout(c.Writer, "Responses SSE")
+		var body []byte
+		if lastResult != nil {
+			body = lastResult.body
+		}
+		writeResponsesStreamFailedEvent(c.Writer, responsesStreamCursor{}, body)
+		return
+	}
 	if lastResult != nil && lastResult.status != 0 {
 		body := lastResult.body
 		// 无响应头即网关本地失败（网络错误、凭证不可用等），不是上游原文，需按客户端协议成形。

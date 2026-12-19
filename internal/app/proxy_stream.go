@@ -161,6 +161,7 @@ func (e *stopStreamAfterWriteError) Unwrap() error {
 
 // streamReadStats 流式传输统计信息
 type streamReadStats struct {
+	readErr            error ///< 上游响应体的读取错误，用于区分断流与写入、转换失败
 	readCount          int
 	totalBytes         int64
 	firstByteSec       float64 // 上游首个有效事件耗时（秒），用于首字超时控制
@@ -171,6 +172,28 @@ type streamReadStats struct {
 	downstreamBytes    int64   // 实际写入下游的字节数（不含仅缓冲在网关内的数据）
 	downstreamWrites   int     // 下游实际写入调用次数（用于区分未写出与零字节响应）
 	downstreamFlushes  int     // 下游实际Flush调用次数
+}
+
+/**
+ * @brief 为未完成的流生成普通日志摘要，详细诊断保留在原错误中。
+ * @param err 转发错误，缺少终止事件的正常 EOF 可为 nil。
+ * @return 收发量与末次活动时间，无法确认来源时返回空串。
+ */
+func (s *streamReadStats) failureSummary(err error) string {
+	var reason string
+	switch {
+	case isClientDisconnectError(err):
+		reason = "downstream: canceled"
+	case s.readErr == io.EOF && (err == nil || errors.Is(err, io.ErrUnexpectedEOF)):
+		reason = "upstream: EOF before terminal event"
+	case s.readErr != nil && errors.Is(err, s.readErr):
+		reason = "upstream: " + err.Error()
+	default:
+		return ""
+	}
+	return fmt.Sprintf("%s | in=%s out=%s | last read/write/flush=%.0f/%.0f/%.0fms",
+		reason, formatBytes(s.totalBytes), formatBytes(s.downstreamBytes),
+		s.lastReadSec*1000, s.lastWriteSec*1000, s.lastFlushSec*1000)
 }
 
 // firstByteDetector 检测首字节读取时间和传输统计的Reader包装器
@@ -185,6 +208,9 @@ type firstByteDetector struct {
 // Read 实现io.Reader接口，记录读取统计
 func (r *firstByteDetector) Read(p []byte) (n int, err error) {
 	n, err = r.ReadCloser.Read(p)
+	if r.stats != nil && err != nil {
+		r.stats.readErr = err
+	}
 	if n > 0 {
 		// 记录统计信息
 		if r.stats != nil {
@@ -393,6 +419,112 @@ func newDetachableUpstreamContext(parent context.Context) (context.Context, func
 	return ctx, func() bool { return stop() && parent.Err() == nil }
 }
 
+/**
+ * @brief 原生 Responses HTTP 流下游连续无数据事件时的保活间隔。
+ */
+const (
+	responsesKeepaliveInterval = 10 * time.Second                                       ///< 两个可见数据事件之间的空闲上限。
+	responsesKeepaliveEvent    = "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n" ///< Codex 客户端可识别的数据事件。
+)
+
+/**
+ * @brief 上游阻塞读取期间，为 HTTP Responses 客户端维持 SSE 连接。
+ * @details 只在读取期间把下游写入权交给定时器。读取返回时等待写完，避免心跳穿插在
+ *          半个事件内，或在下一渠道开始后继续写。心跳绕过当前渠道的响应头和元数据缓冲。
+ */
+type responsesHTTPStream struct {
+	io.ReadCloser                       ///< 可由取消回调关闭的上游正文。
+	cursor        responsesStreamCursor ///< 已解析的 Responses 事件位置。
+	target        http.ResponseWriter   ///< 包含写入统计与取消控制的下游。
+	next          time.Time             ///< 下一次需要发送保活的时刻。
+	mu            sync.Mutex            ///< 保护定时器与读取协程之间的写入权交接。
+	reading       bool                  ///< 当前是否正在等待上游数据。
+	timer         *time.Timer           ///< 仅在阻塞读期间启用。
+	writeErr      error                 ///< 使阻塞读提前结束的下游错误。
+}
+
+/**
+ * @brief 直接发送完整保活事件，不提交本次渠道的缓冲内容。
+ * @param event 上游保活或本地生成的 SSE 数据事件。
+ * @return 下游写入错误，成功时为 nil。
+ */
+func (s *responsesHTTPStream) heartbeat(event []byte) error {
+	if !responseWritten(s.target) {
+		h := s.target.Header()
+		h.Set("Content-Type", "text/event-stream")
+		h.Set("Cache-Control", "no-cache")
+		h.Set("X-Accel-Buffering", "no")
+	}
+	if err := writeSSEChunks(s.target, [][]byte{event}); err != nil {
+		return fmt.Errorf("downstream keepalive: %w: %w", context.Canceled, err)
+	}
+	s.next = time.Now().Add(responsesKeepaliveInterval)
+	return nil
+}
+
+/**
+ * @brief 仅在上游读仍阻塞且下游已空闲时发送心跳，写失败则关闭上游以唤醒读取。
+ * @note Timer.Stop 不等待已启动的回调，须在锁内复核本次读取及截止时刻。
+ */
+func (s *responsesHTTPStream) onIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reading || s.writeErr != nil || time.Now().Before(s.next) {
+		return
+	}
+	if err := s.heartbeat([]byte(responsesKeepaliveEvent)); err != nil {
+		s.writeErr = err
+		_ = s.Close()
+		return
+	}
+	s.timer.Reset(time.Until(s.next))
+}
+
+/**
+ * @brief 按下游事件而非上游字节的到达时间安排心跳。
+ * @param p 上游数据缓冲区。
+ * @return 本次读取的字节数；心跳写失败时为零。
+ * @return 下游写入错误或上游读取结果，正常读取时为 nil。
+ */
+func (s *responsesHTTPStream) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	s.reading = true
+	if s.timer == nil {
+		s.timer = time.AfterFunc(time.Until(s.next), s.onIdle)
+	} else {
+		s.timer.Reset(time.Until(s.next))
+	}
+	s.mu.Unlock()
+
+	n, err := s.ReadCloser.Read(p)
+	s.mu.Lock()
+	s.reading = false
+	s.timer.Stop()
+	s.mu.Unlock()
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
+	return n, err
+}
+
+/**
+ * @brief 检查底层 HTTP 响应头是否已随保活等数据发出，跨渠道重试时仍然有效。
+ * @param w 当前尝试使用的下游写入端。
+ * @return 底层写入端已明确报告写入时为 true。
+ */
+func responseWritten(w http.ResponseWriter) bool {
+	for {
+		if writer, ok := w.(interface{ Written() bool }); ok {
+			return writer.Written()
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = unwrapper.Unwrap()
+	}
+}
+
 // deferredResponseWriter 延迟提交响应头，允许在首个可见输出前中止本次流并切换到其他上游。
 type deferredResponseWriter struct {
 	target    http.ResponseWriter
@@ -436,21 +568,27 @@ func (w *deferredResponseWriter) Flush() {
 	}
 }
 
+/**
+ * @brief 提交当前渠道的输出。下游已收到保活时沿用已发的 HTTP 响应头。
+ * @return 下游写入失败时返回原始错误，已提交或写入成功时返回 nil。
+ */
 func (w *deferredResponseWriter) Commit() error {
 	if w.committed {
 		return nil
 	}
-	for key, values := range w.header {
-		dstValues := append([]string(nil), values...)
-		w.target.Header()[key] = dstValues
-	}
-	status := w.status
-	if status == 0 {
-		status = http.StatusOK
-	}
-	w.target.WriteHeader(status)
-	if err := responseHeaderWriteError(w.target); err != nil {
-		return err
+	if !responseWritten(w.target) {
+		for key, values := range w.header {
+			dstValues := append([]string(nil), values...)
+			w.target.Header()[key] = dstValues
+		}
+		status := w.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.target.WriteHeader(status)
+		if err := responseHeaderWriteError(w.target); err != nil {
+			return err
+		}
 	}
 	w.committed = true
 	if w.buffer.Len() > 0 {
