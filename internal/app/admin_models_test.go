@@ -1556,29 +1556,16 @@ func TestAdminModels_HandleFetchModels_AntigravityOAuth(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"models":{
-			"claude-opus-5-5-low":{},
-			"claude-opus-5-5-medium":{},
-			"claude-opus-5-5-high":{},
 			"CLAUDE-SONNET-5-5-HIGH":{},
-			"gemini-4-argon-high":{},
-			"gemini-4-neon-xhigh":{},
-			"gemini-3.8-flash":{},
-			"gemini-3.8-flash-high":{},
-			"gemini-3.8-flash-medium":{},
-			"gemini-3.7-flash":{},
-			"gemini-3.6-flash-high":{},
+			"chat_20706":{},
+			"chat_23310":{},
+			"gemini-2.5-flash-thinking":{},
+			"gemini-2.5-pro":{},
 			"gemini-3-flash":{},
-			"gemini-3-flash-agent":{},
-			"gemini-3.1-flash-image":{},
-			"gemini-pro-agent":{},
-			"gemini-3.1-pro":{},
-			"gemini-3.1-pro-low":{},
-			"gpt-oss-120b-medium":{},
-			"gemini-3.1-flash-lite":{},
-			"gemini-3.5-flash-lite":{},
-			"gemini-3.5-flash-low":{},
-			"gemini-3.5-flash-extra-low":{},
-			"gemini-2.5-flash":{}
+			"gemini-3.8-flash-medium":{},
+			"tab_flash_lite_preview":{},
+			"tab_jump_flash_lite_preview":{},
+			"upstream-only-model":{}
 		}}`))
 	}))
 	t.Cleanup(upstream.Close)
@@ -1633,16 +1620,10 @@ func TestAdminModels_HandleFetchModels_AntigravityOAuth(t *testing.T) {
 	}
 	resp := mustParseAPIResponse[FetchModelsResponse](t, w.Body.Bytes())
 	want := []model.ModelEntry{
-		{Model: "claude-opus-5-5-high", RedirectModel: "claude-opus-5-5-high"},
-		{Model: "claude-sonnet-5-5-high", RedirectModel: "claude-sonnet-5-5-high"},
+		{Model: "CLAUDE-SONNET-5-5-HIGH", RedirectModel: "CLAUDE-SONNET-5-5-HIGH"},
 		{Model: "gemini-3-flash", RedirectModel: "gemini-3-flash"},
-		{Model: "gemini-3.1-flash-image", RedirectModel: "gemini-3.1-flash-image"},
-		{Model: "gemini-3.1-flash-lite", RedirectModel: "gemini-3.1-flash-lite"},
-		{Model: "gemini-3.5-flash-lite", RedirectModel: "gemini-3.5-flash-lite"},
-		{Model: "gemini-3.8-flash-high", RedirectModel: "gemini-3.8-flash-high"},
-		{Model: "gemini-4-argon-high", RedirectModel: "gemini-4-argon-high"},
-		{Model: "gemini-4-neon-xhigh", RedirectModel: "gemini-4-neon-xhigh"},
-		{Model: "gpt-oss-120b-medium", RedirectModel: "gpt-oss-120b-medium"},
+		{Model: "gemini-3.8-flash-medium", RedirectModel: "gemini-3.8-flash-medium"},
+		{Model: "upstream-only-model", RedirectModel: "upstream-only-model"},
 	}
 	if !resp.Success || !reflect.DeepEqual(resp.Data.Models, want) || resp.Data.Protocol != "gemini" {
 		t.Fatalf("unexpected response: %s", w.Body.String())
@@ -1746,7 +1727,7 @@ func TestAdminModels_HandleFetchModels_AntigravityDefaultEndpoints(t *testing.T)
 				baseURL := req.URL.Scheme + "://" + req.URL.Host
 				gotURLs = append(gotURLs, baseURL)
 				status := http.StatusOK
-				body := `{"models":{"gemini-3.8-flash-high":{}}}`
+				body := `{"models":{"upstream-only-model":{}}}`
 				if tt.dailyFails && baseURL == antigravityDailyBaseURL {
 					status = http.StatusServiceUnavailable
 					body = `{"error":{"message":"temporarily unavailable"}}`
@@ -1766,7 +1747,7 @@ func TestAdminModels_HandleFetchModels_AntigravityDefaultEndpoints(t *testing.T)
 			server.HandleFetchModels(c)
 
 			resp := mustParseAPIResponse[FetchModelsResponse](t, w.Body.Bytes())
-			wantModels := []model.ModelEntry{{Model: "gemini-3.8-flash-high", RedirectModel: "gemini-3.8-flash-high"}}
+			wantModels := []model.ModelEntry{{Model: "upstream-only-model", RedirectModel: "upstream-only-model"}}
 			if w.Code != http.StatusOK {
 				t.Fatalf("unexpected HTTP status %d: %s", w.Code, w.Body.String())
 			}

@@ -10,7 +10,6 @@ import (
 
 	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/model"
-	cliproxyregistry "ccLoad/internal/protocol/cliproxy/registry"
 	"ccLoad/internal/storage"
 
 	"github.com/gin-gonic/gin"
@@ -129,53 +128,19 @@ func newAntigravityOAuthChannel(name, credentialJSON string, models []string) *m
 	}
 }
 
-// antigravityCatalogModels is the embedded CLIProxyAPI Antigravity catalog. The
-// request path reads output caps and thinking levels from the same entries, so
-// channels only list models it knows.
-func antigravityCatalogModels() []string {
-	return cliproxyregistry.CatalogModelIDs(antigravityauth.ChannelType)
-}
-
-// antigravityOAuthAvailableModels keeps the catalog models the account lists,
-// matching IDs case-insensitively like CLIProxyAPI.
-func antigravityOAuthAvailableModels(upstreamModels []string) []string {
-	available := make(map[string]struct{}, len(upstreamModels))
-	for _, name := range upstreamModels {
-		available[strings.ToLower(name)] = struct{}{}
-	}
-	catalog := antigravityCatalogModels()
-	models := make([]string, 0, len(catalog))
-	for _, name := range catalog {
-		if _, ok := available[strings.ToLower(name)]; ok {
-			models = append(models, name)
-		}
-	}
-	return models
-}
-
 /**
  * @brief Discover model IDs when signing in to an Antigravity account.
  * @param ctx OAuth flow context.
  * @param service OAuth service for the configured endpoint.
  * @param credential Authorized account.
- * @return Available models, or nil if AICode discovery failed.
+ * @return Available models, or nil if discovery failed.
  */
 func antigravityAccountModels(ctx context.Context, service *antigravityauth.Service, credential *antigravityauth.Credential) []string {
 	upstream, err := service.FetchAvailableModels(ctx, service.DailyAPIBaseURL, credential)
-	if antigravityauth.IsAICodeURL(service.DailyAPIBaseURL) || antigravityauth.ValidateAICodeURL(service.DailyAPIBaseURL) != nil {
-		if err != nil {
-			log.Printf("[WARN] Antigravity AICode 模型发现失败: %v", err)
-		}
-		return upstream
+	if err != nil {
+		log.Printf("[WARN] Antigravity 模型发现失败: %v", err)
 	}
-	if err == nil {
-		if models := antigravityOAuthAvailableModels(upstream); len(models) > 0 {
-			return models
-		}
-		err = errors.New("no catalog model listed")
-	}
-	log.Printf("[WARN] Antigravity 模型发现失败，使用完整目录: %v", err)
-	return antigravityCatalogModels()
+	return upstream
 }
 
 func sameAntigravityIdentity(a, b *antigravityauth.Credential) bool {

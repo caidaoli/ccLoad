@@ -1599,12 +1599,6 @@ func (s *Server) fetchAntigravityModelsWithURLFallback(
 			return nil, fmt.Errorf("获取 Antigravity 凭证失败: %w", credentialErr)
 		}
 		modelNames, fetchErr := service.FetchAvailableModels(ctx, sorted.url, credential)
-		if fetchErr == nil && !usingAICode {
-			modelNames = antigravityOAuthAvailableModels(modelNames)
-			if len(modelNames) == 0 {
-				fetchErr = fmt.Errorf("上游未返回受支持的 Antigravity 模型")
-			}
-		}
 		if fetchErr == nil {
 			if selectorEnabled {
 				latency := time.Since(start)

@@ -37,6 +37,7 @@ import (
 	"ccLoad/internal/cursorauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/oauthcost"
+	cliproxyregistry "ccLoad/internal/protocol/cliproxy/registry"
 	"ccLoad/internal/storage"
 	sqlstore "ccLoad/internal/storage/sql"
 	"ccLoad/internal/util"
@@ -2323,6 +2324,10 @@ func TestCodexOAuthCreatesDatabaseChannel(t *testing.T) {
 	}
 }
 
+func antigravityCatalogModels() []string {
+	return cliproxyregistry.CatalogModelIDs(antigravityauth.ChannelType)
+}
+
 func TestAntigravityOAuthCreatesDatabaseChannel(t *testing.T) {
 	t.Parallel()
 	store := newCodexAuthTestStore(t)
@@ -2341,7 +2346,7 @@ func TestAntigravityOAuthCreatesDatabaseChannel(t *testing.T) {
 		case "/v1internal:loadCodeAssist":
 			_, _ = io.WriteString(w, `{"cloudaicompanionProject":"gravity-project","paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"}}`)
 		case "/v1internal:fetchAvailableModels":
-			_, _ = io.WriteString(w, `{"models":{"claude-opus-5-5-low":{},"claude-opus-5-5-high":{},"gemini-3-flash":{},"gemini-3.8-flash-medium":{}}}`)
+			_, _ = io.WriteString(w, `{"models":{"claude-opus-5-5-low":{},"claude-opus-5-5-high":{},"gemini-3-flash":{},"gemini-3.8-flash-medium":{},"chat_20706":{}}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -2404,8 +2409,10 @@ func TestAntigravityOAuthCreatesDatabaseChannel(t *testing.T) {
 		channel.MaxConcurrency != antigravityOAuthMaxConcurrency {
 		t.Fatalf("created Antigravity channel = %#v", channel)
 	}
-	// The account's listing narrows the catalog; variants outside it stay hidden.
-	wantModels := []model.ModelEntry{{Model: "claude-opus-5-5-high"}, {Model: "gemini-3-flash"}}
+	wantModels := []model.ModelEntry{
+		{Model: "claude-opus-5-5-high"}, {Model: "claude-opus-5-5-low"},
+		{Model: "gemini-3-flash"}, {Model: "gemini-3.8-flash-medium"},
+	}
 	wantURLs := []string{antigravityDailyBaseURL}
 	if len(channel.URLs) != len(wantURLs) || !reflect.DeepEqual(channel.ModelEntries, wantModels) ||
 		!strings.Contains(channel.OAuthCredential, `"project_id":"gravity-project"`) ||
@@ -2949,6 +2956,9 @@ func TestHandleImportAntigravityCredentialCreatesSkipsAndDoesNotLeakTokens(t *te
 		len(imported.URLs) != 1 || imported.URLs[0].URL != antigravityDailyBaseURL ||
 		!imported.URLs[0].SupportsProtocol(util.ProtocolGemini) {
 		t.Fatalf("new Antigravity channel was not created with canonical name: %#v", channels)
+	}
+	if len(imported.ModelEntries) != 0 {
+		t.Fatalf("models after failed Antigravity discovery = %v, want none", imported.ModelEntries)
 	}
 	importedCredential, err := antigravityauth.ParseCredential([]byte(imported.OAuthCredential))
 	if err != nil || importedCredential.AccessToken != "at-refreshed-secret" || importedCredential.RefreshToken != "rt-rotated-secret" ||
