@@ -1746,10 +1746,33 @@ func TestReasoningAutoGroupedToolOmission(t *testing.T) {
 			if _, err := fmt.Sscanf(summary, "%d entries, %d failed]", &omitted, &failed); err != nil {
 				t.Fatal(err)
 			}
-			if omitted != len(outputs)*2-strings.Count(got, "tool-id-") || failed <= 0 || failed >= len(outputs) || failed > omitted {
+			if omitted != len(outputs)*2-strings.Count(got, "tool-id-") || failed != len(outputs)-1-strings.Count(got, "ledger conflict") {
 				t.Errorf("invalid omission counts: omitted=%d failed=%d", omitted, failed)
 			}
 		})
+	}
+}
+
+/**
+ * @brief Keep the newest exchange separate from the preceding batch of parallel tools.
+ * @param t Test case.
+ */
+func TestReasoningAutoConsecutiveToolBatches(t *testing.T) {
+	t.Parallel()
+	large := strings.Repeat("x", 30000)
+	body := fmt.Sprintf(`{"messages":[
+		{"role":"user","content":"Review the change."},
+		{"role":"assistant","content":[{"type":"tool_use","id":"early-a"},{"type":"tool_use","id":"early-b"}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"early-a","content":"%s"},{"type":"tool_result","tool_use_id":"early-b","content":"%s"}]},
+		{"role":"assistant","content":[{"type":"tool_use","id":"recent"}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"recent","content":"new requirement: keep compatibility\n%s"}]}
+	]}`, large, large, large)
+	got := projectReasoningContext([]byte(body), protocol.Anthropic, true).text
+	if strings.Contains(got, "early-") || strings.Count(got, "recent") != 2 {
+		t.Error("the preceding batch displaced part of the latest exchange")
+	}
+	if strings.Contains(got, "[error]") || !strings.Contains(got, "new requirement") {
+		t.Error("a new requirement triggers reevaluation without reporting failure")
 	}
 }
 
@@ -1800,10 +1823,14 @@ func TestReasoningAutoDecisionTextBudget(t *testing.T) {
 	}
 	outputs[0] = "Exit code: 1"
 	batch := reasoningAutoToolBody(outputs...)
-	batch["messages"] = append(batch["messages"].([]any), map[string]string{"role": "user", "content": "Continue."})
-	got = reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", batch)
-	if !strings.Contains(got, "tool: result-999") || !strings.Contains(got, "entries, 1 failed]") || !strings.HasSuffix(got, "latest user request: Continue.") {
-		t.Fatal("oversized parallel batch lost the failure, latest result or follow-up")
+	followup := map[string]string{"role": "user"}
+	batch["messages"] = append(batch["messages"].([]any), followup)
+	for _, prompt := range []string{"Continue.", "Continue." + strings.Repeat("Details.", 4000)} {
+		followup["content"] = prompt
+		got = reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", batch)
+		if !strings.Contains(got, "tool: result-999") || !strings.Contains(got, "entries, 1 failed]") || !strings.Contains(got, "latest user request: Continue.") {
+			t.Errorf("oversized parallel batch lost the failure, latest result or %d-byte follow-up", len(prompt))
+		}
 	}
 }
 
@@ -1863,6 +1890,20 @@ func TestReasoningAutoManyInstructions(t *testing.T) {
 	}
 	if strings.Count(got, "Continue.") != 2 || !strings.Contains(got, "original task: Continue.") || !strings.HasSuffix(got, "latest user request: Continue.") {
 		t.Fatal("two identical requests from separate turns must retain their distinct roles")
+	}
+
+	messages = messages[:0]
+	for i := range 100 {
+		size := 236
+		if i == 99 {
+			size = 206 // All roles and separators bring this projection to 24,577 bytes.
+		}
+		messages = append(messages, map[string]string{"role": "system", "content": fmt.Sprintf("rule-%02d %s", i, strings.Repeat("x", size-8))})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": "Q"})
+	got = reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", map[string]any{"model": "gpt-5.6-sol", "messages": messages})
+	if !strings.Contains(got, "rule-99") || len(got) < 24*1024-100 {
+		t.Errorf("unused budget did not restore the remaining rules (%d bytes)", len(got))
 	}
 }
 

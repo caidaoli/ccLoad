@@ -142,10 +142,9 @@ func truncateReasoningContext(entries []reasoningEntry, modelStart int) string {
 	slices.Reverse(middle)
 	slices.Reverse(reminders)
 	_, left := middle[:min(1, len(middle))].reserve(reasoningExcerptBytes)
-	n, left := pre.reserve(left)
-	pre = pre[:n]
-	left = pre.grow(left, reasoningExcerptBytes)
-	n, left = middle.reserve(left)
+	preCount, left := pre.reserve(left)
+	left = pre[:preCount].grow(left, reasoningExcerptBytes)
+	n, left := middle.reserve(left)
 	left = middle[:n].grow(left, reasoningExcerptBytes)
 	budget -= reasoningExcerptBytes - left
 
@@ -156,9 +155,17 @@ func truncateReasoningContext(entries []reasoningEntry, modelStart int) string {
 			head = append(head, conversation[i])
 		}
 	}
-	head = append(head, pre...)
+	head = append(head, pre[:preCount]...)
 	tail := conversation[start:]
 	budget = slices.Concat(head, tail).grow(budget, reasoningContextMaxBytes)
+	// Once the selected material is complete, admit further preamble rules
+	// before using any remaining space for later updates.
+	if preCount < len(pre) {
+		rest := pre[preCount:]
+		n, left = rest.reserve(budget)
+		budget = rest[:n].grow(left, reasoningContextMaxBytes)
+		head = append(head, rest[:n]...)
+	}
 	for _, pool := range []reasoningGroup{middle, reminders} {
 		n, left = pool.reserve(budget)
 		budget = pool[:n].grow(left, reasoningContextMaxBytes)
@@ -204,14 +211,19 @@ func truncateReasoningContext(entries []reasoningEntry, modelStart int) string {
  * @note Updates quotas in the selected suffix. Task anchors have already paid their full initial cost.
  */
 func (g reasoningGroup) tail(budget, lastTask int) (int, string, int) {
-	end := len(g)
+	latest := len(g)
+	if lastTask > 0 && lastTask == latest-1 && reasoningResultRole(g[lastTask-1].role) {
+		// The follow-up is already reserved. Grow it alongside the batch,
+		// so even a long follow-up cannot displace the last result.
+		latest--
+	}
+	end := latest
 	for end > 0 {
 		start := g[:end].exchangeStart()
 		group := g[start:end]
 		n, left := group.reserve(budget)
 		if n < len(group) {
-			beforeFollowup := end == lastTask && end == len(g)-1
-			if end != len(g) && !beforeFollowup {
+			if end != latest {
 				break
 			}
 			// Replan the partial batch from its most recent result, including
@@ -227,9 +239,6 @@ func (g reasoningGroup) tail(budget, lastTask int) (int, string, int) {
 			for i, e := range slices.Backward(group) {
 				accepted, remaining := group[i : i+1].reserve(budget - len(notice))
 				if accepted == 0 {
-					if i == len(group)-1 && budget < len(notice) {
-						return end, "", budget
-					}
 					return start + i + 1, notice, budget - len(notice)
 				}
 				budget = remaining + len(notice)
@@ -240,8 +249,9 @@ func (g reasoningGroup) tail(budget, lastTask int) (int, string, int) {
 			}
 		}
 		ceiling := reasoningExcerptBytes
-		if end == len(g) {
+		if end == latest {
 			ceiling = reasoningContextMaxBytes
+			group = g[start:]
 		}
 		budget = group.grow(left, ceiling)
 		end = start
@@ -255,20 +265,14 @@ func (g reasoningGroup) tail(budget, lastTask int) (int, string, int) {
  */
 func (g reasoningGroup) exchangeStart() int {
 	i := len(g)
-	for i > 0 && (g[i-1].role == "tool" || g[i-1].role == "function_call_output" || g[i-1].role == "custom_tool_call_output") {
+	for i > 0 && reasoningResultRole(g[i-1].role) {
 		i--
 	}
-	if i == len(g) {
-		i--
-		for i > 0 && g[i].joined {
-			i--
-		}
-		return i
-	}
-	for i > 0 && (g[i-1].role == "function_call" || g[i-1].role == "custom_tool_call" || g[i-1].joined) {
+	hasResults := i < len(g)
+	if !hasResults || i > 0 && g[i-1].role == "assistant" {
 		i--
 	}
-	if i > 0 && g[i].joined {
+	for i > 0 && (g[i].joined || hasResults && reasoningCallRole(g[i-1].role)) {
 		i--
 	}
 	return i

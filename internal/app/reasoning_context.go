@@ -329,9 +329,9 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	}
 	w.add(reasoningEntry{role: role, text: reminders.String(), instruction: true})
 	rendered := text.String()
-	result := role == "tool" || kind == "function_call_output" || kind == "custom_tool_call_output"
-	if result || kind == "function_call" || kind == "custom_tool_call" {
-		parts = []reasoningEntry{reasoningTool(role, id, rendered[:idStart]+rendered[idEnd:], result && reasoningToolOutputFailed(item))}
+	result := reasoningResultRole(role)
+	if result || reasoningCallRole(role) {
+		parts = []reasoningEntry{reasoningTool(role, id, rendered[:idStart]+rendered[idEnd:], result && reasoningToolSignal(item) == toolFailure)}
 	}
 	injected := client == protocol.Codex && role == "user" && codexInjectedUserContext(rendered)
 	w.add(reasoningEntry{role: role, text: rendered, parts: parts,
@@ -349,6 +349,24 @@ func (w *reasoningWalk) delegated(item gjson.Result) bool {
 		w.parent = author
 	}
 	return author != "" && author == w.parent
+}
+
+/**
+ * @brief Recognize projected tool calls whose payloads are visible to the judge.
+ * @param role Projected role or Responses item type.
+ * @return True for a supported call.
+ */
+func reasoningCallRole(role string) bool {
+	return role == "function_call" || role == "custom_tool_call"
+}
+
+/**
+ * @brief Identify results eligible for grouping with their calls.
+ * @param role Projected role or Responses item type.
+ * @return True for a supported result.
+ */
+func reasoningResultRole(role string) bool {
+	return role == "tool" || role == "function_call_output" || role == "custom_tool_call_output"
 }
 
 /**
@@ -480,7 +498,7 @@ func (w *reasoningWalk) anthropic(body []byte) {
 				if block.Get("is_error").Bool() {
 					status = "is_error: true\n"
 				}
-				tools.tool("tool", block.Get("tool_use_id").String(), status+result+"\n", reasoningToolOutputFailed(block))
+				tools.tool("tool", block.Get("tool_use_id").String(), status+result+"\n", reasoningToolSignal(block) == toolFailure)
 			default:
 				w.placeholder(&text.Builder, blockType, anthropicNonTextTypes[blockType])
 			}
@@ -585,7 +603,7 @@ func (w *reasoningWalk) geminiParts(parts gjson.Result, role string) {
 			if media {
 				result += "[media]\n"
 			}
-			tools.tool("tool", response.Get("id").String(), result, value.Get("error").Exists() || reasoningToolOutputFailed(value))
+			tools.tool("tool", response.Get("id").String(), result, value.Get("error").Exists() || reasoningToolSignal(value) == toolFailure)
 		case part.Get("thoughtSignature").Exists():
 		default:
 			kind := "part"
@@ -723,8 +741,13 @@ func truncateUTF8(text string, limit int) string {
 	return text[:limit]
 }
 
-// Inspect the newly supplied input, not the full replay, to avoid treating a
-// historical user message as fresh input on every tool continuation.
+/**
+ * @brief Inspect the fresh turn so historical user messages do not trigger reevaluation.
+ * @param body Newly supplied input before merging replay history.
+ * @param client Incoming protocol.
+ * @return Whether this turn supplies user input.
+ * @return Whether a tool failure or new constraint requires early reevaluation.
+ */
 func reasoningTurnInput(body []byte, client protocol.Protocol) (user, failed bool) {
 	switch client {
 	case protocol.Anthropic:
@@ -760,14 +783,17 @@ func reasoningTurnInput(body []byte, client protocol.Protocol) (user, failed boo
 		if !tool {
 			break
 		}
-		failed = failed || reasoningToolOutputFailed(item)
+		failed = failed || reasoningToolSignal(item) != toolUnchanged
 	}
 	return user, failed
 }
 
-// The latest non-system message decides. Claude Code merges input typed during
-// a tool run into the tool result message, so real text counts as user input
-// there too; only its injected reminders and local commands do not.
+/**
+ * @brief Recognize user input merged with Claude Code tool results, excluding reminders and local commands.
+ * @param body Incoming Anthropic request.
+ * @return Whether the latest relevant message includes genuine user text.
+ * @return Whether a tool failure or new constraint requires early reevaluation.
+ */
 func anthropicTurnInput(body []byte) (user, failed bool) {
 	messages := gjson.GetBytes(body, "messages")
 	if messages.Type == gjson.String {
@@ -791,7 +817,7 @@ func anthropicTurnInput(body []byte) (user, failed bool) {
 			switch block.Get("type").String() {
 			case "tool_result":
 				hasTool = true
-				failed = failed || reasoningToolOutputFailed(block)
+				failed = failed || reasoningToolSignal(block) != toolUnchanged
 			case "text":
 				hasText = hasText || !claudeCodeNonInput(block.Get("text").String())
 			}
@@ -805,6 +831,12 @@ func anthropicTurnInput(body []byte) (user, failed bool) {
 	return false, false
 }
 
+/**
+ * @brief Distinguish visible user text from Gemini function responses and thoughts.
+ * @param body Incoming Gemini request.
+ * @return Whether the final content supplies user input.
+ * @return Whether a tool failure or new constraint requires early reevaluation.
+ */
 func geminiTurnInput(body []byte) (user, failed bool) {
 	contents := gjson.GetBytes(body, "contents").Array()
 	if len(contents) == 0 {
@@ -816,7 +848,7 @@ func geminiTurnInput(body []byte) (user, failed bool) {
 	}
 	last.Get("parts").ForEach(func(_, part gjson.Result) bool {
 		if response := part.Get("functionResponse.response"); part.Get("functionResponse").Exists() {
-			failed = failed || response.Get("error").Exists() || reasoningToolOutputFailed(response)
+			failed = failed || response.Get("error").Exists() || reasoningToolSignal(response) != toolUnchanged
 		} else if part.Get("text").Exists() && !part.Get("thought").Bool() {
 			user = true
 		}
@@ -825,11 +857,28 @@ func geminiTurnInput(body []byte) (user, failed bool) {
 	return user, failed
 }
 
-// Structured status wins. Chat Completions tool results carry none, so only the
-// first line counts as a status line; markers deep in file or log dumps do not.
-func reasoningToolOutputFailed(item gjson.Result) bool {
+/**
+ * @brief A constraint prompts reevaluation but must never be counted as a failed tool.
+ */
+type toolSignal uint8
+
+/**
+ * @brief Evidence that can cause a tool continuation to trigger a new decision.
+ */
+const (
+	toolUnchanged  toolSignal = iota ///< No early reevaluation.
+	toolFailure                      ///< Execution failed.
+	toolConstraint                   ///< A new requirement was reported.
+)
+
+/**
+ * @brief Prefer structured status over first-line signals, ignoring markers deep in logs.
+ * @param item Tool result in the client protocol.
+ * @return Failure, new requirement, or no signal.
+ */
+func reasoningToolSignal(item gjson.Result) toolSignal {
 	if item.Get("is_error").Bool() {
-		return true
+		return toolFailure
 	}
 	value := item.Get("content")
 	if output := item.Get("output"); output.Exists() {
@@ -848,22 +897,33 @@ func reasoningToolOutputFailed(item gjson.Result) bool {
 		text = strings.Join(parts, "\n")
 	}
 	if code := gjson.Get(text, "metadata.exit_code"); gjson.Valid(text) && code.Exists() {
-		return code.Type == gjson.Number && code.Int() != 0
+		if code.Type == gjson.Number && code.Int() != 0 {
+			return toolFailure
+		}
+		return toolUnchanged
 	}
 	if rest, ok := strings.CutPrefix(text, "Exit code: "); ok {
 		code, _, _ := strings.Cut(rest, "\n")
 		n, err := strconv.Atoi(strings.TrimSpace(code))
-		return err == nil && n != 0
+		if err == nil && n != 0 {
+			return toolFailure
+		}
+		return toolUnchanged
 	}
 	head, _, _ := strings.Cut(text, "\n")
 	head = strings.ToLower(truncateUTF8(head, 256))
 	// "error[" covers coded compiler diagnostics such as rustc's error[E0382]:.
-	for _, marker := range []string{"error:", "error[", "failed", "failure", "conflict", "new constraint", "new requirement", "约束变更", "新约束", "失败", "冲突"} {
+	for _, marker := range []string{"error:", "error[", "failed", "failure", "conflict", "失败", "冲突"} {
 		if strings.Contains(head, marker) {
-			return true
+			return toolFailure
 		}
 	}
-	return false
+	for _, marker := range []string{"new constraint", "new requirement", "约束变更", "新约束"} {
+		if strings.Contains(head, marker) {
+			return toolConstraint
+		}
+	}
+	return toolUnchanged
 }
 
 // A non-stream HTTP continuation may read locally owned WS history for the
