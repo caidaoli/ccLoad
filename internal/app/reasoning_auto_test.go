@@ -20,6 +20,7 @@ import (
 
 	"ccLoad/internal/cursorauth"
 	"ccLoad/internal/model"
+	"ccLoad/internal/protocol"
 	"ccLoad/internal/util"
 
 	"github.com/gorilla/websocket"
@@ -697,6 +698,10 @@ func TestReasoningAutoArrayToolContentUsesFirstLine(t *testing.T) {
 	assertReasoningAutoEfforts(t, business.snapshot(), "low", "low", "high", "xhigh")
 }
 
+/**
+ * @brief Identify the real task even when injected context precedes it in the retained conversation.
+ * @param t Test case.
+ */
 func TestReasoningAutoCodexOriginalTaskSkipsInjectedContext(t *testing.T) {
 	t.Parallel()
 	judge := newReasoningAutoJudge(t, "high")
@@ -715,7 +720,7 @@ func TestReasoningAutoCodexOriginalTaskSkipsInjectedContext(t *testing.T) {
 		message("user", "input_text", "continue"),
 	}}, map[string]string{"Session-Id": "codex-injected"})
 	decisions := judge.snapshot()
-	if len(decisions) != 1 || !strings.HasPrefix(decisions[0].Conversation, "original task: Migrate the billing ledger") {
+	if len(decisions) != 1 || !strings.Contains(decisions[0].Conversation, "original task: Migrate the billing ledger") {
 		t.Fatalf("truncated decision lost the real original task: %+v", decisions)
 	}
 }
@@ -904,8 +909,10 @@ func TestReasoningAutoCodexAgentMessages(t *testing.T) {
 	}
 }
 
-// A subagent thread's only user messages are injected context; its task is the
-// parent's NEW_TASK and must survive truncation as the task digest.
+/**
+ * @brief Preserve a parent task when the subagent has only injected user messages.
+ * @param t Test case.
+ */
 func TestReasoningAutoCodexSubagentTaskSurvivesTruncation(t *testing.T) {
 	t.Parallel()
 	judge := newReasoningAutoJudge(t, "high")
@@ -934,10 +941,10 @@ func TestReasoningAutoCodexSubagentTaskSurvivesTruncation(t *testing.T) {
 		t.Fatalf("decision requests=%d, want 1", len(decisions))
 	}
 	conversation := decisions[0].Conversation
-	head, _, _ := strings.Cut(conversation, "[context truncated")
-	if !strings.Contains(head, "original task: Message Type: NEW_TASK\nTask name: /root/storage_review") ||
-		!strings.Contains(head, "latest user request: Message Type: MESSAGE\nTask name: /root/storage_review\nSender: /root\n") {
-		t.Fatalf("subagent task digest missing: %s", head)
+	if !strings.Contains(conversation, "original task: Message Type: NEW_TASK\nTask name: /root/storage_review") ||
+		!strings.Contains(conversation, "latest user request: Message Type: MESSAGE\nTask name: /root/storage_review\nSender: /root\n") ||
+		strings.Count(conversation, "Message Type: NEW_TASK") != 1 {
+		t.Fatal("subagent context lost or duplicated the parent task or mislabeled the follow-up")
 	}
 }
 
@@ -1082,8 +1089,10 @@ func TestReasoningAutoDropsEncryptedPayloads(t *testing.T) {
 	}
 }
 
-// The decision belongs to the business model: Claude Code and Gemini clients are
-// judged from their own wire format, and the level reaches any upstream protocol.
+/**
+ * @brief Judge Claude Code and Gemini requests in their own wire format before upstream conversion.
+ * @param t Test case.
+ */
 func TestReasoningAutoAnthropicAndGeminiClients(t *testing.T) {
 	t.Parallel()
 	text := func(value string) map[string]any { return map[string]any{"type": "text", "text": value} }
@@ -1167,9 +1176,9 @@ func TestReasoningAutoAnthropicAndGeminiClients(t *testing.T) {
 		if !strings.Contains(decisions[0].Conversation, "latest user request: Draw a pelican riding a bicycle in SVG.") {
 			t.Fatalf("truncated context lost the task behind reminders: %.300s", decisions[0].Conversation)
 		}
-		// Injected instructions only get the bounded digest, not the tail as well.
-		if got := strings.Count(decisions[0].Conversation, "CLAUDE.md rule"); got > 4096/len("CLAUDE.md rule\n") {
-			t.Fatalf("instruction text repeated in truncated tail: %d copies", got)
+		head, tail, ok := strings.Cut(decisions[0].Conversation, "[context truncated")
+		if !ok || !strings.Contains(head, "CLAUDE.md rule") || strings.Contains(tail, "CLAUDE.md rule") {
+			t.Fatal("injected instructions must occur only in the digest")
 		}
 	})
 	t.Run("gemini", func(t *testing.T) {
@@ -1559,6 +1568,301 @@ func TestReasoningAutoTruncatedContextKeepsInstructions(t *testing.T) {
 			}
 			assertReasoningAutoEfforts(t, business.snapshot(), "low")
 		})
+	}
+}
+
+/**
+ * @brief Capture one decision at the System One boundary and check its byte budget.
+ * @param t Test case.
+ * @param upstream Business protocol.
+ * @param endpoint Client request path.
+ * @param body Business request.
+ * @return Decoded conversation received by the decision service.
+ */
+func reasoningAutoDecisionText(t *testing.T, upstream, endpoint string, body map[string]any) string {
+	t.Helper()
+	judge := newReasoningAutoJudge(t, "high")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+		name: "budget", upstreamProtocol: upstream, models: "gpt-5.6-sol",
+	}}, []string{business.server.URL})
+	reasoningAutoRequest(t, env, endpoint, body, nil)
+	decisions := judge.snapshot()
+	if len(decisions) != 1 {
+		t.Fatalf("decision requests=%d, want 1", len(decisions))
+	}
+	got := decisions[0].Conversation
+	if len(got) > 24*1024 {
+		t.Fatalf("oversized decision (%d bytes)", len(got))
+	}
+	return got
+}
+
+/**
+ * @brief Preserve parallel call identities, failure facts and the latest user input.
+ * @param t Test case.
+ */
+func TestReasoningAutoTruncatedToolBatch(t *testing.T) {
+	t.Parallel()
+	outputs := []string{"Exit code: 1\n" + strings.Repeat("失败🧪", 6000) + "conflict in ledger"}
+	for i := 1; i <= 5; i++ {
+		outputs = append(outputs, "verified "+strings.Repeat("日志", 1000))
+	}
+	body := reasoningAutoToolBody(outputs...)
+	body["messages"] = append(body["messages"].([]any), map[string]any{"role": "user", "content": "Continue."})
+	got := reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", body)
+	_, tail, ok := strings.Cut(got, "conversation tail follows]\n")
+	if !ok || !strings.HasSuffix(tail, "latest user request: Continue.") || strings.Count(got, "Continue.") != 1 {
+		t.Fatal("decision lost tool batch boundary or follow-up")
+	}
+	for _, want := range []string{"migration_step", "[error]", "tool: Exit code: 1", "[... omitted ...]", "conflict in ledger", "tool: verified"} {
+		if !strings.Contains(tail, want) {
+			t.Errorf("decision omitted %q", want)
+		}
+	}
+	for i := range outputs {
+		id := fmt.Sprintf("call-%d", i)
+		if strings.Count(tail, id) != 2 {
+			t.Errorf("missing call or result for %s", id)
+		}
+	}
+}
+
+/**
+ * @brief Build a conversation with all calls in one message and all results in the next.
+ * @param t Test case.
+ * @param client Incoming protocol.
+ * @param outputs Tool result text in call order.
+ * @param failed Reports which calls failed.
+ * @return Encoded request.
+ */
+func reasoningAutoGroupedToolBody(t *testing.T, client protocol.Protocol, outputs []string, failed func(int) bool) []byte {
+	t.Helper()
+	calls := make([]any, 0, len(outputs))
+	results := make([]any, 0, len(outputs))
+	for i, output := range outputs {
+		id := fmt.Sprintf("tool-id-%04d", i)
+		if client == protocol.Anthropic {
+			calls = append(calls, map[string]any{"type": "tool_use", "id": id, "name": "check", "input": map[string]any{}})
+			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": id, "is_error": failed(i), "content": output})
+			continue
+		}
+		calls = append(calls, map[string]any{"functionCall": map[string]any{"id": id, "name": "check", "args": map[string]any{}}})
+		field := "output"
+		if failed(i) {
+			field = "error"
+		}
+		results = append(results, map[string]any{"functionResponse": map[string]any{"id": id, "name": "check", "response": map[string]string{field: output}}})
+	}
+	body := map[string]any{"messages": []any{
+		map[string]any{"role": "user", "content": "Check the ledger."},
+		map[string]any{"role": "assistant", "content": calls},
+		map[string]any{"role": "user", "content": results},
+	}}
+	if client == protocol.Gemini {
+		body = map[string]any{"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]string{"text": "Check the ledger."}}},
+			map[string]any{"role": "model", "parts": calls},
+			map[string]any{"role": "user", "parts": results},
+		}}
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+/**
+ * @brief Keep complete tool batches byte-for-byte compatible and retain each small batch member on truncation.
+ * @param t Test case.
+ */
+func TestReasoningAutoGroupedToolProjection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		client protocol.Protocol
+		want   string
+	}{
+		{protocol.Anthropic, "user: Check the ledger.\n\nassistant: tool_use: check {}\ntool_use: check {}\ntool_use: check {}\n\n\ntool: first success\nis_error: true\nledger conflict\nlast success\n"},
+		{protocol.Gemini, "user: Check the ledger.\n\n\nassistant: function_call: check {}\nfunction_call: check {}\nfunction_call: check {}\n\n\ntool: check: {\"output\":\"first success\"}\ncheck: {\"error\":\"ledger conflict\"}\ncheck: {\"output\":\"last success\"}\n"},
+	} {
+		t.Run(string(tc.client), func(t *testing.T) {
+			t.Parallel()
+			outputs := []string{"first success", "ledger conflict", "last success"}
+			failed := func(i int) bool { return i == 1 }
+			body := reasoningAutoGroupedToolBody(t, tc.client, outputs, failed)
+			got := projectReasoningContext(body, tc.client, true).text
+			if got != tc.want {
+				t.Errorf("short projection = %q, want %q", got, tc.want)
+			}
+
+			large := strings.Repeat("记录🧪", 4000)
+			outputs[0] += large
+			outputs[2] = large + outputs[2]
+			body = reasoningAutoGroupedToolBody(t, tc.client, outputs, failed)
+			got = projectReasoningContext(body, tc.client, true).text
+			if len(got) > 24*1024 || !utf8.ValidString(got) {
+				t.Fatalf("invalid truncated context: bytes=%d UTF-8=%v", len(got), utf8.ValidString(got))
+			}
+			for i := range outputs {
+				id := fmt.Sprintf("tool-id-%04d", i)
+				if count := strings.Count(got, id); count != 2 {
+					t.Errorf("%q occurred %d times, want a call and a result", id, count)
+				}
+			}
+			for _, want := range []string{"first success", "error", "ledger conflict", "last success"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("truncated projection omitted %q", want)
+				}
+			}
+		})
+	}
+}
+
+/**
+ * @brief Count omitted entries and failures when all tool IDs cannot fit.
+ * @param t Test case.
+ */
+func TestReasoningAutoGroupedToolOmission(t *testing.T) {
+	t.Parallel()
+	for _, client := range []protocol.Protocol{protocol.Anthropic, protocol.Gemini} {
+		t.Run(string(client), func(t *testing.T) {
+			t.Parallel()
+			outputs := make([]string, 1000)
+			for i := range len(outputs) - 1 {
+				outputs[i] = "ledger conflict"
+			}
+			outputs[len(outputs)-1] = "last success"
+			body := reasoningAutoGroupedToolBody(t, client, outputs, func(i int) bool { return i < len(outputs)-1 })
+			got := projectReasoningContext(body, client, true).text
+			if len(got) > 24*1024 || !strings.Contains(got, "last success") {
+				t.Errorf("oversized tool batch lost the latest result or exceeded the budget (%d bytes)", len(got))
+			}
+			_, summary, ok := strings.Cut(got, "[omitted ")
+			if !ok {
+				t.Fatal("oversized tool batch omitted its summary")
+			}
+			var omitted, failed int
+			if _, err := fmt.Sscanf(summary, "%d entries, %d failed]", &omitted, &failed); err != nil {
+				t.Fatal(err)
+			}
+			if omitted != len(outputs)*2-strings.Count(got, "tool-id-") || failed <= 0 || failed >= len(outputs) || failed > omitted {
+				t.Errorf("invalid omission counts: omitted=%d failed=%d", omitted, failed)
+			}
+		})
+	}
+}
+
+/**
+ * @brief Keep a single copy of both ends of a long task alongside the latest tool exchange.
+ * @param t Test case.
+ */
+func TestReasoningAutoTruncatedLongTask(t *testing.T) {
+	t.Parallel()
+	body := map[string]any{"model": "gpt-5.6-sol", "stream": true, "input": []any{
+		map[string]any{"role": "user", "content": "Migrate ledger." + strings.Repeat("细节🧪", 4000) + "Never delete rows."},
+		map[string]any{"type": "function_call", "call_id": "check", "name": "verify", "arguments": "{}"},
+		map[string]any{"type": "function_call_output", "call_id": "check", "output": "begin report" + strings.Repeat("记录", 6000) + "end report"},
+	}}
+	got := reasoningAutoDecisionText(t, "codex", "/v1/responses", body)
+	_, tail, ok := strings.Cut(got, "[context truncated")
+	if !ok || !strings.Contains(got, "latest user request: Migrate ledger.") || strings.Count(got, "Migrate ledger.") != 1 || strings.Count(got, "Never delete rows.") != 1 {
+		t.Fatal("decision lost task constraints")
+	}
+	if !strings.Contains(tail, "name: verify") || !strings.Contains(tail, "output: begin report") || !strings.HasSuffix(tail, "end report") {
+		t.Fatal("decision lost call, output header or final status")
+	}
+}
+
+/**
+ * @brief Keep the exact limit unchanged and reclaim the space reserved for duplicate anchors.
+ * @param t Test case.
+ */
+func TestReasoningAutoDecisionTextBudget(t *testing.T) {
+	t.Parallel()
+	exact := strings.Repeat("a", 24*1024-len("user: "))
+	got := reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", reasoningAutoChatBody(exact))
+	if got != "user: "+exact {
+		t.Fatal("decision at the exact byte limit was changed")
+	}
+	for _, role := range []string{"user", "system"} {
+		overhead := len(role + ": BEGINEND\n\nassistant: OK\n\nuser: Q")
+		task := "BEGIN" + strings.Repeat("a", 24577-overhead) + "END"
+		body := fmt.Sprintf(`{"messages":[{"role":"%s","content":"%s"},{"role":"assistant","content":"OK"},{"role":"user","content":"Q"}]}`, role, task)
+		got := projectReasoningContext([]byte(body), protocol.OpenAI, true).text
+		if len(got) != 24576 || strings.Count(got, "BEGIN") != 1 || !strings.Contains(got, "latest user request: Q") {
+			t.Errorf("%s one byte over budget: length=%d task copies=%d", role, len(got), strings.Count(got, "BEGIN"))
+		}
+	}
+	outputs := make([]string, 1000)
+	for i := range outputs {
+		outputs[i] = fmt.Sprintf("result-%d %s", i, strings.Repeat("消息", 20))
+	}
+	outputs[0] = "Exit code: 1"
+	batch := reasoningAutoToolBody(outputs...)
+	batch["messages"] = append(batch["messages"].([]any), map[string]string{"role": "user", "content": "Continue."})
+	got = reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", batch)
+	if !strings.Contains(got, "tool: result-999") || !strings.Contains(got, "entries, 1 failed]") || !strings.HasSuffix(got, "latest user request: Continue.") {
+		t.Fatal("oversized parallel batch lost the failure, latest result or follow-up")
+	}
+}
+
+/**
+ * @brief Protect a recent rule during tool execution without allowing repeated updates to crowd out the task.
+ * @param t Test case.
+ */
+func TestReasoningAutoMidTurnInstructions(t *testing.T) {
+	t.Parallel()
+	id := "verify-" + strings.Repeat("标识", 60)
+	items := []any{
+		map[string]string{"role": "user", "content": "Reconcile."},
+		map[string]string{"type": "function_call", "name": "check", "arguments": "{}", "call_id": id},
+	}
+	for i := range 100 {
+		items = append(items, map[string]string{"role": "developer", "content": fmt.Sprintf("Earlier reminder %d", i)})
+	}
+	rule := strings.Repeat("a", 120) + "NO-WRITE"
+	items = append(items,
+		map[string]string{"role": "developer", "content": rule + strings.Repeat("更新", 1000)},
+		map[string]string{"type": "function_call_output", "call_id": id, "output": "Exit code: 1\n" + strings.Repeat("错误", 5000) + "verify failed"},
+	)
+	body := map[string]any{"model": "gpt-5.6-sol", "stream": true, "instructions": strings.Repeat("P", 30000), "input": items}
+	got := reasoningAutoDecisionText(t, "codex", "/v1/responses", body)
+	if !strings.Contains(got, rule) || !strings.Contains(got, strings.Repeat("P", 3800)) || strings.Contains(got, "Earlier reminder") {
+		t.Fatal("late updates lost the latest rule or crowded out the preamble")
+	}
+	if strings.Count(got, "verify-") != 2 || !strings.Contains(got, "[error]") || !strings.HasSuffix(got, "verify failed") || !utf8.ValidString(got) {
+		t.Fatal("interleaved instructions broke the tool exchange or hid its failure")
+	}
+	delete(body, "instructions")
+	body["input"] = []any{items[0], items[1], items[len(items)-2], items[len(items)-1]}
+	got = reasoningAutoDecisionText(t, "codex", "/v1/responses", body)
+	if !strings.Contains(got, strings.Repeat("更新", 600)) {
+		t.Fatal("unused preamble allowance was lost to the latest tool result")
+	}
+}
+
+/**
+ * @brief Preserve a readable preamble and distinguish identical user text from separate turns.
+ * @param t Test case.
+ */
+func TestReasoningAutoManyInstructions(t *testing.T) {
+	t.Parallel()
+	var messages []map[string]string
+	for i := range 33 {
+		messages = append(messages, map[string]string{"role": "system", "content": fmt.Sprintf("rule-%02d %s", i, strings.Repeat("规则", 1000))})
+	}
+	messages = append(messages,
+		map[string]string{"role": "user", "content": "Continue."},
+		map[string]string{"role": "assistant", "content": strings.Repeat("progress ", 4000)},
+		map[string]string{"role": "user", "content": "Continue."},
+	)
+	got := reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", map[string]any{"model": "gpt-5.6-sol", "messages": messages})
+	if !strings.Contains(got, "rule-00 "+strings.Repeat("规则", 20)) || strings.Contains(got, "rule-32") {
+		t.Fatal("too many long rules should retain a readable prefix of the preamble")
+	}
+	if strings.Count(got, "Continue.") != 2 || !strings.Contains(got, "original task: Continue.") || !strings.HasSuffix(got, "latest user request: Continue.") {
+		t.Fatal("two identical requests from separate turns must retain their distinct roles")
 	}
 }
 

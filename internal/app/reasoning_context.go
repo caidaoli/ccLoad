@@ -15,30 +15,48 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const reasoningContextMaxBytes = 24 * 1024
+/**
+ * @brief Byte budgets and omission marker for the decision model's conversation.
+ */
+const (
+	reasoningContextMaxBytes = 24 * 1024               ///< Total budget including all labels.
+	reasoningExcerptBytes    = 4 * 1024                ///< Initial task and instruction allowances.
+	reasoningOmission        = "\n[... omitted ...]\n" ///< Separates retained head and tail.
+	reasoningMinExcerptBytes = 128                     ///< Minimum excerpt for a long entry.
+)
 
 type reasoningProjection struct {
 	text       string
 	incomplete bool
 }
 
-// reasoningEntry is one rendered conversation step, independent of the client
-// protocol that carried it.
+/**
+ * @brief A projected message. Truncation changes only its label and quota.
+ */
 type reasoningEntry struct {
-	role        string
-	text        string
-	instruction bool // joins the bounded instruction digest kept on truncation
-	task        bool // a real user request, not client-injected context
-	delegated   bool // a parent agent's task or follow-up, for subagent threads
+	role        string           ///< Role or task label shown to the judge.
+	text        string           ///< Original text, retained until final rendering.
+	instruction bool             ///< Takes part in the instruction digest.
+	task        bool             ///< Real user input, excluding injected context.
+	delegated   bool             ///< Parent agent's task or follow-up.
+	limit       int              ///< Committed body bytes, zero before selection.
+	failed      bool             ///< Failure reported by a tool result.
+	joined      bool             ///< Shares an enclosing message with the preceding part.
+	parts       []reasoningEntry ///< Individually selectable calls and results when over budget.
+	toolLabel   string           ///< Bounded ID and status outside the body excerpt.
 }
 
+/**
+ * @brief Projection state shared by protocol readers.
+ */
 type reasoningWalk struct {
-	withText   bool
-	entries    []reasoningEntry
-	hasUser    bool
-	incomplete bool // malformed structure or history held upstream
-	media      bool // image/file in the input after the last model output
-	parent     string
+	withText   bool             ///< False when only validating a continuation.
+	entries    []reasoningEntry ///< Projected messages in wire order.
+	hasUser    bool             ///< User input was present.
+	incomplete bool             ///< Malformed structure or history held upstream.
+	media      bool             ///< Media after the last model output.
+	parent     string           ///< Author of the delegated task.
+	modelStart int              ///< One-based position of the first model output, even when its text is hidden.
 }
 
 // Fernet tokens: Codex encrypts agent messages and reasoning content this way,
@@ -56,18 +74,43 @@ func (w *reasoningWalk) placeholder(text *strings.Builder, kind string, media bo
 	}
 }
 
+/**
+ * @brief Mask opaque payloads in tool labels and both representations of a message.
+ * @param value Client-provided text.
+ * @return Text with encrypted values replaced by a placeholder.
+ */
+func maskReasoningPayload(value string) string {
+	if strings.Contains(value, "gAAAAA") {
+		return reasoningEncryptedPayload.ReplaceAllLiteralString(value, "[encrypted]")
+	}
+	return value
+}
+
+/**
+ * @brief Track the first model output independently of whether it contains visible text.
+ * @param entry Projected message, possibly empty.
+ * @note Appends only nonempty text when building a decision.
+ */
 func (w *reasoningWalk) add(entry reasoningEntry) {
-	if w.withText && entry.text != "" {
-		if strings.Contains(entry.text, "gAAAAA") {
-			entry.text = reasoningEncryptedPayload.ReplaceAllLiteralString(entry.text, "[encrypted]")
-		}
+	if !w.withText {
+		return
+	}
+	if w.modelStart == 0 && (entry.role == "assistant" || entry.role == "reasoning" || strings.HasSuffix(entry.role, "_call")) {
+		w.modelStart = len(w.entries) + 1
+	}
+	if entry.text != "" {
+		entry.text = maskReasoningPayload(entry.text)
 		w.entries = append(w.entries, entry)
 	}
 }
 
-// Only conversation fields enter the decision state. Tool definitions, credentials
-// and client sampling parameters are not needed to estimate the next step.
-// withText=false only checks completeness, for turns that reuse the last level.
+/**
+ * @brief Project conversation fields only, excluding tool definitions and client settings.
+ * @param body Client request with any locally available history merged.
+ * @param client Incoming protocol.
+ * @param withText False for reused turns that only need completeness checks.
+ * @return Bounded decision text and whether the available input is incomplete.
+ */
 func projectReasoningContext(body []byte, client protocol.Protocol, withText bool) reasoningProjection {
 	p := reasoningProjection{}
 	if !json.Valid(body) {
@@ -91,61 +134,53 @@ func projectReasoningContext(body []byte, client protocol.Protocol, withText boo
 		w.incomplete = true
 	}
 	p.incomplete = w.incomplete || w.media || !w.hasUser
-	var lines, instructions, conversation []string
-	var firstUser, lastUser, firstDelegated, lastDelegated string
+	size := -len("\n\n")
 	for _, entry := range w.entries {
-		line := entry.role + ": " + entry.text
-		lines = append(lines, line)
-		if entry.instruction {
-			instructions = append(instructions, line)
-		} else {
-			conversation = append(conversation, line)
-		}
-		if entry.task {
-			if firstUser == "" {
-				firstUser = entry.text
-			}
-			lastUser = entry.text
-		}
-		if entry.delegated {
-			if firstDelegated == "" {
-				firstDelegated = entry.text
-			}
-			lastDelegated = entry.text
-		}
+		size += len(entry.role) + len(": ") + len(entry.text) + len("\n\n")
 	}
-	// Subagent threads carry only injected user context; their task comes
-	// from the parent agent.
-	if firstUser == "" {
-		firstUser, lastUser = firstDelegated, lastDelegated
+	if size <= reasoningContextMaxBytes {
+		p.text = joinReasoningEntries(w.entries)
+		return p
 	}
-	p.text = strings.Join(lines, "\n\n")
-	if len(p.text) > reasoningContextMaxBytes {
-		const marker = "\n[context truncated; instructions abridged above, conversation tail follows]\n"
-		first := "original task: " + truncateUTF8(firstUser, 4*1024) + "\nlatest user request: " + truncateUTF8(lastUser, 4*1024)
-		if len(instructions) > 0 {
-			// Share a separate bounded budget across instruction sources so a
-			// large system message cannot displace developer or Codex rules.
-			limit := 4*1024/len(instructions) - 1
-			for _, instruction := range instructions {
-				if limit <= 0 {
-					break
-				}
-				first += "\n" + truncateUTF8(instruction, limit)
-			}
-		}
-		// The tail is conversation only: instructions already have their digest,
-		// and full system prompts would otherwise crowd out the actual work.
-		tail := strings.Join(conversation, "\n\n")
-		if remaining := reasoningContextMaxBytes - len(first) - len(marker); len(tail) > remaining {
-			tail = tail[len(tail)-remaining:]
-		}
-		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
-			tail = tail[1:]
-		}
-		p.text = first + marker + tail
-	}
+	p.text = truncateReasoningContext(w.entries, w.modelStart)
 	return p
+}
+
+/**
+ * @brief Render only retained messages so long histories never require a full transcript copy.
+ * @param entries Selected messages in chronological order.
+ * @return Role-labelled decision text.
+ */
+func joinReasoningEntries(entries []reasoningEntry) string {
+	var text strings.Builder
+	for i, entry := range entries {
+		if i > 0 {
+			text.WriteString("\n\n")
+		}
+		text.WriteString(entry.role)
+		text.WriteString(": ")
+		text.WriteString(entry.text)
+	}
+	return text.String()
+}
+
+/**
+ * @brief Keep the beginning and end of oversized tasks and results on UTF-8 boundaries.
+ * @param text Projected text.
+ * @param limit Byte budget including the omission marker.
+ * @return Original text when it fits, otherwise a marked excerpt.
+ */
+func abridgeReasoningText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	keep := limit - len(reasoningOmission)
+	head := truncateUTF8(text, keep/2)
+	tail := text[len(text)-(keep-keep/2):]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return head + reasoningOmission + tail
 }
 
 // OpenAI Chat messages and Responses input items.
@@ -171,6 +206,12 @@ func (w *reasoningWalk) responses(body []byte, client protocol.Protocol) {
 	}
 }
 
+/**
+ * @brief Preserve the complete wire projection and the individual tools needed for truncation.
+ * @param item Chat message or Responses item.
+ * @param client Incoming protocol.
+ * @note Updates projection entries and completeness.
+ */
 func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protocol) {
 	if reasoningMetadataItem(client, item) {
 		return
@@ -255,21 +296,45 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	if !w.withText {
 		return
 	}
+	var parts []reasoningEntry
+	var id string
+	var idStart, idEnd int
 	for _, path := range []string{"name", "call_id", "tool_call_id", "arguments", "input"} {
 		if value := item.Get(path); value.Exists() {
+			start := text.Len()
 			text.WriteString("\n" + path + ": " + value.String())
+			if path == "call_id" || path == "tool_call_id" {
+				id, idStart, idEnd = value.String(), start, text.Len()
+			}
 		}
 	}
 	if output.Exists() {
 		text.WriteString("\noutput: " + output.String())
 	}
 	if calls := item.Get("tool_calls"); calls.Exists() {
+		if role == "assistant" && calls.IsArray() && calls.Get("#").Int() > 0 {
+			if text.Len() > 0 {
+				parts = append(parts, reasoningEntry{role: role, text: text.String()})
+			}
+			calls.ForEach(func(_, call gjson.Result) bool {
+				data := call.Get("function")
+				if !data.Exists() {
+					data = call
+				}
+				parts = append(parts, reasoningTool("function_call", call.Get("id").String(), data.Raw, false))
+				return true
+			})
+		}
 		text.WriteString("\ntool_calls: " + calls.Raw)
 	}
 	w.add(reasoningEntry{role: role, text: reminders.String(), instruction: true})
 	rendered := text.String()
+	result := role == "tool" || kind == "function_call_output" || kind == "custom_tool_call_output"
+	if result || kind == "function_call" || kind == "custom_tool_call" {
+		parts = []reasoningEntry{reasoningTool(role, id, rendered[:idStart]+rendered[idEnd:], result && reasoningToolOutputFailed(item))}
+	}
 	injected := client == protocol.Codex && role == "user" && codexInjectedUserContext(rendered)
-	w.add(reasoningEntry{role: role, text: rendered,
+	w.add(reasoningEntry{role: role, text: rendered, parts: parts,
 		instruction: role == "system" || role == "developer" ||
 			(injected && !strings.HasPrefix(strings.TrimSpace(rendered), "<environment_context>")),
 		task: role == "user" && !injected, delegated: kind == "agent_message" && w.delegated(item)})
@@ -286,8 +351,77 @@ func (w *reasoningWalk) delegated(item gjson.Result) bool {
 	return author != "" && author == w.parent
 }
 
-// Anthropic Messages: top-level system plus content blocks. Tool results ride
-// in user messages but are tool output, not user input.
+/**
+ * @brief Keep call identity and result status visible even at the minimum excerpt size.
+ * @param role Tool role in the truncated projection.
+ * @param id Correlation ID, empty if unavailable.
+ * @param text Tool payload.
+ * @param failed Whether the tool returned an error or a failure status.
+ * @return Tool entry whose bounded label is charged separately from its text.
+ */
+func reasoningTool(role, id, text string, failed bool) reasoningEntry {
+	var label string
+	if failed {
+		label = "[error] "
+	}
+	if id != "" {
+		label += "[call_id: " + truncateUTF8(maskReasoningPayload(id), 64) + "] "
+	}
+	return reasoningEntry{role: role, text: text, toolLabel: label, failed: failed}
+}
+
+/**
+ * @brief Track tool boundaries within one legacy message without parsing its formatted text.
+ */
+type reasoningBlocks struct {
+	strings.Builder                  ///< Complete short-request representation.
+	parts           []reasoningEntry ///< Individual calls, results and intervening assistant text.
+	offset          int              ///< End of the last tool in the complete representation.
+}
+
+/**
+ * @brief Save assistant prose that surrounds embedded calls.
+ * @note Retains a view into the builder's text.
+ */
+func (b *reasoningBlocks) prose() {
+	if b.Len() > b.offset {
+		b.parts = append(b.parts, reasoningEntry{role: "assistant", text: b.String()[b.offset:]})
+	}
+}
+
+/**
+ * @brief Retain an independently identifiable tool within a composite message.
+ * @param role Call or result role.
+ * @param id Client correlation identifier, possibly absent.
+ * @param text Legacy representation of this block.
+ * @param failed Whether the result reports a failure.
+ * @note Appends to both the complete message and its selection metadata.
+ */
+func (b *reasoningBlocks) tool(role, id, text string, failed bool) {
+	b.prose()
+	b.WriteString(text)
+	b.parts = append(b.parts, reasoningTool(role, id, text, failed))
+	b.offset = b.Len()
+}
+
+/**
+ * @brief Finish a message while keeping tool results separate from real user input.
+ * @param role Wire role for the complete message.
+ * @return Entry suitable for both short and truncated projections.
+ * @note Finalizes trailing assistant prose.
+ */
+func (b *reasoningBlocks) entry(role string) reasoningEntry {
+	if len(b.parts) != 0 {
+		b.prose()
+	}
+	return reasoningEntry{role: role, text: b.String(), parts: b.parts, instruction: role == "system", task: role == "user"}
+}
+
+/**
+ * @brief Project Anthropic messages, separating tool output from user input.
+ * @param body Client request.
+ * @note Updates projection entries and completeness.
+ */
 func (w *reasoningWalk) anthropic(body []byte) {
 	if system := gjson.GetBytes(body, "system"); system.Exists() {
 		w.add(reasoningEntry{role: "system", text: w.anthropicText(system), instruction: true})
@@ -317,7 +451,8 @@ func (w *reasoningWalk) anthropic(body []byte) {
 			w.incomplete = true
 			return true
 		}
-		var text, injected, tools strings.Builder
+		var text, tools reasoningBlocks
+		var injected strings.Builder
 		content.ForEach(func(_, block gjson.Result) bool {
 			switch blockType := block.Get("type").String(); blockType {
 			case "text":
@@ -332,20 +467,28 @@ func (w *reasoningWalk) anthropic(body []byte) {
 				}
 			case "thinking", "redacted_thinking":
 			case "tool_use":
-				text.WriteString("tool_use: " + block.Get("name").String() + " " + block.Get("input").Raw + "\n")
-			case "tool_result":
-				if block.Get("is_error").Bool() {
-					tools.WriteString("is_error: true\n")
+				if !w.withText {
+					break
 				}
-				tools.WriteString(w.anthropicText(block.Get("content")) + "\n")
+				text.tool("function_call", block.Get("id").String(), "tool_use: "+block.Get("name").String()+" "+block.Get("input").Raw+"\n", false)
+			case "tool_result":
+				result := w.anthropicText(block.Get("content"))
+				if !w.withText {
+					break
+				}
+				var status string
+				if block.Get("is_error").Bool() {
+					status = "is_error: true\n"
+				}
+				tools.tool("tool", block.Get("tool_use_id").String(), status+result+"\n", reasoningToolOutputFailed(block))
 			default:
-				w.placeholder(&text, blockType, anthropicNonTextTypes[blockType])
+				w.placeholder(&text.Builder, blockType, anthropicNonTextTypes[blockType])
 			}
 			return true
 		})
 		w.add(reasoningEntry{role: role, text: injected.String(), instruction: true})
-		w.add(reasoningEntry{role: "tool", text: tools.String()})
-		w.add(reasoningEntry{role: role, text: text.String(), instruction: role == "system", task: role == "user"})
+		w.add(tools.entry("tool"))
+		w.add(text.entry(role))
 		return true
 	})
 }
@@ -374,12 +517,15 @@ func (w *reasoningWalk) anthropicText(value gjson.Result) string {
 	return text.String()
 }
 
-// Gemini generateContent: parts carry no type tag, so they are classified by
-// field presence.
+/**
+ * @brief Project Gemini contents and their system instruction.
+ * @param body Client request.
+ * @note Updates projection entries and completeness.
+ */
 func (w *reasoningWalk) gemini(body []byte) {
 	for _, path := range []string{"systemInstruction", "system_instruction"} {
 		if system := gjson.GetBytes(body, path); system.Exists() {
-			w.add(reasoningEntry{role: "system", text: w.geminiParts(system.Get("parts"), nil), instruction: true})
+			w.geminiParts(system.Get("parts"), "system")
 		}
 	}
 	contents := gjson.GetBytes(body, "contents")
@@ -399,34 +545,47 @@ func (w *reasoningWalk) gemini(body []byte) {
 		default:
 			w.incomplete = true
 		}
-		var tools strings.Builder
-		text := w.geminiParts(content.Get("parts"), &tools)
-		w.add(reasoningEntry{role: "tool", text: tools.String()})
-		w.add(reasoningEntry{role: role, text: text, task: role == "user"})
+		w.geminiParts(content.Get("parts"), role)
 		return true
 	})
 }
 
-func (w *reasoningWalk) geminiParts(parts gjson.Result, tools *strings.Builder) string {
+/**
+ * @brief Classify untagged Gemini parts by field presence.
+ * @param parts Parts array.
+ * @param role Projected role of the enclosing content.
+ * @note Records tool results before any accompanying user text.
+ */
+func (w *reasoningWalk) geminiParts(parts gjson.Result, role string) {
 	if !parts.IsArray() {
 		w.incomplete = true
-		return ""
+		return
 	}
-	var text strings.Builder
+	var text, tools reasoningBlocks
 	parts.ForEach(func(_, part gjson.Result) bool {
 		switch {
 		case part.Get("thought").Bool():
 		case part.Get("text").Exists():
 			text.WriteString(part.Get("text").String() + "\n")
-		case part.Get("functionCall").Exists() && tools != nil:
-			call := part.Get("functionCall")
-			text.WriteString("function_call: " + call.Get("name").String() + " " + call.Get("args").Raw + "\n")
-		case part.Get("functionResponse").Exists() && tools != nil:
-			response := part.Get("functionResponse")
-			tools.WriteString(response.Get("name").String() + ": " + response.Get("response").Raw + "\n")
-			if forEachJSONValue(response.Get("parts"), 0, geminiMediaPart) {
-				w.placeholder(tools, "media", true)
+		case part.Get("functionCall").Exists() && role != "system":
+			if !w.withText {
+				break
 			}
+			call := part.Get("functionCall")
+			text.tool("function_call", call.Get("id").String(), "function_call: "+call.Get("name").String()+" "+call.Get("args").Raw+"\n", false)
+		case part.Get("functionResponse").Exists() && role != "system":
+			response := part.Get("functionResponse")
+			media := forEachJSONValue(response.Get("parts"), 0, geminiMediaPart)
+			w.media = w.media || media
+			if !w.withText {
+				break
+			}
+			value := response.Get("response")
+			result := response.Get("name").String() + ": " + value.Raw + "\n"
+			if media {
+				result += "[media]\n"
+			}
+			tools.tool("tool", response.Get("id").String(), result, value.Get("error").Exists() || reasoningToolOutputFailed(value))
 		case part.Get("thoughtSignature").Exists():
 		default:
 			kind := "part"
@@ -434,11 +593,12 @@ func (w *reasoningWalk) geminiParts(parts gjson.Result, tools *strings.Builder) 
 				kind = key.String()
 				return false
 			})
-			w.placeholder(&text, kind, geminiMediaPart(part))
+			w.placeholder(&text.Builder, kind, geminiMediaPart(part))
 		}
 		return true
 	})
-	return text.String()
+	w.add(tools.entry("tool"))
+	w.add(text.entry(role))
 }
 
 // Codex CLI interleaves tool definitions and its own configuration changes with
