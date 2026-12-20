@@ -1309,6 +1309,7 @@ window.I18N_LOCALES['en'] = {
   'logs.debugToolCalls': 'Tool calls',
   'logs.debugToolResult': 'Tool result',
   'logs.debugToolDefinitions': 'Tool definitions',
+  'logs.debugDecisionQuestion': 'Decision question',
   'logs.debugRequestTruncated': 'Request body was truncated; showing the first {count} items only',
   'logs.debugExpandMessage': 'Show all',
   'logs.debugCollapseMessage': 'Show less',

@@ -1,5 +1,5 @@
 /**
- * Debug 请求合并视图：把 Claude Messages、OpenAI Chat/Responses、Gemini 请求体
+ * Debug 请求合并视图：把 Claude Messages、OpenAI Chat/Responses、Gemini、System One 请求体
  * 解析为按角色排列的对话，省略工具 schema、客户端元数据等调试时很少关心的字段。
  */
 (function () {
@@ -346,9 +346,26 @@
   }
 
   /**
+   * @brief 解开动态思考决策的单字段对话包装，保留外部 System One 请求的其他状态数据
+   * @param state 原生 state 或 Decisions 的 input
+   * @return 对话原文、纯文本或格式化后的结构化状态
+   */
+  function decisionStateText(state) {
+    if (typeof state === 'string' && /^\s*[\[{]/.test(state)) {
+      try {
+        state = JSON.parse(state);
+      } catch {
+        return state;
+      }
+    }
+    if (typeof state?.conversation === 'string' && Object.keys(state).length === 1) return state.conversation;
+    return stringify(state);
+  }
+
+  /**
    * @brief 把请求体解析为对话结构
    * @param bodyText Debug 日志中的原始请求体文本
-   * @return {meta, tools, messages, truncatedItems?}；请求体不是 JSON 对象或不含可识别的对话字段时返回 null；
+   * @return {meta, tools, questions, messages, truncatedItems?}；请求体不是 JSON 对象或不含可识别的对话字段时返回 null；
    *         请求体被截断时 truncatedItems 为恢复出的对话条目数
    * @details Gemini 兼容 Antigravity 的 {request: {...}} 包装；顶层 system/instructions
    *          作为首条 system 消息；Codex additional_tools 条目并入工具定义。
@@ -366,6 +383,7 @@
 
     const gemini = Array.isArray(body.contents) ? body : (Array.isArray(body.request?.contents) ? body.request : null);
     const messages = [];
+    const questions = [];
     let tools;
     if (gemini) {
       const system = gemini.systemInstruction ?? gemini.system_instruction;
@@ -378,6 +396,20 @@
       }
       messages.push(...body.messages.map(chatMessage));
       tools = body.tools;
+    } else if (body.questions && typeof body.questions === 'object' && (body.state != null || typeof body.input === 'string')) {
+      if (Array.isArray(body.questions)) {
+        for (const question of body.questions) {
+          if (typeof question?.name !== 'string') return null;
+          const { name, ...definition } = question;
+          questions.push({ name, text: stringify(definition) });
+        }
+      } else {
+        for (const [name, definition] of Object.entries(body.questions)) {
+          questions.push({ name, text: stringify(definition) });
+        }
+      }
+      if (!questions.length) return null;
+      messages.push(responsesItem(decisionStateText(body.state ?? body.input)));
     } else if (body.input !== undefined) {
       if (body.instructions) messages.push({ role: 'system', parts: [{ kind: 'text', text: body.instructions }] });
       const input = Array.isArray(body.input) ? body.input : [body.input];
@@ -395,7 +427,7 @@
       const value = read(body) ?? (gemini ? read(gemini) : undefined);
       if (value !== undefined && value !== null && value !== '') meta.push({ key, value: String(value) });
     }
-    const conversation = { meta, tools: toolNames(tools), messages: mergeAdjacent(attachToolResults(messages)) };
+    const conversation = { meta, tools: toolNames(tools), questions, messages: mergeAdjacent(attachToolResults(messages)) };
     if (truncated) conversation.truncatedItems = (gemini?.contents ?? body.messages ?? body.input).length;
     return conversation;
   }
@@ -410,6 +442,7 @@
     if (conversation.truncatedItems !== undefined) sections.push(`truncated: first ${conversation.truncatedItems} items`);
     if (conversation.meta.length) sections.push(conversation.meta.map(m => `${m.key}: ${m.value}`).join('\n'));
     if (conversation.tools.length) sections.push(`tools: ${conversation.tools.join(', ')}`);
+    for (const question of conversation.questions) sections.push(`[question ${question.name}]\n${question.text}`);
     for (const message of conversation.messages) {
       const lines = [`[${message.role}]`];
       for (const part of message.parts) {
@@ -640,6 +673,9 @@
         nodes.push(createDetails('tool_call', `${label('logs.debugToolDefinitions', '工具定义')} (${conversation.tools.length})`,
           conversation.tools.join(', ')));
       }
+    }
+    for (const question of conversation.questions) {
+      nodes.push(createDetails('tool_call', `${label('logs.debugDecisionQuestion', '决策题目')} · ${question.name}`, question.text));
     }
     for (const message of conversation.messages) {
       const note = (message.role === 'system' || message.role === 'developer') && message.parts.every(part => part.kind === 'text')

@@ -169,6 +169,42 @@ test('Codex additional_tools 条目并入工具定义，namespace 工具展开�
   assert.deepEqual(summarize(conversation), [{ role: 'user', parts: [['text', 'hi']] }]);
 });
 
+test('System One：保留决策题目与标准，解开 state 或 input 内的完整对话', () => {
+  const transcript = 'original task: 修复问题\n\ndeveloper: 保留 "原文"\n\nassistant: 检查\n'.repeat(20);
+  const depth = { type: 'choice', instructions: '深度？', criteria: { high: '已知方法', max: '开放问题' } };
+  const effort = { type: 'score', instructions: '难度？', criteria: ['简单', '复杂'] };
+  const state = JSON.stringify({ conversation: transcript });
+  const questions = { depth, effort };
+  const score = { type: 'score', instructions: '难度？', levels: [{ label: 'low' }, { label: 'high' }] };
+  for (const body of [
+    { state, questions },
+    { input: state, questions },
+    { input: state, questions: [{ name: 'effort', ...score }] }
+  ]) {
+    const conversation = parseRequestConversation(JSON.stringify({ model: 'judge', ...body }));
+    assert.ok(conversation);
+    assert.deepEqual(summarize(conversation), [{ role: 'user', parts: [['text', transcript]] }]);
+    const expected = Array.isArray(body.questions) ? { effort: score } : questions;
+    assert.deepEqual(conversation.questions.map(q => [q.name, JSON.parse(q.text)]), Object.entries(expected));
+    const copy = requestTranscript(conversation);
+    for (const question of conversation.questions) assert.ok(copy.includes(`[question ${question.name}]\n${question.text}`));
+    assert.ok(copy.endsWith(`[user]\n${transcript}`));
+  }
+});
+
+test('System One：外部请求保留纯文本和结构化 state，普通 Responses 输入不解包', () => {
+  const questions = { route: { type: 'predicate', instructions: '需要转接？' } };
+  for (const state of ['I was charged twice.', 'null', '{incomplete', { conversation: 'hi', order: 1 }, ['a', 'b']]) {
+    const conversation = parseRequestConversation(JSON.stringify({ questions, state }));
+    const text = conversation.messages[0].parts[0].text;
+    assert.deepEqual(typeof state === 'string' ? text : JSON.parse(text), state);
+  }
+  const input = '{"conversation":"hello"}';
+  assert.equal(parseRequestConversation(JSON.stringify({ state: input })), null);
+  assert.deepEqual(summarize(parseRequestConversation(JSON.stringify({ input }))),
+    [{ role: 'user', parts: [['text', input]] }]);
+});
+
 test('被截断的请求体恢复对话数组中完整的前若干条并标记截断', () => {
   const full = JSON.stringify({
     model: 'm',

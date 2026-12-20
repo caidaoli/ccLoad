@@ -1309,6 +1309,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'logs.debugToolCalls': '工具调用',
   'logs.debugToolResult': '工具结果',
   'logs.debugToolDefinitions': '工具定义',
+  'logs.debugDecisionQuestion': '决策题目',
   'logs.debugRequestTruncated': '请求体已截断，仅显示前 {count} 条',
   'logs.debugExpandMessage': '展开全文',
   'logs.debugCollapseMessage': '收起',
