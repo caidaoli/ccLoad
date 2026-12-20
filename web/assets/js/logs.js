@@ -2594,7 +2594,7 @@ function activateDebugTab(target) {
   modal.querySelectorAll('.upstream-tab-panel').forEach(panel => {
     panel.classList.toggle('active', panel.dataset.tab === target);
   });
-  updateDebugResponseActionButtons();
+  updateDebugActionButtons();
 }
 
 function configureDebugProtocolTabs(data) {
@@ -2618,22 +2618,38 @@ let activeDebugLogRefreshTimer = null;
 let activeDebugLogRefreshInFlight = false;
 let debugLogWrapEnabled = true;
 let currentDebugLogData = null;
-const debugResponseViews = {
+let currentDebugLogUrl = '';
+/**
+ * 各 Debug 页签的原始/合并视图；请求在前端解析，响应交给后端按协议合并流式事件。
+ * Codex 续接轮次的请求体只有增量 input，合并视图优先用服务端另存的完整会话请求体。
+ */
+const debugMergeViews = {
+  request: {
+    rawId: 'debugReqRaw',
+    mergedId: 'debugReqMerged',
+    isRequest: true,
+    body: data => data.session_req_body || (data.protocol_transformed ? data.original_req_body : data.req_body)
+  },
+  'translated-request': {
+    rawId: 'debugTranslatedReqRaw',
+    mergedId: 'debugTranslatedReqMerged',
+    isRequest: true,
+    body: data => data.req_body
+  },
   response: {
     rawId: 'debugRespRaw',
     mergedId: 'debugRespMerged',
-    bodyKey: 'resp_body'
+    body: data => data.resp_body
   },
   'translated-response': {
     rawId: 'debugTranslatedRespRaw',
     mergedId: 'debugTranslatedRespMerged',
-    bodyKey: 'translated_resp_body'
+    body: data => data.translated_resp_body
   }
 };
-const debugMergedStates = {
-  response: { visible: false, sourceBody: null, loading: false },
-  'translated-response': { visible: false, sourceBody: null, loading: false }
-};
+const debugMergedStates = Object.fromEntries(
+  Object.keys(debugMergeViews).map(tab => [tab, { visible: false, sourceBody: null, loading: false }])
+);
 
 /**
  * @brief 打开历史日志详情，包括列表 API 返回的脱敏耗时。
@@ -2669,14 +2685,15 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
   setDebugLogStatus(null);
   renderDebugPrivacySummary(null);
   currentDebugLogData = null;
+  currentDebugLogUrl = url;
   modal.classList.add('show');
 
   // Reset tabs
   configureDebugProtocolTabs(null);
   activateDebugTab('request');
-  resetDebugMergedResponses();
+  resetDebugMergedViews();
   applyDebugLogWrapMode();
-  updateDebugResponseActionButtons();
+  updateDebugActionButtons();
 
   try {
     const { res, payload } = await fetchAPIWithAuthRaw(url);
@@ -2701,7 +2718,7 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
     window.setHighlightedCodeContent('debugTranslatedReqRaw', composeDebugTranslatedRequest(data), 'request');
     window.setHighlightedCodeContent('debugRespRaw', composeDebugRawResponse(data), 'response');
     window.setHighlightedCodeContent('debugTranslatedRespRaw', composeDebugTranslatedResponse(data), 'response');
-    resetDebugMergedResponses();
+    resetDebugMergedViews();
 
     // 如果是实时活跃请求，启动轮询
     const activeRequestId = Number(opts.activeRequestId);
@@ -2847,9 +2864,9 @@ function updateDebugLogContentPreserveScroll(data) {
   updateDebugPanePreserveScroll('debugTranslatedReqRaw', composeDebugTranslatedRequest(data), 'request');
   updateDebugPanePreserveScroll('debugRespRaw', composeDebugRawResponse(data), 'response');
   updateDebugPanePreserveScroll('debugTranslatedRespRaw', composeDebugTranslatedResponse(data), 'response');
-  for (const tab of Object.keys(debugResponseViews)) {
+  for (const tab of Object.keys(debugMergeViews)) {
     if (debugMergedStates[tab].visible) {
-      void refreshDebugMergedResponse(data, tab);
+      void refreshDebugMergedView(data, tab);
     }
   }
 }
@@ -2902,7 +2919,7 @@ function closeDebugLogModal() {
   stopActiveDebugLogPolling();
   setDebugLogStatus(null);
   currentDebugLogData = null;
-  resetDebugMergedResponses();
+  resetDebugMergedViews();
   document.getElementById('debugLogModal').classList.remove('show');
 }
 
@@ -2931,26 +2948,21 @@ function setDebugLogWrapEnabled(enabled) {
   applyDebugLogWrapMode();
 }
 
-function updateDebugResponseActionButtons() {
-  const activeTab = document.querySelector('#debugLogModal .upstream-tab.active')?.dataset.tab || 'request';
-  const responseView = debugResponseViews[activeTab];
-  const mergedVisible = responseView ? debugMergedStates[activeTab].visible : false;
-  const copyTargets = {
-    request: 'debugReqRaw',
-    'translated-request': 'debugTranslatedReqRaw',
-    response: debugMergedStates.response.visible ? 'debugRespMerged' : 'debugRespRaw',
-    'translated-response': debugMergedStates['translated-response'].visible
-      ? 'debugTranslatedRespMerged'
-      : 'debugTranslatedRespRaw'
-  };
+/**
+ * @brief 按当前页签同步复制目标与合并按钮状态
+ */
+function updateDebugActionButtons() {
+  const activeTab = activeDebugMergeTab();
+  const view = debugMergeViews[activeTab];
+  const mergedVisible = view ? debugMergedStates[activeTab].visible : false;
   const copyBtn = document.querySelector('#debugLogModal .upstream-copy-btn--tabs');
-  if (copyBtn) {
-    copyBtn.dataset.copyTarget = copyTargets[activeTab] || 'debugReqRaw';
+  if (copyBtn && view) {
+    copyBtn.dataset.copyTarget = mergedVisible ? view.mergedId : view.rawId;
   }
 
   const mergeBtn = document.getElementById('debugMergeBtn');
   if (mergeBtn) {
-    mergeBtn.hidden = !responseView;
+    mergeBtn.hidden = !view;
     const key = mergedVisible ? 'logs.debugRaw' : 'logs.debugMerge';
     mergeBtn.classList.toggle('active', mergedVisible);
     mergeBtn.setAttribute('aria-pressed', mergedVisible ? 'true' : 'false');
@@ -2959,29 +2971,38 @@ function updateDebugResponseActionButtons() {
   }
 }
 
-function activeDebugResponseTab() {
+/**
+ * @brief 读取当前激活且支持合并的 Debug 页签
+ * @return 页签名；未知页签返回空串
+ */
+function activeDebugMergeTab() {
   const tab = document.querySelector('#debugLogModal .upstream-tab.active')?.dataset.tab;
-  return debugResponseViews[tab] ? tab : '';
+  return debugMergeViews[tab] ? tab : '';
 }
 
-function setDebugResponseMergedVisible(visible, tab = activeDebugResponseTab()) {
-  const view = debugResponseViews[tab];
+/**
+ * @brief 切换指定页签的原始/合并视图，显示合并视图时按需渲染
+ * @param visible 是否显示合并视图
+ * @param tab debugMergeViews 中的页签名
+ */
+function setDebugMergedVisible(visible, tab) {
+  const view = debugMergeViews[tab];
   const state = debugMergedStates[tab];
-  if (!view || !state) return;
   state.visible = !!visible;
-  const raw = document.getElementById(view.rawId);
-  const merged = document.getElementById(view.mergedId);
-  if (raw) raw.hidden = state.visible;
-  if (merged) merged.hidden = !state.visible;
-  updateDebugResponseActionButtons();
+  document.getElementById(view.rawId).hidden = state.visible;
+  document.getElementById(view.mergedId).hidden = !state.visible;
+  updateDebugActionButtons();
 
   if (state.visible) {
-    void refreshDebugMergedResponse(currentDebugLogData, tab);
+    void refreshDebugMergedView(currentDebugLogData, tab);
   }
 }
 
-function resetDebugMergedResponses() {
-  for (const [tab, view] of Object.entries(debugResponseViews)) {
+/**
+ * @brief 清空全部合并视图并恢复原始视图，用于打开或关闭弹窗
+ */
+function resetDebugMergedViews() {
+  for (const [tab, view] of Object.entries(debugMergeViews)) {
     const state = debugMergedStates[tab];
     state.visible = false;
     state.sourceBody = null;
@@ -2989,25 +3010,48 @@ function resetDebugMergedResponses() {
     const raw = document.getElementById(view.rawId);
     const merged = document.getElementById(view.mergedId);
     if (raw) raw.hidden = false;
-    if (merged) merged.hidden = true;
-    window.MarkdownRenderer.renderResponse(view.mergedId, { reasoning: '', content: '' });
+    if (!merged) continue;
+    merged.hidden = true;
+    if (view.isRequest) {
+      merged.replaceChildren();
+      merged._rawText = '';
+    } else {
+      window.MarkdownRenderer.renderResponse(view.mergedId, { reasoning: '', content: '' });
+    }
   }
-  updateDebugResponseActionButtons();
+  updateDebugActionButtons();
 }
 
-async function refreshDebugMergedResponse(data, tab) {
-  const view = debugResponseViews[tab];
+/**
+ * @brief 按当前日志数据刷新指定页签的合并视图，正文未变化时跳过
+ * @param data 当前 Debug 日志数据；为空时不渲染
+ * @param tab debugMergeViews 中的页签名
+ * @return 渲染完成的 Promise；响应合并失败时在视图内显示错误
+ * @note 请求视图同步渲染并保留滚动位置；响应视图由后端按日志地址读取正文合并，同一时刻只发一个请求
+ */
+async function refreshDebugMergedView(data, tab) {
+  const view = debugMergeViews[tab];
   const state = debugMergedStates[tab];
-  if (!data || !view || !state || state.loading) return;
-  const sourceBody = String(data[view.bodyKey] || '');
+  if (!data || state.loading) return;
+  const sourceBody = String(view.body(data) || '');
   if (state.sourceBody === sourceBody) return;
+  if (view.isRequest) {
+    state.sourceBody = sourceBody;
+    const merged = document.getElementById(view.mergedId);
+    const scrollTop = merged.scrollTop;
+    window.MergedRequestView.render(merged, sourceBody);
+    merged.scrollTop = scrollTop;
+    return;
+  }
   state.loading = true;
   window.MarkdownRenderer.renderResponse(view.mergedId, {
     reasoning: '',
     content: (typeof t === 'function' ? t('common.loading') : '加载中...') || '加载中...',
   });
   try {
-    const merged = await window.MergedResponseClient.mergeUpstreamResponse(sourceBody);
+    const merged = await window.MergedResponseClient.mergeDebugLogResponse(
+      currentDebugLogUrl, tab === 'translated-response', sourceBody
+    );
     state.sourceBody = sourceBody;
     updateDebugPanePreserveScroll(view.mergedId, merged, 'markdown');
   } catch (e) {
@@ -3036,10 +3080,10 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
       return;
     }
 
-    const mergeBtn = e.target.closest('#debugLogModal [data-action="merge-debug-response"]');
+    const mergeBtn = e.target.closest('#debugLogModal [data-action="merge-debug-view"]');
     if (mergeBtn) {
-      const tab = activeDebugResponseTab();
-      if (tab) setDebugResponseMergedVisible(!debugMergedStates[tab].visible, tab);
+      const tab = activeDebugMergeTab();
+      if (tab) setDebugMergedVisible(!debugMergedStates[tab].visible, tab);
       return;
     }
 

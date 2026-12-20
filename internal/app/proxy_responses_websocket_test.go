@@ -4607,7 +4607,7 @@ func TestHTTPResponsesTranslatedContinuationReplaysConversation(t *testing.T) {
 				_, _ = fmt.Fprintf(w, "data: {\"id\":\"chat-first\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chat-first\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n", delta, finishReason)
 			}))
 			defer upstream.Close()
-			env := setupProxyTestEnv(t, []testChannel{{name: "translated", upstreamProtocol: "openai", models: "gpt-test"}}, map[int]string{0: upstream.URL})
+			env := setupProxyTestEnvWithSettings(t, []testChannel{{name: "translated", upstreamProtocol: "openai", models: "gpt-test"}}, map[int]string{0: upstream.URL}, map[string]string{"debug_log_enabled": "true"})
 			headers := map[string]string{"Session-Id": "translated-http-session"}
 			tools := []any{map[string]any{"type": "function", "name": "get_weather", "parameters": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}}}}
 			var firstInput any = "original task"
@@ -4650,7 +4650,104 @@ func TestHTTPResponsesTranslatedContinuationReplaysConversation(t *testing.T) {
 			} else if messages[1].Get("content.0.text").String() != "first reply" || messages[2].Get("content").String() != "follow up" {
 				t.Fatalf("continued request lost text history: %s", body)
 			}
+			// 请求页展示客户端增量体；完整会话体另存，供合并视图还原整段对话。
+			var continuedDebug *model.DebugLogEntry
+			for _, entry := range waitForProxyLogs(t, env, 2) {
+				debug, err := env.store.GetDebugLogByLogID(context.Background(), entry.ID)
+				if err != nil || debug == nil {
+					t.Fatalf("debug log %d missing: %v", entry.ID, err)
+				}
+				if gjson.GetBytes(debug.OriginalReqBody, "previous_response_id").Exists() {
+					continuedDebug = debug
+				}
+			}
+			if continuedDebug == nil {
+				t.Fatal("continued turn debug log missing")
+			}
+			if got := gjson.GetBytes(continuedDebug.SessionReqBody, "input.#").Int(); got != 3 {
+				t.Fatalf("debug session request input items=%d, want 3: %s", got, continuedDebug.SessionReqBody)
+			}
 		})
+	}
+}
+
+/**
+ * @brief 验证原生 Codex WebSocket 续接轮次的调试日志另存完整会话请求体
+ * @param t 当前测试上下文
+ */
+func TestNativeCodexWebsocketDebugLogKeepsSessionTranscript(t *testing.T) {
+	t.Parallel()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade native upstream: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for turn := 1; turn <= 2; turn++ {
+			var request map[string]any
+			if err := conn.ReadJSON(&request); err != nil {
+				t.Errorf("read native upstream request: %v", err)
+				return
+			}
+			text := fmt.Sprintf("native-%d", turn)
+			if err := conn.WriteJSON(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"id": fmt.Sprintf("resp-native-%d", turn),
+					"output": []any{map[string]any{
+						"type": "message", "role": "assistant",
+						"content": []any{map[string]any{"type": "output_text", "text": text}},
+					}},
+					"usage": map[string]any{"input_tokens": 2, "output_tokens": 1, "total_tokens": 3},
+				},
+			}); err != nil {
+				t.Errorf("write native completion: %v", err)
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	env := setupProxyTestEnvWithSettings(t, []testChannel{{
+		name: "native-codex", upstreamProtocol: "codex", websockets: true,
+		models: "gpt-test", apiKey: "sk-upstream", priority: 100,
+	}}, map[int]string{0: upstream.URL}, map[string]string{"debug_log_enabled": "true"})
+	downstream := dialResponsesWebsocketWithTokenAndHeaders(t, env.engine, "test-api-key",
+		http.Header{"Session-Id": []string{"debug-session"}})
+	if err := downstream.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("set downstream read deadline: %v", err)
+	}
+	if err := downstream.WriteJSON(map[string]any{
+		"type": "response.create", "model": "gpt-test",
+		"input": []any{map[string]any{"role": "user", "content": "one"}},
+	}); err != nil {
+		t.Fatalf("write first downstream turn: %v", err)
+	}
+	readWebsocketUntilType(t, downstream, "response.completed")
+	if err := downstream.WriteJSON(map[string]any{
+		"type": "response.create", "previous_response_id": "resp-native-1",
+		"input": []any{map[string]any{"role": "user", "content": "two"}},
+	}); err != nil {
+		t.Fatalf("write second downstream turn: %v", err)
+	}
+	readWebsocketUntilType(t, downstream, "response.completed")
+
+	sessionItems := map[int64]int64{}
+	for _, entry := range waitForProxyLogs(t, env, 2) {
+		debug, err := env.store.GetDebugLogByLogID(context.Background(), entry.ID)
+		if err != nil || debug == nil {
+			t.Fatalf("debug log %d missing: %v", entry.ID, err)
+		}
+		if got := gjson.GetBytes(debug.ReqBody, "input.#").Int(); got != 1 {
+			t.Fatalf("debug req body input items=%d, want the sent increment only: %s", got, debug.ReqBody)
+		}
+		sessionItems[gjson.GetBytes(debug.SessionReqBody, "input.#").Int()]++
+	}
+	// 首轮上送体已是完整对话，不重复保存；续接轮次保存 one + native-1 + two。
+	if sessionItems[0] != 1 || sessionItems[3] != 1 {
+		t.Fatalf("debug session request input item counts=%v, want one empty and one with 3 items", sessionItems)
 	}
 }
 

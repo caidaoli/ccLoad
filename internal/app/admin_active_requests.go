@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"ccLoad/internal/model"
 	"ccLoad/internal/storage"
 
 	"github.com/gin-gonic/gin"
@@ -124,23 +125,42 @@ func (s *Server) HandleAbortActiveRequest(c *gin.Context) {
 // HandleGetActiveRequestDebugLog 返回运行中请求的调试日志快照。
 // GET /admin/active-requests/:request_id/debug-log
 func (s *Server) HandleGetActiveRequestDebugLog(c *gin.Context) {
-	requestIDStr := c.Param("request_id")
-	requestID, err := strconv.ParseInt(requestIDStr, 10, 64)
+	if entry, ok := s.activeDebugLogEntry(c); ok {
+		RespondJSON(c, http.StatusOK, debugLogResponse(entry))
+	}
+}
+
+/**
+ * @brief 合并运行中请求当前调试快照的响应体
+ * @param c 请求上下文；query translated=1 时合并转换后响应
+ * @note GET /admin/active-requests/:request_id/debug-log/merged-response；请求结束后返回 404
+ */
+func (s *Server) HandleGetActiveRequestDebugLogMergedResponse(c *gin.Context) {
+	if entry, ok := s.activeDebugLogEntry(c); ok {
+		respondMergedDebugLogResponse(c, entry)
+	}
+}
+
+/**
+ * @brief 按路径参数 request_id 读取运行中请求的调试日志快照
+ * @param c 请求上下文
+ * @return 调试日志快照；失败时为 nil
+ * @return 是否读取成功；false 时已写入 400/404 响应
+ */
+func (s *Server) activeDebugLogEntry(c *gin.Context) (*model.DebugLogEntry, bool) {
+	requestID, err := strconv.ParseInt(c.Param("request_id"), 10, 64)
 	if err != nil || requestID <= 0 {
 		RespondErrorMsg(c, http.StatusBadRequest, "invalid request_id")
-		return
+		return nil, false
 	}
 
-	if s.activeRequests == nil {
+	var entry *model.DebugLogEntry
+	if s.activeRequests != nil {
+		entry, _ = s.activeRequests.GetDebugLogSnapshot(requestID)
+	}
+	if entry == nil {
 		RespondErrorWithData(c, http.StatusNotFound, "debug log unavailable", s.buildDebugLogUnavailableInfo(c.Request.Context()))
-		return
+		return nil, false
 	}
-
-	entry, ok := s.activeRequests.GetDebugLogSnapshot(requestID)
-	if !ok || entry == nil {
-		RespondErrorWithData(c, http.StatusNotFound, "debug log unavailable", s.buildDebugLogUnavailableInfo(c.Request.Context()))
-		return
-	}
-
-	RespondJSON(c, http.StatusOK, debugLogResponse(entry))
+	return entry, true
 }

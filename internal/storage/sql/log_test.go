@@ -488,6 +488,7 @@ func TestLog_AddLogPersistsDebugData(t *testing.T) {
 			TranslatedRespStatus:  http.StatusOK,
 			TranslatedRespHeaders: `{"Content-Type":"application/json"}`,
 			TranslatedRespBody:    []byte(`{"choices":[{"message":{"content":"ok"}}]}`),
+			SessionReqBody:        []byte(`{"input":[{"role":"user"},{"role":"assistant"}]}`),
 		},
 	}); err != nil {
 		t.Fatalf("add log with debug data: %v", err)
@@ -530,6 +531,9 @@ func TestLog_AddLogPersistsDebugData(t *testing.T) {
 	}
 	if string(debugLog.TranslatedRespBody) != `{"choices":[{"message":{"content":"ok"}}]}` {
 		t.Fatalf("debug translated resp body=%q", string(debugLog.TranslatedRespBody))
+	}
+	if string(debugLog.SessionReqBody) != `{"input":[{"role":"user"},{"role":"assistant"}]}` {
+		t.Fatalf("debug session req body=%q", string(debugLog.SessionReqBody))
 	}
 }
 

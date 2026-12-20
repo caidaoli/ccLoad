@@ -20,4 +20,5 @@ type DebugLogEntry struct {
 	TranslatedRespStatus  int    `json:"translated_resp_status"`  // 最终写给客户端的响应状态
 	TranslatedRespHeaders string `json:"translated_resp_headers"` // 最终写给客户端的响应头，JSON string
 	TranslatedRespBody    []byte `json:"translated_resp_body"`    // 转换后写给客户端的响应体
+	SessionReqBody        []byte `json:"session_req_body"`        ///< Codex 执行会话展开后的完整请求体（已脱敏）；非续接轮次为空
 }

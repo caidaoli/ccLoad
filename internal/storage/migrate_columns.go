@@ -118,6 +118,7 @@ func stripMySQLColumnDecorators(def string) string {
 func mysqlColDefToPostgres(def string) string {
 	def = strings.ReplaceAll(def, "TINYINT", "SMALLINT")
 	def = strings.ReplaceAll(def, "DOUBLE", "DOUBLE PRECISION")
+	def = strings.ReplaceAll(def, "LONGBLOB", "BYTEA")
 	return def
 }
 

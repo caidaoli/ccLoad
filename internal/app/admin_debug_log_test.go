@@ -394,3 +394,32 @@ func TestHandleMergeDebugResponse_FlushesTextBeforeToolCalls(t *testing.T) {
 		t.Fatalf("status=%d success=%v parts=%+v", w.Code, resp.Success, resp.Data)
 	}
 }
+
+func TestHandleGetDebugLogMergedResponse_ReadsStoredBody(t *testing.T) {
+	t.Parallel()
+
+	srv := newInMemoryServerWithSettings(t, debugLogEnabledSettings)
+	if err := srv.store.AddDebugLog(t.Context(), &model.DebugLogEntry{
+		LogID:               42,
+		ReqBody:             []byte(`{}`),
+		RespBody:            []byte("data: {\"choices\":[{\"delta\":{\"content\":\"upstream\"}}]}\n\n"),
+		ProtocolTransformed: true,
+		TranslatedRespBody:  []byte("data: {\"choices\":[{\"delta\":{\"content\":\"translated\"}}]}\n\n"),
+	}); err != nil {
+		t.Fatalf("add debug log: %v", err)
+	}
+
+	for query, want := range map[string]string{"": "upstream", "?translated=1": "translated"} {
+		c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/debug-logs/42/merged-response"+query, nil))
+		c.Params = gin.Params{{Key: "log_id", Value: "42"}}
+		srv.HandleGetDebugLogMergedResponse(c)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("query=%q status=%d; body=%s", query, w.Code, w.Body.String())
+		}
+		resp := mustParseAPIResponse[mergedResponseParts](t, w.Body.Bytes())
+		if resp.Data.Content != want {
+			t.Fatalf("query=%q content=%q, want %q", query, resp.Data.Content, want)
+		}
+	}
+}

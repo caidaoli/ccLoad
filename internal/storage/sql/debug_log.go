@@ -17,11 +17,11 @@ func (s *SQLStore) AddDebugLog(ctx context.Context, e *model.DebugLogEntry) erro
 	_, err := s.ExecContext(ctx, `
 				INSERT INTO debug_logs (log_id, created_at, req_method, req_url, req_headers, req_body, resp_status, resp_headers, resp_body, upstream_error,
 					protocol_transformed, original_req_url, original_req_headers, original_req_body,
-					translated_resp_status, translated_resp_headers, translated_resp_body)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					translated_resp_status, translated_resp_headers, translated_resp_body, session_req_body)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.LogID, e.CreatedAt, e.ReqMethod, e.ReqURL, e.ReqHeaders, e.ReqBody, e.RespStatus, e.RespHeaders, e.RespBody, e.UpstreamError,
 		e.ProtocolTransformed, e.OriginalReqURL, e.OriginalReqHeaders, e.OriginalReqBody,
-		e.TranslatedRespStatus, e.TranslatedRespHeaders, e.TranslatedRespBody,
+		e.TranslatedRespStatus, e.TranslatedRespHeaders, e.TranslatedRespBody, e.SessionReqBody,
 	)
 	return err
 }
@@ -31,7 +31,7 @@ func (s *SQLStore) GetDebugLogByLogID(ctx context.Context, logID int64) (*model.
 	row := s.QueryRowContext(ctx, `
 				SELECT log_id, created_at, req_method, req_url, req_headers, req_body, resp_status, resp_headers, resp_body, COALESCE(upstream_error, ''),
 					protocol_transformed, COALESCE(original_req_url, ''), COALESCE(original_req_headers, ''), original_req_body,
-				translated_resp_status, COALESCE(translated_resp_headers, ''), translated_resp_body
+				translated_resp_status, COALESCE(translated_resp_headers, ''), translated_resp_body, session_req_body
 			FROM debug_logs WHERE log_id = ? LIMIT 1`, logID)
 
 	var e model.DebugLogEntry
@@ -39,7 +39,7 @@ func (s *SQLStore) GetDebugLogByLogID(ctx context.Context, logID int64) (*model.
 		&e.LogID, &e.CreatedAt, &e.ReqMethod, &e.ReqURL, &e.ReqHeaders, &e.ReqBody,
 		&e.RespStatus, &e.RespHeaders, &e.RespBody, &e.UpstreamError, &e.ProtocolTransformed,
 		&e.OriginalReqURL, &e.OriginalReqHeaders, &e.OriginalReqBody,
-		&e.TranslatedRespStatus, &e.TranslatedRespHeaders, &e.TranslatedRespBody,
+		&e.TranslatedRespStatus, &e.TranslatedRespHeaders, &e.TranslatedRespBody, &e.SessionReqBody,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil

@@ -294,5 +294,6 @@ func DefineDebugLogsTable() *TableBuilder {
 		Column("translated_resp_status INT NOT NULL DEFAULT 0").
 		Column("translated_resp_headers TEXT").
 		Column("translated_resp_body LONGBLOB").
+		Column("session_req_body LONGBLOB").
 		Index("idx_debug_logs_created_at", "created_at")
 }

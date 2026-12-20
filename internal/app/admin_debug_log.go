@@ -124,6 +124,9 @@ func debugLogResponse(entry *model.DebugLogEntry) gin.H {
 		resp["resp_body_encoding"] = "base64"
 	}
 
+	if len(entry.SessionReqBody) > 0 {
+		addDebugResponseBody(resp, "session_req_body", entry.SessionReqBody)
+	}
 	if entry.ProtocolTransformed {
 		resp["protocol_transformed"] = true
 		resp["original_req_url"] = entry.OriginalReqURL
@@ -149,33 +152,67 @@ func addDebugResponseBody(resp gin.H, key string, body []byte) {
 // HandleGetDebugLog 获取指定 log_id 对应的调试日志
 // GET /admin/debug-logs/:log_id
 func (s *Server) HandleGetDebugLog(c *gin.Context) {
-	logIDStr := c.Param("log_id")
-	logID, err := strconv.ParseInt(logIDStr, 10, 64)
+	if entry, ok := s.storedDebugLogEntry(c); ok {
+		RespondJSON(c, http.StatusOK, debugLogResponse(entry))
+	}
+}
+
+/**
+ * @brief 合并已存储调试日志的响应体，正文由服务端读取，前端无需回传
+ * @param c 请求上下文；query translated=1 时合并转换后响应
+ * @note GET /admin/debug-logs/:log_id/merged-response
+ */
+func (s *Server) HandleGetDebugLogMergedResponse(c *gin.Context) {
+	if entry, ok := s.storedDebugLogEntry(c); ok {
+		respondMergedDebugLogResponse(c, entry)
+	}
+}
+
+/**
+ * @brief 按路径参数 log_id 读取已存储的调试日志
+ * @param c 请求上下文
+ * @return 调试日志；失败时为 nil
+ * @return 是否读取成功；false 时已写入 400/404/500 响应
+ */
+func (s *Server) storedDebugLogEntry(c *gin.Context) (*model.DebugLogEntry, bool) {
+	logID, err := strconv.ParseInt(c.Param("log_id"), 10, 64)
 	if err != nil || logID <= 0 {
 		RespondErrorMsg(c, http.StatusBadRequest, "invalid log_id")
-		return
+		return nil, false
 	}
 
 	entry, err := s.store.GetDebugLogByLogID(c.Request.Context(), logID)
 	if err != nil {
 		RespondError(c, http.StatusInternalServerError, err)
-		return
+		return nil, false
 	}
 	if entry == nil {
 		RespondErrorWithData(c, http.StatusNotFound, "debug log unavailable", s.buildDebugLogUnavailableInfo(c.Request.Context()))
-		return
+		return nil, false
 	}
+	return entry, true
+}
 
-	RespondJSON(c, http.StatusOK, debugLogResponse(entry))
+/**
+ * @brief 合并调试日志中的上游响应或转换后响应并写回
+ * @param c 请求上下文；query translated=1 选择转换后响应
+ * @param entry 已读取的调试日志
+ */
+func respondMergedDebugLogResponse(c *gin.Context, entry *model.DebugLogEntry) {
+	body := entry.RespBody
+	if c.Query("translated") == "1" {
+		body = entry.TranslatedRespBody
+	}
+	RespondJSON(c, http.StatusOK, mergeResponseBody(string(body)))
 }
 
 type mergeDebugResponseRequest struct {
 	RespBody string `json:"resp_body"`
 }
 
-// HandleMergeDebugResponse merges an already-loaded upstream response body.
-// The caller sends the current modal content, so this endpoint does not depend on
-// debug log retention or on a second database lookup.
+// HandleMergeDebugResponse merges a response body uploaded by the caller.
+// Used for responses that exist only in the browser (channel/model test details)
+// and for active requests that finished before the merge was requested.
 func (s *Server) HandleMergeDebugResponse(c *gin.Context) {
 	body, err := readMaybeCompressedJSONBody(c.Request, maxMergedDebugResponseBodyBytes)
 	if err != nil {

@@ -882,6 +882,7 @@ func ensureDebugLogsProtocolMetadata(ctx context.Context, db *sql.DB, dialect Di
 		{name: "original_req_headers", definition: "TEXT"},
 		{name: "translated_resp_status", definition: "INT NOT NULL DEFAULT 0"},
 		{name: "translated_resp_headers", definition: "TEXT"},
+		{name: "session_req_body", definition: "LONGBLOB"},
 	}
 	switch dialect {
 	case DialectSQLite:

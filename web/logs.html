@@ -29,6 +29,7 @@
   <script defer src="/web/assets/js/test-content.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/markdown-renderer.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/merged-response-client.js?v=__VERSION__"></script>
+  <script defer src="/web/assets/js/merged-request-view.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/logs.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/logs-channel-editor.js?v=__VERSION__"></script>
   <script src="/web/assets/js/marked.min.js?v=__VERSION__"></script>
@@ -234,13 +235,15 @@
           <div id="debugPrivacySummary" class="debug-privacy-summary" hidden></div>
           <button type="button" id="debugWrapBtn" class="upstream-copy-btn upstream-wrap-btn active" data-action="toggle-debug-wrap" data-i18n="logs.debugWrap" aria-pressed="true">换行</button>
           <button type="button" class="upstream-copy-btn upstream-copy-btn--tabs" data-copy-target="debugReqRaw" data-i18n="common.copy">复制</button>
-          <button type="button" id="debugMergeBtn" class="upstream-copy-btn upstream-merge-btn" data-action="merge-debug-response" data-i18n="logs.debugMerge" aria-pressed="false" hidden>合并</button>
+          <button type="button" id="debugMergeBtn" class="upstream-copy-btn upstream-merge-btn" data-action="merge-debug-view" data-i18n="logs.debugMerge" aria-pressed="false" hidden>合并</button>
         </div>
         <div id="debugTabRequest" class="upstream-tab-panel active" data-tab="request">
           <pre id="debugReqRaw" class="upstream-pre upstream-pre--full"></pre>
+          <div id="debugReqMerged" class="upstream-merged-markdown debug-merged-request upstream-pre--full" hidden></div>
         </div>
         <div id="debugTabTranslatedRequest" class="upstream-tab-panel" data-tab="translated-request">
           <pre id="debugTranslatedReqRaw" class="upstream-pre upstream-pre--full"></pre>
+          <div id="debugTranslatedReqMerged" class="upstream-merged-markdown debug-merged-request upstream-pre--full" hidden></div>
         </div>
         <div id="debugTabResponse" class="upstream-tab-panel" data-tab="response">
           <pre id="debugRespRaw" class="upstream-pre upstream-pre--full"></pre>

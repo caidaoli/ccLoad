@@ -832,6 +832,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 			s.activeRequests.SetUpstreamWebsocket(reqCtx.activeReqID, upstreamWebsocket)
 		},
 		OnDebugCapture: func(dc *debugCapture) {
+			dc.captureSessionRequest(responsesSessionRequestBody(reqCtx))
 			s.activeRequests.SetDebugCapture(reqCtx.activeReqID, dc)
 		},
 		OnThinkingEffort: func(sent, client string) {

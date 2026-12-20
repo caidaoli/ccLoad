@@ -12,6 +12,7 @@ import (
 	"ccLoad/internal/model"
 
 	"github.com/bytedance/sonic"
+	"github.com/tidwall/gjson"
 )
 
 type debugBuffer struct {
@@ -69,6 +70,7 @@ type debugCapture struct {
 	originalReqURL        string
 	originalReqHeaders    string
 	originalReqBody       []byte
+	sessionReqBody        []byte ///< Codex 执行会话展开后的完整请求体；input 不多于请求页展示体时不保存
 	translatedRespStatus  int
 	translatedRespHeaders string
 	translatedResponseBuf *debugBuffer
@@ -114,6 +116,48 @@ func (dc *debugCapture) markProtocolTransform(originalReqURL string, originalReq
 		dc.translatedResponseBuf = newDebugBuffer()
 	}
 	dc.mu.Unlock()
+}
+
+/**
+ * @brief 取本轮 Codex 执行会话展开后的完整请求体
+ * @param reqCtx 当前代理请求上下文
+ * @return 已脱敏的完整会话请求体；非执行会话请求返回 nil
+ * @details HTTP 续接的完整 transcript 在 responsesReplayBody；WebSocket 轮次的
+ *          reqCtx.body 本身就是完整版，nativeCodexBody 才是增量。
+ */
+func responsesSessionRequestBody(reqCtx *proxyRequestContext) []byte {
+	if len(reqCtx.responsesReplayBody) > 0 {
+		return reqCtx.responsesReplayBody
+	}
+	if reqCtx.nativeCodexBody != nil {
+		return reqCtx.body
+	}
+	return nil
+}
+
+/**
+ * @brief 记录 Codex 执行会话展开后的完整请求体
+ * @param body 已脱敏的完整会话请求体；nil 表示本轮没有执行会话
+ * @details 续接轮次请求页展示的请求体只有 previous_response_id 加增量 input，
+ *          调试日志额外保存完整版供请求合并视图还原整段对话。按 input 条数比较
+ *          而非字节比较：首轮的上送体会被改写模型、思考后缀与 wire 包装，
+ *          内容相同字节却不同。
+ * @note 须在 markProtocolTransform 之后调用，以便与请求页实际展示的请求体比较
+ */
+func (dc *debugCapture) captureSessionRequest(body []byte) {
+	if dc == nil {
+		return
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	shown := dc.reqBody
+	if dc.protocolTransformed {
+		shown = dc.originalReqBody
+	}
+	if gjson.GetBytes(body, "input.#").Int() <= gjson.GetBytes(shown, "input.#").Int() {
+		return
+	}
+	dc.sessionReqBody = cloneDebugBody(body)
 }
 
 func (dc *debugCapture) captureTranslatedResponseMeta(status int, header http.Header) {
@@ -205,6 +249,7 @@ func (dc *debugCapture) buildEntry(resp *http.Response) *model.DebugLogEntry {
 		OriginalReqURL:        dc.originalReqURL,
 		OriginalReqHeaders:    dc.originalReqHeaders,
 		OriginalReqBody:       append([]byte(nil), dc.originalReqBody...),
+		SessionReqBody:        append([]byte(nil), dc.sessionReqBody...),
 		TranslatedRespStatus:  dc.translatedRespStatus,
 		TranslatedRespHeaders: dc.translatedRespHeaders,
 	}

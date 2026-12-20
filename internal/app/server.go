@@ -2084,9 +2084,11 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 		// 日志与运行态
 		admin.POST("/debug-logs/merged-response", s.HandleMergeDebugResponse)
 		admin.GET("/debug-logs/:log_id", s.HandleGetDebugLog)
+		admin.GET("/debug-logs/:log_id/merged-response", s.HandleGetDebugLogMergedResponse)
 		admin.GET("/active-requests", s.HandleActiveRequests) // 进行中请求（内存状态）
 		admin.GET("/runtime-metrics", s.HandleRuntimeMetrics)
 		admin.GET("/active-requests/:request_id/debug-log", s.HandleGetActiveRequestDebugLog)
+		admin.GET("/active-requests/:request_id/debug-log/merged-response", s.HandleGetActiveRequestDebugLogMergedResponse)
 		admin.POST("/active-requests/:request_id/abort", s.HandleAbortActiveRequest) // 手动中断当前上游尝试（按上游断链处理）
 
 		// API访问令牌管理
