@@ -1158,6 +1158,7 @@ function installModelRequestTestGlobals({ dirty = false } = {}) {
     redirectTableData: [{ model: 'requested-model', redirect_model: 'upstream-model', disabled: false }],
     editingChannelId: 7,
     editingChannelAuthType: 'api_key',
+    getValidInlineURLConfigs: () => [{ url: 'https://upstream.test', exact: false, protocols: ['codex'] }],
     channelFormDirty: dirty,
     document: { getElementById: id => id === 'channelName' ? { value: 'test-channel' } : null },
     channels: [],
@@ -2350,6 +2351,7 @@ test('model row test opens the test dialog for the current model without running
       { type: 'open', args: [{
         id: 7,
         name: 'test-channel',
+        urls: [{ url: 'https://upstream.test', exact: false, protocols: ['codex'] }],
         models: [{ model: 'requested-model', redirect_model: 'upstream-model', disabled: false }]
       }, 'requested-model', 'upstream-model'] }
     ]);

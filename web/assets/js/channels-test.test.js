@@ -41,7 +41,7 @@ function installTestChannelGlobals(defaultContent = 'hello', apiKeys = []) {
   const globals = {
     window: {
       t: key => key,
-      ProtocolManager: { renderProtocolSelect: async () => {} }
+      ProtocolManager: { renderProtocolSelect: async (id, value) => { getElement(id).value = value; } }
     },
     document: {
       getElementById: getElement,
@@ -99,7 +99,7 @@ test('渠道测试无需渠道列表即可预选模型、提交请求并刷新�
     await runChannelTest();
     assert.deepEqual(fixture.requests, [{
       url: '/admin/channels/7/test',
-      body: { model: 'requested-model', content: 'hello', stream: false, client_protocol: 'anthropic' }
+      body: { model: 'requested-model', content: 'hello', stream: false, client_protocol: 'openai' }
     }]);
     assert.deepEqual(fixture.updates, [{ savedChannelId: 7 }]);
   } finally {
@@ -202,4 +202,38 @@ test('System One channel test sends a native non-streaming decision request', as
     await testChannel({ id: 4, name: 'chat', models: ['chat-model'] });
     assert.equal(fixture.elements.get('testStreamEnabled').disabled, false);
   } finally { delete require.cache[modulePath]; fixture.restore(); }
+});
+
+test('渠道测试按渠道声明协议或模型名预选请求协议，切换模型时随之切换', async () => {
+  const fixture = installTestChannelGlobals();
+  const modulePath = require.resolve('./channels-test.js');
+  delete require.cache[modulePath];
+  try {
+    const { testChannel, runChannelTest } = require(modulePath);
+    const cases = [
+      [[{ url: 'u', protocols: ['codex'] }], 'gpt-5.6-luna', 'codex'],
+      [[{ url: 'u', protocols: ['gemini'] }], 'claude-sonnet-5', 'gemini'],
+      [[{ url: 'a', protocols: ['anthropic'] }, { url: 'b', protocols: ['codex'] }], 'gpt-5', 'codex'],
+      [[{ url: 'a', protocols: ['anthropic'] }, { url: 'b', protocols: ['codex'] }], 'glm-5', 'anthropic'],
+      [[{ url: 'u', protocols: ['openai'] }], 'claude-opus-5', 'anthropic'],
+      [[{ url: 'u' }], 'gemini-3-pro', 'gemini'],
+      [[{ url: 'u' }], 'o4-mini', 'codex'],
+      [[{ url: 'u' }], 'deepseek-v4', 'openai']
+    ];
+    for (const [urls, model, expected] of cases) {
+      await testChannel({ id: 1, name: 'c', urls, models: [model] }, model);
+      await runChannelTest();
+      assert.equal(fixture.requests.at(-1).body.client_protocol, expected, model);
+    }
+
+    await testChannel({ id: 2, name: 'mixed', urls: [{ url: 'u' }], models: ['claude-opus-5', 'qwen-4'] }, 'claude-opus-5');
+    const modelSelect = fixture.elements.get('channelTestModelSelect');
+    modelSelect.value = 'qwen-4';
+    modelSelect.onchange();
+    await runChannelTest();
+    assert.equal(fixture.requests.at(-1).body.client_protocol, 'openai');
+  } finally {
+    delete require.cache[modulePath];
+    fixture.restore();
+  }
 });

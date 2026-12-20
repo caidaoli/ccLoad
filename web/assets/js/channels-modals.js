@@ -2916,6 +2916,7 @@ async function testRedirectModel(index, button) {
     const opened = await testChannel({
       id: editingChannelId,
       name: document.getElementById('channelName').value,
+      urls: getValidInlineURLConfigs(),
       models: redirectTableData
     }, modelName, String(redirect.redirect_model || modelName).trim());
     return !!opened;

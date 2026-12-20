@@ -17,6 +17,38 @@ function getFirstConfiguredTestContent(value) {
     .find(Boolean) || '';
 }
 
+/**
+ * @brief 渠道声明后即直接采用的原生请求协议；其余渠道按模型名推断
+ */
+const NATIVE_TEST_PROTOCOLS = ['anthropic', 'codex', 'gemini'];
+
+/**
+ * @brief 按模型名推断常用请求协议
+ * @param model 测试模型名
+ * @return claude→anthropic、gemini→gemini、gpt/o 系列/codex→codex，无法判断时为 openai
+ */
+function modelTestProtocol(model) {
+  const name = model.toLowerCase();
+  if (name.includes('claude')) return 'anthropic';
+  if (name.includes('gemini')) return 'gemini';
+  if (/^(gpt|o\d)|codex/.test(name)) return 'codex';
+  return 'openai';
+}
+
+/**
+ * @brief 选择渠道测试的默认请求协议
+ * @param channel 渠道；urls[].protocols 为 URL 声明的上游协议
+ * @param model 测试模型名
+ * @return 渠道声明了 Claude/Codex/Gemini 协议时取其中之一（多个时优先与模型名匹配的），否则按模型名推断
+ */
+function defaultTestProtocol(channel, model) {
+  const declared = (channel.urls || []).flatMap(entry => entry.protocols || []);
+  const native = declared.filter(protocol => NATIVE_TEST_PROTOCOLS.includes(protocol));
+  const byModel = modelTestProtocol(model);
+  if (native.length === 0 || native.includes(byModel)) return byModel;
+  return native[0];
+}
+
 let testingDecisionChannel = false;
 let testingTargetModel = '';
 let testingTargetGroup = '';
@@ -47,7 +79,11 @@ async function testChannel(channel, initialModel = '', targetModel = '') {
   document.getElementById('testChannelName').textContent = name;
 
   const modelSelect = document.getElementById('channelTestModelSelect');
-  modelSelect.onchange = () => { testingTargetModel = ''; };
+  const protocolSelect = document.getElementById('testClientProtocolSelect');
+  modelSelect.onchange = () => {
+    testingTargetModel = '';
+    if (!testingDecisionChannel) protocolSelect.value = defaultTestProtocol(channel, modelSelect.value);
+  };
   modelSelect.innerHTML = '';
   modelNames.forEach(modelName => {
     const option = document.createElement('option');
@@ -94,8 +130,7 @@ async function testChannel(channel, initialModel = '', targetModel = '') {
 
   resetTestModal();
   // 决策渠道固定发原生 /v1/systemone，不带 client_protocol（JSON 序列化会省略 undefined）
-  testingClientProtocol = testingDecisionChannel ? undefined : 'anthropic';
-  const protocolSelect = document.getElementById('testClientProtocolSelect');
+  testingClientProtocol = testingDecisionChannel ? undefined : defaultTestProtocol(channel, modelSelect.value);
   protocolSelect.disabled = testingDecisionChannel;
   if (testingDecisionChannel) {
     protocolSelect.innerHTML = `<option value="system_one">${escapeHtml(window.t('modelTest.clientProtocolSystemOne'))}</option>`;
