@@ -112,6 +112,22 @@ func LookupModelInfo(modelID string, provider ...string) *ModelInfo {
 	return nil
 }
 
+// LookupStaticModelInfoByChannel returns model capability data from one top-level
+// models.json catalog. It never falls back across catalogs, so callers keep the
+// capability's provider provenance.
+func LookupStaticModelInfoByChannel(modelID, channel string) *ModelInfo {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return nil
+	}
+	for _, model := range catalogsByKey[strings.ToLower(strings.TrimSpace(channel))] {
+		if model != nil && (model.ID == modelID || model.Name == modelID) {
+			return cloneModelInfo(model)
+		}
+	}
+	return nil
+}
+
 // LookupThinkingLevels returns the longest level list any catalog in models.json
 // gives the model; earlier catalog keys win ties. Unlike Lookup it also reads
 // catalogs of providers ccLoad has no executor for.

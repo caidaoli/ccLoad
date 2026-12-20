@@ -2,8 +2,8 @@
 
 - Repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `4bcc50d0f164888104a1b64a79bb95dd3a459965` (official `v8.1.31`)
-- Synchronized at: `2026-12-18`
+- Last synchronized commit: `bdfbde680ea9ab11d8d8565cf4dc451234caea05` (official `v8.1.32`)
+- Synchronized at: `2026-12-20`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -28,8 +28,17 @@ The four-protocol snapshot maps `internal/translator` to
 `internal/protocol/cliproxy`. Pure helpers from `internal/signature`,
 `internal/thinking`, `internal/util` and `internal/client/codex/apply-patch`
 live under `signature`, `thinking`, `util` and `applypatch` respectively.
-The conversion core, tests and embedded catalog under `registry/models`
-are unchanged in this interval.
+In this interval the embedded catalog enables configuration updates for the
+Codex team, Plus and Pro `gpt-6.3-astra` entries. The Codex Responses request
+path skips cache-breakpoint and empty-argument rebuilds when no item needs
+them. Orphan tool-output sanitizing returns early without tool outputs.
+Gemini image capability resolves shared model IDs within the Gemini, Vertex,
+AI Studio, Antigravity and Gemini CLI static catalogs through the local
+`registry.LookupStaticModelInfoByChannel`. It omits the dynamic-registry
+pass and the upstream `Type`/`MetadataModelID` checks because the local
+`ModelInfo` has neither field. Interactions-only helpers
+(`common/interactions_tool_choice.go`, `util/json_schema_refs.go` and
+`NormalizeJSONSchemaNumericConstraintsDoc`) are not imported.
 The Gemini-to-Gemini response converter and its tests remain excluded.
 
 ## Maintained integration differences
@@ -116,57 +125,45 @@ Antigravity is the first eligible provider adapter:
 - Upstream sources: `internal/translator/antigravity/{claude,gemini,openai/chat-completions,openai/responses}`
 - Local destination: `internal/protocol/cliproxy/providers/antigravity`
 - Snapshot status: synchronized at shared commit
-- Delta: no changes to the Antigravity adapter in this interval.
+- Delta: no non-Interactions changes to the Antigravity adapter in this interval.
 - Excluded: dynamic `init.go` registration, noop/allocation tests, runtime cache/logging services, executors, auth, Interactions, and the two Claude request/response suites coupled to those runtime services
 - The provider manifest lists the imported tests for each protocol. HTTP wire contracts cover requests, non-stream responses and streams from Claude, Responses, Gemini and Chat clients.
 
 ## Runtime review
 
-The official `v8.1.29..v8.1.31` interval contains 16 non-merge commits.
-Documentation, CI, the moego dependency bump and the Windows plugin ABI
-bridge are outside the runtime scope. Of 12 runtime commits, three were
-ported, one was covered, six were inapplicable and two conflicted with
-local contracts. No ports are pending.
+The official `v8.1.31..v8.1.32` interval contains 26 non-merge commits.
+Fifteen change only Interactions translators, which ccLoad does not register.
+Of 11 runtime commits, three were ported, seven were inapplicable and one
+only changed the embedded catalog. None were covered or rejected, and no
+ports are pending.
 
 ### Ported
 
-- `1fb379b7f` updates Claude Code to 2.1.351, verified from the local CLI
-  together with its SDK and Node versions. `internal/app/anthropic_wire.go`
-  checks declared entrypoints, aligns existing OAuth billing tags before
-  signing and gates the 1P request class on the outbound version.
-  `codex_utls_transport.go` preserves header order. The local software
-  tuple policy, account identity remapping and relay recovery still apply.
-- `6cbfa06ea` makes Cloudflare 403 browser-signature refusals request-scoped
-  in `internal/util/classifier.go`. Exact plain text and confirmed JSON
-  signals stop retries without cooling credentials. The proxy retains
-  the upstream error contract and local token-count fallback. Challenge
-  headers and HTML block pages keep their existing channel policy.
-- `c4465956e` maps 1920x1080 and 1080x1920 to landscape and portrait 2K
-  in `internal/app/admin_testing_image.go` for native xAI Images tests.
-  The public Responses bridge forwards the tool's size unchanged.
-
-### Covered
-
-- `4942b80d3` avoids premature expiry scans in the model scheduler.
-  ccLoad checks the selected credential at use time, for example in
-  `internal/app/codex_credentials.go`, without scanning every ready token.
+- `ffbb016cb` removes assistant turns whose content held only empty text in
+  `internal/app/anthropic_wire.go:sanitizeAnthropicEmptyTextBlocks`. ccLoad
+  keeps its broader cleanup for every Anthropic upstream, trimmed-empty text
+  and nested tool results. User turns and system stay unchanged.
+- `04727dfc4` prepends the ML-DSA 65/87/44 signature algorithms to the
+  Claude Code 2.1.351 uTLS ClientHello in
+  `internal/app/codex_utls_transport.go`.
+- `f0c45db88` derives the Codex `prompt_cache_key` for Anthropic and OpenAI
+  clients from `X-Session-Id` or `X-Session-Affinity`, scoped to the caller
+  token, before the upstream-key fallback in
+  `internal/app/codex_session_cache.go`. Explicit body keys still win.
 
 ### Inapplicable
 
-- Plugin ABI v2 and plugin-backed session recovery (`5032d8e76`, `97b97f22a`).
-  Session affinity stays in memory and resets on restart.
-- Home video bindings and hosted Codex video uploads (`19161ca59`, `e1a259ee7`).
-- Meta-specific tool schema handling (`f683195e6`, `68f280dac`).
-
-### Rejected
-
-- `c59cd6c16` globally treats 405 as a request error. The proxy handles
-  endpoint incompatibility in `internal/app/proxy_forward.go` and retains
-  channel failure handling for ordinary upstream-only endpoint failures.
-- `b2e05a913` adds configurable pool rejection statuses. ccLoad keeps
-  earliest-recovery fallback in `internal/app/selector_cooldown.go`, 503
-  for unavailable configured models and the optional Codex-only final
-  429 mapping in `internal/app/proxy_handler.go`.
+- Configurable Codex OAuth user agent during cloaking (`b54209217`).
+  ccLoad has no such configuration and keeps its client identity contract.
+- SIWC dynamic client registration (`518b5cfe3`). ccLoad uses the fixed
+  Codex OAuth client ID.
+- Antigravity Claude tool replay identity (`af7123d2f`). The local replay
+  cache stores thinking signatures and encrypted content, not tool call IDs.
+- Per-provider image protocol selection (`7182d7a0b` runtime part). Gemini
+  channels never serve the Images family; the translator part is synchronized.
+- Executor allocation and logging changes for large Responses requests
+  (`bdfbde680` runtime part), with no wire change.
+- Interactions tool parameters and plugin TTFT (`bfcd4bdbb`, `dc2183628`).
 
 ## Synchronized tests
 

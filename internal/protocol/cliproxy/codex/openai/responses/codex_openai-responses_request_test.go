@@ -686,6 +686,28 @@ func TestStripCodexResponsesCacheBreakpoints_ItemLevel(t *testing.T) {
 	}
 }
 
+func TestStripCodexResponsesCacheBreakpoints_UnicodeEscapedKeys(t *testing.T) {
+	inputJSON := []byte(`{"model":"gpt-5.2","input":[` +
+		`{"type":"message","role":"user","prompt_cache_breakpoint":true,"content":[{"type":"input_text","text":"a"}]},` +
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"untouched"}]},` +
+		`{"type":"message","role":"user","prompt_cache_\u0062reakpoint":true,"content":[{"type":"input_text","text":"b","prompt_cache_\u0062reakpoint":true}]}]}`)
+
+	output, err := ConvertOpenAIResponsesRequestToCodex("gpt-5.2", inputJSON, false)
+	if err != nil {
+		t.Fatalf("ConvertOpenAIResponsesRequestToCodex: %v", err)
+	}
+	for _, path := range []string{"input.0.prompt_cache_breakpoint", "input.2.prompt_cache_breakpoint", "input.2.content.0.prompt_cache_breakpoint"} {
+		if ojson.GetBytesNoCopy(output, path).Exists() {
+			t.Fatalf("%s should be stripped, got: %s", path, output)
+		}
+	}
+	for path, want := range map[string]string{"input.0.content.0.text": "a", "input.1.content.0.text": "untouched", "input.2.content.0.text": "b"} {
+		if got := ojson.GetBytesNoCopy(output, path).String(); got != want {
+			t.Fatalf("%s = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestStripCodexResponsesCacheBreakpoints_CombinedItemAndPartLevel(t *testing.T) {
 	inputJSON := []byte(`{
 		"model": "gpt-5.2",

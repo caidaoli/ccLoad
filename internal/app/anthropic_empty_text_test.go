@@ -64,6 +64,24 @@ func TestSanitizeAnthropicEmptyTextBlocksDoesNotEmptyAMessage(t *testing.T) {
 	}
 }
 
+func TestSanitizeAnthropicEmptyTextBlocksDropsEmptiedAssistantTurns(t *testing.T) {
+	t.Parallel()
+	in := []byte(`{"messages":[{"role":"user","content":"Say hello."},{"role":"assistant","content":[{"type":"text","text":""}]},{"role":"user","content":"Try again."},{"role":"assistant","content":[{"type":"text","text":" "},{"type":"text","text":""}]},{"role":"user","content":[{"type":"text","text":"x"},{"type":"text","text":""}]}]}`)
+	out := sanitizeAnthropicEmptyTextBlocks(in)
+	messages := gjson.GetBytes(out, "messages").Array()
+	if len(messages) != 3 {
+		t.Fatalf("want emptied assistant turns removed, got %s", gjson.GetBytes(out, "messages").Raw)
+	}
+	for i, want := range []string{"Say hello.", "Try again."} {
+		if got := messages[i].Get("content").String(); messages[i].Get("role").String() != "user" || got != want {
+			t.Fatalf("messages.%d = %s", i, messages[i].Raw)
+		}
+	}
+	if last := messages[2].Get("content"); last.Get("#").Int() != 1 || last.Get("0.text").String() != "x" {
+		t.Fatalf("trailing user content = %s", last.Raw)
+	}
+}
+
 func TestNativeClaudeCodeFinalizeStripsEmptyTextOnly(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"model":"claude-opus-5","max_tokens":64000,"temperature":0.7,"messages":[{"role":"assistant","content":[{"type":"text","text":""},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"pwd"}}]}],"system":[{"type":"text","text":"keep me"}],"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\"}"}}`)

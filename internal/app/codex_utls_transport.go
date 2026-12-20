@@ -481,9 +481,20 @@ func dialCustomUTLSWithSessionCache(
 }
 
 /**
- * @brief 生成 CLIProxyAPI 6a44d386e 记录的 Claude Code 2.1.334 BoringSSL 握手配置。
+ * @brief 原生 Claude Code 2.1.351（Bun 1.5.0、BoringSSL）提供的 ML-DSA TLS 1.3 签名算法码点
+ * @details uTLS v1.8.2 未定义具名常量；值取自 IANA TLS SignatureScheme 注册表。
+ */
+const (
+	tlsSignatureSchemeMLDSA44 utls.SignatureScheme = 0x0904 ///< ML-DSA-44
+	tlsSignatureSchemeMLDSA65 utls.SignatureScheme = 0x0905 ///< ML-DSA-65
+	tlsSignatureSchemeMLDSA87 utls.SignatureScheme = 0x0906 ///< ML-DSA-87
+)
+
+/**
+ * @brief 生成 CLIProxyAPI 04727dfc4 记录的 Claude Code 2.1.351 BoringSSL 握手配置。
  * @return 使用混合 X25519MLKEM768 与经典 X25519 密钥份额的 HTTP/1.1 配置。
- * @details 恢复会话使用末尾的 PSK 扩展，混合份额已超过 BoringSSL 需要填充的长度。
+ * @details signature_algorithms 按原生抓包顺序前置 ML-DSA-65/87/44。恢复会话使用末尾的
+ * PSK 扩展，混合份额已超过 BoringSSL 需要填充的长度。
  */
 func anthropicClaudeCodeClientHelloSpec() utls.ClientHelloSpec {
 	return utls.ClientHelloSpec{
@@ -517,6 +528,9 @@ func anthropicClaudeCodeClientHelloSpec() utls.ClientHelloSpec {
 			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
 			&utls.StatusRequestExtension{},
 			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{
+				tlsSignatureSchemeMLDSA65,
+				tlsSignatureSchemeMLDSA87,
+				tlsSignatureSchemeMLDSA44,
 				utls.ECDSAWithP256AndSHA256,
 				utls.PSSWithSHA256,
 				utls.PKCS1WithSHA256,

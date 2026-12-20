@@ -642,55 +642,73 @@ func convertOpenAIResponsesRequestToGemini(modelName string, inputRawJSON []byte
 	return stripTrailingOpenAIResponsesModelPrefill(result), drops.Err()
 }
 
+var geminiImageStaticChannels = []string{
+	"gemini",
+	"vertex",
+	"aistudio",
+	"antigravity",
+	"gemini-cli",
+}
+
+func isGeminiImageCapableModelInfo(info *registry.ModelInfo) bool {
+	if info == nil {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(info.ID)), "imagen-") {
+		return false
+	}
+	hasImageOut := false
+	for _, mod := range info.SupportedOutputModalities {
+		if strings.EqualFold(strings.TrimSpace(mod), "image") {
+			hasImageOut = true
+			break
+		}
+	}
+	if !hasImageOut {
+		return false
+	}
+	if len(info.SupportedGenerationMethods) > 0 {
+		supportsGC := false
+		for _, m := range info.SupportedGenerationMethods {
+			if strings.EqualFold(strings.TrimSpace(m), "generateContent") {
+				supportsGC = true
+				break
+			}
+		}
+		if !supportsGC {
+			return false
+		}
+	}
+	return true
+}
+
+func lookupGeminiImageStaticModel(modelID string) bool {
+	for _, channel := range geminiImageStaticChannels {
+		if isGeminiImageCapableModelInfo(registry.LookupStaticModelInfoByChannel(modelID, channel)) {
+			return true
+		}
+	}
+	return false
+}
+
 // ModelSupportsImageGeneration reports whether modelID supports native Gemini
-// generateContent image output according to the registry/static catalog.
+// generateContent image output according to the Gemini-scoped static catalog.
 func ModelSupportsImageGeneration(modelID string) bool {
 	trimmed := strings.TrimSpace(modelID)
 	if trimmed == "" {
 		return false
 	}
-	base := thinking.ParseSuffix(trimmed).ModelName
+	base := strings.TrimSpace(thinking.ParseSuffix(trimmed).ModelName)
 	plain := base
 	if idx := strings.LastIndex(plain, "/"); idx >= 0 {
 		plain = plain[idx+1:]
 	}
 	plain = strings.TrimPrefix(strings.TrimSpace(plain), "models/")
-	candidates := []string{trimmed, base, plain}
-	for _, cand := range candidates {
-		cand = strings.TrimSpace(cand)
-		if cand == "" {
-			continue
+	plainBase := strings.TrimSpace(thinking.ParseSuffix(plain).ModelName)
+	for _, cand := range []string{trimmed, base, plain, plainBase} {
+		if cand != "" && lookupGeminiImageStaticModel(cand) {
+			return true
 		}
-		info := registry.LookupModelInfo(cand)
-		if info == nil {
-			continue
-		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(info.ID)), "imagen-") {
-			return false
-		}
-		hasImageOut := false
-		for _, mod := range info.SupportedOutputModalities {
-			if strings.EqualFold(strings.TrimSpace(mod), "image") {
-				hasImageOut = true
-				break
-			}
-		}
-		if !hasImageOut {
-			return false
-		}
-		if len(info.SupportedGenerationMethods) > 0 {
-			supportsGC := false
-			for _, m := range info.SupportedGenerationMethods {
-				if strings.EqualFold(strings.TrimSpace(m), "generateContent") {
-					supportsGC = true
-					break
-				}
-			}
-			if !supportsGC {
-				return false
-			}
-		}
-		return true
 	}
 	return false
 }

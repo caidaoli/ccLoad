@@ -143,3 +143,19 @@ func TestLookupModelInfoGeminiVariants(t *testing.T) {
 		t.Fatalf("Antigravity model ID leaked into Vertex provider: %+v", info)
 	}
 }
+
+func TestLookupStaticModelInfoByChannelStaysInCatalog(t *testing.T) {
+	const model = "gemini-3.1-flash-image"
+	if info := LookupStaticModelInfoByChannel(model, "gemini"); info != nil {
+		t.Fatalf("gemini catalog lookup borrowed %q from another catalog", info.ID)
+	}
+	for _, channel := range []string{"vertex", "antigravity"} {
+		info := LookupStaticModelInfoByChannel(model, channel)
+		if info == nil || !slices.Contains(info.SupportedOutputModalities, "image") {
+			t.Fatalf("%s lookup = %+v, want image-capable %s", channel, info, model)
+		}
+	}
+	if LookupStaticModelInfoByChannel(model, "unknown") != nil {
+		t.Fatal("unknown catalog must not match")
+	}
+}

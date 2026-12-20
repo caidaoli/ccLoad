@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -64,11 +65,37 @@ func codexSessionIDForOpenAIKey(apiKey string) string {
 	return util.NewUUIDv5(util.NameSpaceOID, "ccload:codex:prompt-cache:"+apiKey)
 }
 
-// resolveCodexSessionHint 仅在 Codex 上游场景下返回稳定的会话 ID；否则返回空。
-//   - Anthropic 客户端：优先 metadata.user_id（model-userID 内存缓存）→ X-Claude-Code-Session-Id 头 → apiKey 确定性 UUID
-//   - Codex 客户端：读 body 内已有的 prompt_cache_key（不主动创建）
-//   - OpenAI 客户端：基于 apiKey 生成确定性 UUID
-//   - 其他协议：返回空
+/**
+ * @brief 基于通用会话头为 Codex prompt 缓存生成按调用方隔离的确定性 UUID
+ * @param ctx 请求上下文，从中读取调用方令牌哈希作为隔离作用域
+ * @param header 下游请求头
+ * @return 依次取 X-Session-Id、X-Session-Affinity 首个非空值派生的 UUID；两者都缺失时返回空
+ * @details 对齐 CLIProxyAPI f0c45db88：OpenCode 等客户端只带这些头时，同一会话应稳定命中同一缓存桶，
+ * 而不是退回按上游 Key 分桶；两个头带不同前缀，同值不同头不会落入同一桶。
+ */
+func codexHeaderSessionID(ctx context.Context, header http.Header) string {
+	id := ""
+	if sid := strings.TrimSpace(header.Get("X-Session-Id")); sid != "" {
+		id = "header:" + sid
+	} else if sid := strings.TrimSpace(header.Get("X-Session-Affinity")); sid != "" {
+		id = "affinity:" + sid
+	} else {
+		return ""
+	}
+	return util.NewUUIDv5(util.NameSpaceOID, "ccload:codex:prompt-cache:header-session:"+channelRestrictionTokenFromContext(ctx)+"\x00"+id)
+}
+
+/**
+ * @brief 仅在 Codex 上游场景下返回稳定的 prompt 缓存会话 ID
+ * @param reqCtx 当前请求上下文
+ * @param translatedBody 转换后的上游请求体
+ * @param apiKey 上游 API Key，作为最后的分桶依据
+ * @param header 下游请求头
+ * @return 会话 ID；非 Codex 上游或无可用线索时返回空
+ * @details Anthropic 客户端：metadata.user_id（model-userID 内存缓存）→ X-Claude-Code-Session-Id →
+ * 通用会话头 → apiKey；OpenAI 客户端：通用会话头 → apiKey；Codex 客户端只读 body 已有的
+ * prompt_cache_key，不主动创建。body 显式 prompt_cache_key 始终优先（见 injectCodexPromptCacheKey）。
+ */
 func resolveCodexSessionHint(reqCtx *requestContext, translatedBody []byte, apiKey string, header http.Header) string {
 	if reqCtx == nil || runtimeUpstreamProtocol(reqCtx) != string(protocol.Codex) {
 		return ""
@@ -85,10 +112,16 @@ func resolveCodexSessionHint(reqCtx *requestContext, translatedBody []byte, apiK
 		if sid := strings.TrimSpace(header.Get("X-Claude-Code-Session-Id")); sid != "" {
 			return util.NewUUIDv5(util.NameSpaceOID, "ccload:codex:prompt-cache:session:"+sid)
 		}
+		if sid := codexHeaderSessionID(reqCtx.ctx, header); sid != "" {
+			return sid
+		}
 		return codexSessionIDForOpenAIKey(apiKey)
 	case protocol.Codex:
 		return readCodexPromptCacheKey(translatedBody)
 	case protocol.OpenAI:
+		if sid := codexHeaderSessionID(reqCtx.ctx, header); sid != "" {
+			return sid
+		}
 		return codexSessionIDForOpenAIKey(apiKey)
 	}
 	return ""

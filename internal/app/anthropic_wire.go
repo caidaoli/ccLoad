@@ -35,7 +35,7 @@ import (
 
 const (
 	// anthropicCLIVersion 与下方 SDK/Node 常量由 scripts/claude_profile.py --apply 从同一份本机 Claude Code 成组提取。
-	anthropicCLIVersion  = "2.1.352"
+	anthropicCLIVersion  = "2.1.353"
 	anthropicBillingSalt = "59cf53e54c78"
 
 	// anthropicClaudeCodeIdentityPrompt 是 Claude Code CLI system 三段式的第二段。
@@ -1417,25 +1417,31 @@ func sanitizeAnthropicOAuthMessages(body []byte) []byte {
 	return body
 }
 
-// sanitizeAnthropicEmptyTextBlocks drops empty Anthropic `text` blocks that
-// the Messages API rejects with 400 "text content blocks must be non-empty".
-// Native Claude Code often serializes tool_use-only assistant turns as
-// `{"type":"text","text":""}` plus `tool_use`; only those empty text blocks
-// (and empty nested tool_result text) are removed. Sampling, tools,
-// cache_control on remaining blocks, and key order of untouched members are
-// left as-is. Messages that would become an empty content array are not
-// rewritten, so role alternation is preserved.
+/**
+ * @brief 删除 Anthropic Messages API 以 400 "text content blocks must be non-empty" 拒绝的空 text 块
+ * @param body Anthropic Messages 请求体
+ * @return 清理后的请求体；无可清理内容或不是 JSON 对象时原样返回
+ * @details Claude Code 常把仅含 tool_use 的 assistant 轮序列化为空 text 加 tool_use，
+ * 只删这些空 text 块（含 tool_result 内嵌的空 text）；剩余块的 cache_control 与未触及成员键序保持原样。
+ * 内容全是空 text 的 assistant 轮整轮删除（参照 CLIProxyAPI ffbb016cb），否则上游仍拒绝该轮；
+ * user 轮与 system 清空后会变成空数组，保持原样不改写。
+ */
 func sanitizeAnthropicEmptyTextBlocks(body []byte) []byte {
 	if !isAnthropicJSONObject(body) {
 		return body
 	}
 	var patches []anthropicRawPatch
+	var emptiedAssistants []int
 	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
 		for index, message := range messages.Array() {
 			if !message.IsObject() {
 				continue
 			}
 			cleaned, changed := stripEmptyAnthropicTextBlocks(message.Get("content"))
+			if changed && cleaned == "[]" && message.Get("role").String() == "assistant" {
+				emptiedAssistants = append(emptiedAssistants, index)
+				continue
+			}
 			if !changed || cleaned == "" || cleaned == "[]" {
 				continue
 			}
@@ -1452,6 +1458,10 @@ func sanitizeAnthropicEmptyTextBlocks(body []byte) []byte {
 	}
 	for _, patch := range patches {
 		body = setJSONRaw(body, patch.path, patch.raw)
+	}
+	// 倒序删除，前面的消息下标在删除后保持有效。
+	for _, index := range slices.Backward(emptiedAssistants) {
+		body = deleteJSONPath(body, "messages."+strconv.Itoa(index))
 	}
 	return body
 }

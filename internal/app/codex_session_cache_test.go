@@ -155,6 +155,56 @@ func TestResolveCodexSessionHint_OpenAIDeterministic(t *testing.T) {
 	}
 }
 
+func TestResolveCodexSessionHint_GenericSessionHeadersScopedToCaller(t *testing.T) {
+	resetCodexSessionCache()
+	mkCtx := func(client protocol.Protocol, tokenHash string, body string) *requestContext {
+		return &requestContext{
+			ctx:              withChannelRestrictionToken(context.Background(), tokenHash),
+			clientProtocol:   client,
+			upstreamProtocol: protocol.Codex,
+			originalBody:     []byte(body),
+		}
+	}
+	session := http.Header{}
+	session.Set("X-Session-Id", "ses-1")
+	affinity := http.Header{}
+	affinity.Set("X-Session-Affinity", "ses-1")
+
+	for _, client := range []protocol.Protocol{protocol.OpenAI, protocol.Anthropic} {
+		rc := mkCtx(client, "token-a", `{}`)
+		s1 := resolveCodexSessionHint(rc, nil, "sk-abc", session)
+		s2 := resolveCodexSessionHint(rc, nil, "sk-xyz", session)
+		if !uuidPattern.MatchString(s1) || s1 != s2 {
+			t.Fatalf("%s: session header should dominate apiKey, got %q vs %q", client, s1, s2)
+		}
+		if s1 == resolveCodexSessionHint(rc, nil, "sk-abc", nil) {
+			t.Fatalf("%s: session header UUID must differ from apiKey UUID", client)
+		}
+		if s1 == resolveCodexSessionHint(mkCtx(client, "token-b", `{}`), nil, "sk-abc", session) {
+			t.Fatalf("%s: same session from another caller must not share a cache bucket", client)
+		}
+		if s1 == resolveCodexSessionHint(rc, nil, "sk-abc", affinity) {
+			t.Fatalf("%s: X-Session-Id and X-Session-Affinity must not collide", client)
+		}
+	}
+
+	claudeSession := session.Clone()
+	claudeSession.Set("X-Claude-Code-Session-Id", "cc-1")
+	rc := mkCtx(protocol.Anthropic, "token-a", `{}`)
+	onlyClaude := http.Header{}
+	onlyClaude.Set("X-Claude-Code-Session-Id", "cc-1")
+	if got, want := resolveCodexSessionHint(rc, nil, "sk-abc", claudeSession), resolveCodexSessionHint(rc, nil, "sk-abc", onlyClaude); got != want {
+		t.Fatalf("X-Claude-Code-Session-Id must take precedence, got %q want %q", got, want)
+	}
+	withUser := mkCtx(protocol.Anthropic, "token-a", `{"metadata":{"user_id":"u1"}}`)
+	if got, want := resolveCodexSessionHint(withUser, nil, "", session), resolveCodexSessionHint(withUser, nil, "", nil); got != want {
+		t.Fatalf("metadata.user_id must take precedence, got %q want %q", got, want)
+	}
+	if got := resolveCodexSessionHint(mkCtx(protocol.Codex, "token-a", `{}`), []byte(`{}`), "sk-abc", session); got != "" {
+		t.Fatalf("Codex clients keep their own prompt_cache_key, got %q", got)
+	}
+}
+
 func TestResolveCodexSessionHint_NonCodexUpstream(t *testing.T) {
 	rc := &requestContext{
 		clientProtocol:   protocol.Anthropic,

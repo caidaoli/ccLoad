@@ -3,9 +3,9 @@ package responses
 import (
 	"bytes"
 	"log"
+	"strconv"
 	"strings"
 
-	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 
 	translatorcommon "ccLoad/internal/protocol/cliproxy/common"
@@ -61,7 +61,7 @@ func ConvertOpenAIResponsesRequestToCodex(modelName string, inputRawJSON []byte,
 	deleteCodexRequestFieldsDoc(rawJSON, ensureDoc, "user")
 
 	// Convert role "system" to "developer" in input array to comply with Codex API requirements.
-	inputResult = convertSystemRoleToDeveloperDoc(inputResult, ensureDoc)
+	convertSystemRoleToDeveloperDoc(inputResult, ensureDoc)
 	normalizeCodexBuiltinToolsDoc(rawJSON, ensureDoc)
 	normalizeEmptyFunctionCallArgumentsDoc(inputResult, ensureDoc)
 	translatorcommon.SanitizeOrphanResponsesToolOutputsInputDoc(inputResult, ensureDoc)
@@ -83,28 +83,16 @@ func normalizeEmptyFunctionCallArgumentsDoc(inputResult ojson.Result, ensureDoc 
 	if !inputResult.IsArray() {
 		return
 	}
-	items := inputResult.Array()
-	if len(items) == 0 {
-		return
-	}
-	changed := false
-	rebuilt := make([][]byte, 0, len(items))
-	for _, item := range items {
-		itemRaw := []byte(item.Raw)
+	idx := 0
+	inputResult.ForEach(func(_, item ojson.Result) bool {
 		if item.IsObject() && item.Get("type").String() == "function_call" {
 			if args := item.Get("arguments"); args.Type == ojson.String && strings.TrimSpace(args.String()) == "" {
-				if updated, errSet := ojson.SetBytes(itemRaw, "arguments", "{}"); errSet == nil {
-					itemRaw = updated
-					changed = true
-				}
+				_ = ensureDoc().Set("input."+strconv.Itoa(idx)+".arguments", "{}")
 			}
 		}
-		rebuilt = append(rebuilt, itemRaw)
-	}
-	if !changed {
-		return
-	}
-	_ = ensureDoc().SetRawBytes("input", translatorcommon.JoinRawArray(rebuilt))
+		idx++
+		return true
+	})
 }
 
 func setCodexRequiredBoolDoc(rawJSON []byte, ensureDoc func() *ojson.Doc, path string, value bool) {
@@ -168,9 +156,23 @@ func stripCodexResponsesCacheBreakpointsDoc(rawJSON []byte, input ojson.Result, 
 		return input
 	}
 
-	changed := false
-	rebuiltInput := make([][]byte, 0, len(inputItems))
-	for _, item := range inputItems {
+	var rebuiltInput [][]byte
+	startRebuild := func(idx int) {
+		if rebuiltInput != nil {
+			return
+		}
+		rebuiltInput = make([][]byte, 0, len(inputItems))
+		for i := 0; i < idx; i++ {
+			rebuiltInput = append(rebuiltInput, []byte(inputItems[i].Raw))
+		}
+	}
+	for idx, item := range inputItems {
+		if !strings.Contains(item.Raw, "prompt_cache_breakpoint") && !strings.Contains(item.Raw, "\\u") {
+			if rebuiltInput != nil {
+				rebuiltInput = append(rebuiltInput, []byte(item.Raw))
+			}
+			continue
+		}
 		var itemDoc *ojson.Doc
 		ensureItemDoc := func() *ojson.Doc {
 			if itemDoc == nil {
@@ -178,6 +180,7 @@ func stripCodexResponsesCacheBreakpointsDoc(rawJSON []byte, input ojson.Result, 
 			}
 			return itemDoc
 		}
+		itemChanged := false
 		for _, arrayPath := range []string{"content", "output"} {
 			arrayResult := item.Get(arrayPath)
 			if !arrayResult.IsArray() {
@@ -188,21 +191,22 @@ func stripCodexResponsesCacheBreakpointsDoc(rawJSON []byte, input ojson.Result, 
 				continue
 			}
 			if errSet := ensureItemDoc().SetRawBytes(arrayPath, updatedArray); errSet == nil {
-				changed = true
+				itemChanged = true
 			}
 		}
 		if item.Get("prompt_cache_breakpoint").Exists() {
 			if errDelete := ensureItemDoc().Delete("prompt_cache_breakpoint"); errDelete == nil {
-				changed = true
+				itemChanged = true
 			}
 		}
-		if itemDoc != nil {
+		if itemChanged && itemDoc != nil {
+			startRebuild(idx)
 			rebuiltInput = append(rebuiltInput, itemDoc.Bytes())
-		} else {
+		} else if rebuiltInput != nil {
 			rebuiltInput = append(rebuiltInput, []byte(item.Raw))
 		}
 	}
-	if !changed {
+	if rebuiltInput == nil {
 		return input
 	}
 
@@ -262,51 +266,18 @@ func applyResponsesCompactionCompatibilityDoc(rawJSON []byte, ensureDoc func() *
 // convertSystemRoleToDeveloperDoc traverses the input array and converts any message items
 // with role "system" to role "developer". This is necessary because Codex API does not
 // accept "system" role in the input array.
-func convertSystemRoleToDeveloperDoc(inputResult ojson.Result, ensureDoc func() *ojson.Doc) ojson.Result {
+func convertSystemRoleToDeveloperDoc(inputResult ojson.Result, ensureDoc func() *ojson.Doc) {
 	if !inputResult.IsArray() {
-		return inputResult
+		return
 	}
-
-	inputItems := inputResult.Array()
-	if len(inputItems) == 0 {
-		return inputResult
-	}
-
-	hasSystemRole := false
-	for _, item := range inputItems {
+	idx := 0
+	inputResult.ForEach(func(_, item ojson.Result) bool {
 		if item.IsObject() && item.Get("role").String() == "system" {
-			hasSystemRole = true
-			break
+			_ = ensureDoc().Set("input."+strconv.Itoa(idx)+".role", "developer")
 		}
-	}
-	if !hasSystemRole {
-		return inputResult
-	}
-
-	changed := false
-	rebuiltInput := make([]json.RawMessage, 0, len(inputItems))
-	for _, item := range inputItems {
-		itemRaw := []byte(item.Raw)
-		if item.IsObject() && item.Get("role").String() == "system" {
-			updatedItem, errSetItem := ojson.SetRawBytes(itemRaw, "role", []byte(`"developer"`))
-			if errSetItem != nil {
-				return inputResult
-			}
-			itemRaw = updatedItem
-			changed = true
-		}
-		rebuiltInput = append(rebuiltInput, json.RawMessage(itemRaw))
-	}
-	if !changed {
-		return inputResult
-	}
-
-	inputRaw, errMarshalInput := json.Marshal(rebuiltInput)
-	if errMarshalInput != nil {
-		return inputResult
-	}
-	_ = ensureDoc().SetRawBytes("input", inputRaw)
-	return util.ParseGJSONBytesNoCopy(inputRaw)
+		idx++
+		return true
+	})
 }
 
 // normalizeCodexBuiltinToolsDoc rewrites legacy/preview built-in tool variants to the

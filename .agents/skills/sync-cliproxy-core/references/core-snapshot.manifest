@@ -16,13 +16,13 @@ file|test|internal/translator/openai/openai/responses/openai_openai-responses_ro
 file|source|internal/misc/mime-type.go|internal/protocol/cliproxy/misc/mime_type.go|6c7fcafd6003880c81a3c9f964684bc74acbf31d|6c7fcafd6003880c81a3c9f964684bc74acbf31d
 file|test|internal/util/claude_tool_result_test.go|internal/protocol/cliproxy/util/claude_tool_id_test.go|d3764acd49c56aa9fdd0decc343a0fcfbfd48d7a|bf2bd583fe556f51732771979725209c045716be
 file|test|internal/translator/gemini/claude/gemini_claude_tool_result_error_test.go|internal/protocol/cliproxy/gemini/claude/gemini_claude_request_test.go|4eff59a3337d2c6652a081f5b47cadea4e599aff|67901351c8939e903c8179977079ee40405b4eda
-file|source|internal/registry/models/models.json|internal/protocol/cliproxy/registry/models/models.json|9576f72dfc3992ae40f52de8a15969dce1b4a38b|9f7ff11b2247e7307c7cd1472a618284f051365e
+file|source|internal/registry/models/models.json|internal/protocol/cliproxy/registry/models/models.json|bd11edbf8a07672a8e606971554ab844fa175ed2|511a98910d2e7513287ad1a56bc039c5f4bd3285
 file|test|internal/translator/codex/claude/public_commentary_test.go|internal/protocol/cliproxy/codex/claude/codex_claude_commentary_replay_test.go|7337e18192b262141300fbc8ebc659a20c904c0a|48846706dccd05a4456fe66e9fb425fbab624ab4
 
 # ccLoad-owned pure wire helpers with no direct upstream source file.
 local|source|internal/protocol/cliproxy/common/anthropic_response.go|ccload-native-anthropic-wire|053c1e9be8be341c5fe67ab6ae151c587873ffb0
-local|source|internal/protocol/cliproxy/registry/models.go|static-catalog-loader|d198eb64018480cb8c3ee7fdf6cfe611303deb22
-local|test|internal/protocol/cliproxy/registry/models_test.go|static-catalog-loader-test|c6dc2241ca32fa44b60628fc0ad056aee2f9545e
+local|source|internal/protocol/cliproxy/registry/models.go|static-catalog-loader|c54db4532e77630b9f3974d95f8ffc8cf13a95d8
+local|test|internal/protocol/cliproxy/registry/models_test.go|static-catalog-loader-test|89863eb5469da5507505b168d7efcd19f070c9e9
 local|source|internal/protocol/cliproxy/util/function_name.go|ccload-function-name-normalization|a08a75d94b772b9fe3b79a9cd3b2e9288196f39b
 local|test|internal/protocol/cliproxy/openai/openai/responses/openai_openai-responses_tool_search_test.go|ccload-native-tool-search-test|f232f87aaea2b185e9c1d9f390a35a0df54141df
 local|source|internal/protocol/cliproxy/openai/openai/responses/openai_openai-responses_tool_search.go|ccload-native-tool-search-adapter|6e3cc68d075f90a2c62f30184869c838672f6dcd
@@ -45,6 +45,7 @@ exclude|internal/translator/*/noop_optimization_test.go|private-allocation-behav
 exclude|internal/translator/*_benchmark_test.go|performance-only
 exclude|internal/translator/*_perf_test.go|performance-only
 exclude|internal/translator/codex/claude/race_*_test.go|private-allocation-behavior
+exclude|internal/translator/codex/openai/responses/codex_openai-responses_request_alloc_test.go|private-allocation-behavior
 exclude|internal/translator/interactions/*.go|unsupported-interactions-wire
 exclude|internal/translator/*/interactions/*.go|unsupported-interactions-wire
 exclude|internal/translator/common/interactions_usage.go|interactions-only
@@ -56,6 +57,8 @@ exclude|internal/translator/common/claude_native_response.go|ccload-native-claud
 exclude|internal/translator/common/claude_native_response_test.go|ccload-native-claude-json-converter
 exclude|internal/translator/common/claude_native_sse_test.go|ccload-native-claude-json-converter
 exclude|internal/translator/common/devin_tools.go|interactions-only
+exclude|internal/translator/common/interactions_tool_choice.go|interactions-only
+exclude|internal/translator/common/interactions_tool_choice_test.go|interactions-only
 exclude|internal/translator/common/devin_tools_test.go|interactions-only
 exclude|internal/translator/common/codex_commentary.go|runtime-visible-commentary-policy-not-enabled
 exclude|internal/translator/common/chat_tool_media.go|runtime-executor-only
@@ -115,11 +118,18 @@ exclude|internal/util/github_test.go|runtime-github-token-helper-test
 exclude|internal/util/codex.go|runtime-http-header-and-websocket-metadata-helper
 
 exclude|internal/util/secret_redaction.go|runtime-credential-diagnostic-helper
+exclude|internal/util/json_schema_refs.go|interactions-only
+exclude|internal/util/json_schema_refs_test.go|interactions-only
 
 # Newly added upstream tests reviewed and intentionally not ported for this delta.
 
 
-# Reviewed atomic delta: be4991ff33d6b4b9ece4d0f0016dded894f1a551 -> 4bcc50d0f164888104a1b64a79bb95dd3a459965.
+# Reviewed atomic delta: 4bcc50d0f164888104a1b64a79bb95dd3a459965 -> bdfbde680ea9ab11d8d8565cf4dc451234caea05.
+review|source|internal/registry/models/models.json|bd11edbf8a07672a8e606971554ab844fa175ed2|511a98910d2e7513287ad1a56bc039c5f4bd3285
+review|source|internal/translator/codex/openai/responses/codex_openai-responses_request.go|87a8f5768c8ab4709991871e078893ebd55c1a01|409d21fc2becb804089007e331c228f495af5865
+review|source|internal/translator/common/responses.go|3619c30ca5fa53afd6d5e489ed82a4c0415e5e92|134caf2f6997be60ac0e669bdb39132cbd961ecd
+review|source|internal/translator/gemini/openai/responses/gemini_openai-responses_request.go|59330057f944da7f80d69540cb9adf64051e55db|095d2c6c5f4c3f3d17e89692796860fe0eb928e4
+review|source|internal/util/gemini_schema.go|fafa9190533f443afdb1cba963343539ccc1960b|9a849101118f02abbee718af7faf46b89cfbd464
 
 # Core tests coupled to excluded runtime state (logging, thinking summary policy).
 file|test|internal/util/gemini_schema_ref_test.go|internal/protocol/cliproxy/util/gemini_schema_test.go|53d1c24ba6efdfe075fb5a4c22b50469f1e16f63|22cae42ef8fa8a0688e8b78e2288eee81fb2a97d

@@ -351,6 +351,29 @@ func TestAnthropicClaudeCodeTransportMatchesCLIProxyProfile(t *testing.T) {
 	if !reflect.DeepEqual(spec.CipherSuites, wantCiphers) {
 		t.Fatalf("Claude Code cipher suites = %v, want CLIProxyAPI profile %v", spec.CipherSuites, wantCiphers)
 	}
+	var gotSigAlgs []utls.SignatureScheme
+	for _, ext := range spec.Extensions {
+		if sigAlgs, ok := ext.(*utls.SignatureAlgorithmsExtension); ok {
+			gotSigAlgs = sigAlgs.SupportedSignatureAlgorithms
+		}
+	}
+	wantSigAlgs := []utls.SignatureScheme{
+		0x0905, 0x0906, 0x0904, // ML-DSA-65, ML-DSA-87, ML-DSA-44
+		utls.ECDSAWithP256AndSHA256,
+		utls.PSSWithSHA256,
+		utls.PKCS1WithSHA256,
+		utls.ECDSAWithP384AndSHA384,
+		utls.PSSWithSHA384,
+		utls.PKCS1WithSHA384,
+		utls.PSSWithSHA512,
+		utls.PKCS1WithSHA512,
+		utls.Ed25519,
+		utls.ECDSAWithP521AndSHA512,
+		utls.PKCS1WithSHA1,
+	}
+	if !reflect.DeepEqual(gotSigAlgs, wantSigAlgs) {
+		t.Fatalf("Claude Code signature algorithms = %#04x, want 2.1.351 capture %#04x", gotSigAlgs, wantSigAlgs)
+	}
 	if len(spec.Extensions) < 2 {
 		t.Fatalf("Claude Code ClientHello has too few extensions: %d", len(spec.Extensions))
 	}

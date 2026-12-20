@@ -3310,7 +3310,8 @@
         "modes": ["ultra", "persistent"]
       },
       "supportedInputModalities": ["text", "image", "audio"],
-      "native_capabilities": {"web_search": true}
+      "native_capabilities": {"web_search": true},
+      "support_configuration_update": true
     },
     {
       "id": "gpt-6.2-astra",
@@ -3801,7 +3802,8 @@
         "modes": ["ultra", "persistent"]
       },
       "supportedInputModalities": ["text", "image", "audio"],
-      "native_capabilities": {"web_search": true}
+      "native_capabilities": {"web_search": true},
+      "support_configuration_update": true
     },
     {
       "id": "gpt-6.2-astra",
@@ -4292,7 +4294,8 @@
         "modes": ["ultra", "persistent"]
       },
       "supportedInputModalities": ["text", "image", "audio"],
-      "native_capabilities": {"web_search": true}
+      "native_capabilities": {"web_search": true},
+      "support_configuration_update": true
     },
     {
       "id": "gpt-6.2-astra",
