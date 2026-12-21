@@ -2022,14 +2022,15 @@ func anthropicBillingVersion(body []byte) string {
 }
 
 /**
- * @brief 对齐出站软件版本和原生入口。中转丢失 UA 时保留原账单入口。
+ * @brief 对齐出站软件版本和原生入口，为缺少身份声明的官方 OAuth Messages 请求补齐归因。
  * @param body 已应用渠道规则的请求正文。
  * @param userAgent 本次请求选定的出站 UA。
  * @param incoming 调用方原始请求头。
  * @param nativeCaller 是否为已确认的 Claude Code 原生请求。
+ * @param target 本次请求的实际上游地址。
  * @return 同步账单身份后的正文，原生 billing 字符串仅在可验证并改写时转为单个文本块。
  */
-func syncAnthropicOAuthBillingIdentity(body []byte, userAgent string, incoming http.Header, nativeCaller bool) []byte {
+func syncAnthropicOAuthBillingIdentity(body []byte, userAgent string, incoming http.Header, nativeCaller bool, target *url.URL) []byte {
 	version := anthropicUserAgentVersion(http.Header{"User-Agent": {userAgent}})
 	if version == "" {
 		return body
@@ -2045,12 +2046,16 @@ func syncAnthropicOAuthBillingIdentity(body []byte, userAgent string, incoming h
 	if !system.IsArray() {
 		return body
 	}
-	fingerprint := anthropicBillingFingerprint(anthropicFirstUserText(gjson.GetBytes(body, "messages")), version)
-	for index, block := range system.Array() {
+	firstUserText := anthropicFirstUserText(gjson.GetBytes(body, "messages"))
+	blocks := system.Array()
+	hasBilling := false
+	for index, block := range blocks {
 		field := block.Get("text")
 		if field.Type != gjson.String || !strings.HasPrefix(field.String(), "x-anthropic-billing-header") {
 			continue
 		}
+		hasBilling = true
+		fingerprint := anthropicBillingFingerprint(firstUserText, version)
 		updated := anthropicBillingFingerprintPattern.ReplaceAllString(field.String(), "cc_version="+version+"."+fingerprint)
 		updated = anthropicBillingVersionPattern.ReplaceAllString(updated, "cc_version="+version)
 		updated = syncAnthropicBillingEntrypoint(updated, entrypoint)
@@ -2060,7 +2065,15 @@ func syncAnthropicOAuthBillingIdentity(body []byte, userAgent string, incoming h
 			}
 		}
 	}
-	return body
+	if hasBilling || !nativeCaller || !isOfficialAnthropicURL(target) || !isAnthropicMessagesRequest(protocol.Anthropic, target.Path) {
+		return body
+	}
+	// 后台分类请求关闭归因后只剩任务指令，官方 OAuth 会返回无额度头的 429。
+	if len(blocks) == 0 || anthropicTextBlock(blocks[0]) == anthropicClaudeCodeIdentityPrompt {
+		return body
+	}
+	billing := syncAnthropicBillingEntrypoint(anthropicBillingHeader(firstUserText, version), entrypoint)
+	return setJSONRaw(body, "system", "["+anthropicTextBlockRaw(billing, "")+","+system.Raw[1:])
 }
 
 /**

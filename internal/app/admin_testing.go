@@ -2691,7 +2691,7 @@ func (s *Server) buildTestUpstreamRequestPlan(
 		}
 		if requestPlan.anthropicOAuthFingerprint != nil {
 			requestPlan.requestBody = syncAnthropicOAuthBillingIdentity(
-				requestPlan.requestBody, requestPlan.anthropicOAuthFingerprint.UserAgent, requestPlan.headers, callerWire.nativeClaudeCode)
+				requestPlan.requestBody, requestPlan.anthropicOAuthFingerprint.UserAgent, requestPlan.headers, callerWire.nativeClaudeCode, parsedTestURL)
 		}
 	}
 	requestPlan.requestBody, requestPlan.openCodeResponses = prepareOpenCodeResponsesRequest(

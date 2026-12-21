@@ -5524,6 +5524,56 @@ func TestCodexPurchasedCreditsReachProxyLog(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 原生后台请求仅在官方 OAuth Messages 出站时补齐归因，保留原提示词及缓存策略。
+ * @param t 测试上下文。
+ */
+func TestAnthropicNativeBackgroundBilling(t *testing.T) {
+	t.Parallel()
+	const official = "https://api.anthropic.com"
+	const body = `{"model":"claude-opus-5-5","max_tokens":3072,
+		"system":[{"type":"text","text":"Classify the task.","cache_control":{"type":"ephemeral"}}],
+		"messages":[{"role":"user","content":"<tools-used-before-summary>Read</tools-used-before-summary>"}],
+		"metadata":{"user_id":"{\"device_id\":\"device\",\"session_id\":\"session\"}"}}`
+	headers := http.Header{
+		"Content-Type": {"application/json"},
+		"X-App":        {"cli-bg"},
+		"User-Agent":   {"claude-cli/" + anthropicCLIVersion + " (external, cli)"},
+	}
+	for _, tc := range []struct {
+		name, origin, path string
+		oauth, wantBilling bool
+	}{
+		{"official OAuth", official, "/v1/messages", true, true},
+		{"API key", official, "/v1/messages", false, false},
+		{"relay", "https://relay.example", "/v1/messages", true, false},
+		{"count tokens", official, "/v1/messages/count_tokens", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(&Server{})
+			cfg := anthropicGoldenConfig(t, anthropicGoldenCase{oauth: tc.oauth})
+			ctx := &requestContext{ctx: t.Context(), clientProtocol: protocol.Anthropic, upstreamProtocol: protocol.Anthropic}
+			req, err := srv.buildProxyRequest(ctx, cfg, "test-token", http.MethodPost, []byte(body), headers, "", tc.path, tc.origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = req.Body.Close() }()
+			got, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := gjson.Get(body, "system").Value().([]any)
+			if tc.wantBilling {
+				billing := anthropicBillingHeader(gjson.Get(body, "messages.0.content").String(), anthropicCLIVersion)
+				want = append([]any{map[string]any{"type": "text", "text": billing}}, want...)
+			}
+			if system := gjson.GetBytes(got, "system"); !reflect.DeepEqual(system.Value(), want) {
+				t.Fatalf("system = %s, want %#v", system.Raw, want)
+			}
+		})
+	}
+}
+
 func TestAnthropicNativeTitleHelperPreservesStructuredOutput(t *testing.T) {
 	t.Parallel()
 	// Synthetic fixture matching name.txt's title helper shape; no captured identity or prompt.
