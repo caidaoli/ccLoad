@@ -86,4 +86,4 @@
 - Vertex 分片参数支持数组追加。转 Responses 时并行调用按 ID、partIndex 和顺序配对，迟到且无法紧邻调用的签名独立回放。通过原生请求或渠道正文规则开启 `toolConfig.functionCallingConfig.streamFunctionCallArguments`。
 - Gemini/Antigravity 转 Responses 的 tool_search item 使用 tsc_；Codex HTTP/WS 出站同时规范旧 ts_ 和无前缀 ID，处理碰撞并保留 call_id。Claude thinking 用量细分接受 output_tokens_details.thinking_tokens，保留总输出用量与旧别名。
 
-- Claude 会话中途 `role=system` 消息的最后非空字符串 `output_config.effort` 是当前轮等级，优先于顶层缓存占位（参考 CLIProxyAPI `fb30a9e8b`）。Chat、Responses、Gemini 及 Antigravity 请求在 ccLoad 转换边界归一为当前等级；`thinking.type=disabled/between_tools` 不采纳该指令。原生 Anthropic 仍保留顶层与消息级字段；日志读取最新指令。显式模型后缀与动态思考决策覆盖消息级等级，保留消息正文及其他配置字段。
+- Claude 会话中途 `role=system` 消息的最后非空字符串 `output_config.effort` 是当前轮等级，优先于顶层缓存占位（参考 CLIProxyAPI `fb30a9e8b`）。Chat、Responses、Gemini 及 Antigravity 请求在 ccLoad 转换边界归一为当前等级；`thinking.type=disabled/between_tools` 不采纳该指令。原生 Anthropic 仍保留顶层与消息级字段；日志读取最新指令。显式模型后缀与动态思考决策覆盖消息级等级，保留消息正文及其他配置字段；仅为切换等级而发送的空正文 system 消息（`content` 为空数组或空串且 `output_config` 只含 effort）整条删除，否则上游以 `system content must contain at least one block` 拒绝。

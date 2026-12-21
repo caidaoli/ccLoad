@@ -41,7 +41,9 @@ func TestProxy_AnthropicMidConversationEffort(t *testing.T) {
 					"output_config": map[string]any{"effort": "medium"},
 					"messages": []any{
 						map[string]any{"role": "user", "content": "work"},
-						map[string]any{"role": "system", "content": "continue carefully", "output_config": map[string]any{"effort": "high"}},
+						map[string]any{"role": "system", "content": "continue carefully", "output_config": map[string]any{"effort": "medium"}},
+						// Claude Code sends a bare system message just to switch effort.
+						map[string]any{"role": "system", "content": []any{}, "output_config": map[string]any{"effort": "high"}},
 					},
 				}, map[string]string{"Anthropic-Beta": "mid-conversation-system-2026-04-07,per-turn-control-2026-07-01"})
 				if response.Code != http.StatusOK {
@@ -73,14 +75,14 @@ func TestProxy_AnthropicMidConversationEffort(t *testing.T) {
 						t.Fatalf("wire effort=%q, want %q: %s", got, want, sent)
 					}
 				} else if suffix == "" {
-					if gjson.GetBytes(sent, "output_config.effort").String() != "medium" || gjson.GetBytes(sent, "messages.1.output_config.effort").String() != "high" {
+					if gjson.GetBytes(sent, "output_config.effort").String() != "medium" || gjson.GetBytes(sent, "messages.2.output_config.effort").String() != "high" {
 						t.Fatalf("native effort directives changed: %s", sent)
 					}
 				} else {
-					for _, message := range gjson.GetBytes(sent, "messages").Array() {
-						if message.Get("role").String() == "system" && message.Get("output_config.effort").Exists() {
-							t.Fatalf("history overrides explicit suffix: %s", sent)
-						}
+					// The bare directive is dropped whole: an empty system message without effort is rejected upstream.
+					messages := gjson.GetBytes(sent, "messages").Array()
+					if len(messages) != 2 || !strings.Contains(messages[1].Get("content").Raw, "continue carefully") || messages[1].Get("output_config.effort").Exists() {
+						t.Fatalf("history overrides explicit suffix: %s", sent)
 					}
 				}
 			})

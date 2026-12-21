@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ccLoad/internal/model"
@@ -321,15 +322,40 @@ func setAnthropicThinkingBudget(body []byte, budget int) []byte {
 	return deleteAnthropicThinkingEffort(out)
 }
 
-// Explicit model suffixes and automatic decisions replace the client's current
-// effort, including directives retained in conversation history.
+/**
+ * @brief 清除会话历史中 system 消息携带的思考等级指令，使顶层等级成为唯一来源。
+ * @param body Claude 请求正文。
+ * @return 清除指令后的正文。
+ * @details 显式模型后缀与动态思考决策要替换客户端当前等级，而消息级等级优先于顶层。
+ *          Claude Code 只为切换等级发送的空正文 system 消息去掉等级后会被上游以
+ *          “system content must contain at least one block”拒绝，因此整条删除；
+ *          有正文或其他配置的消息只删除等级。
+ */
 func clearAnthropicEffortDirectives(body []byte) []byte {
-	for index, message := range gjson.GetBytes(body, "messages").Array() {
-		if strings.EqualFold(strings.TrimSpace(message.Get("role").String()), "system") && message.Get("output_config.effort").Exists() {
-			body = deleteJSONPath(body, fmt.Sprintf("messages.%d.output_config.effort", index))
+	// Delete from the end so earlier indexes stay valid after whole-message removal.
+	for index, message := range slices.Backward(gjson.GetBytes(body, "messages").Array()) {
+		if !strings.EqualFold(strings.TrimSpace(message.Get("role").String()), "system") || !message.Get("output_config.effort").Exists() {
+			continue
 		}
+		if isEmptyAnthropicContent(message.Get("content")) && jsonMemberCount(message.Get("output_config")) == 1 {
+			body = deleteJSONPath(body, fmt.Sprintf("messages.%d", index))
+			continue
+		}
+		body = deleteJSONPath(body, fmt.Sprintf("messages.%d.output_config.effort", index))
 	}
 	return body
+}
+
+/**
+ * @brief 判断 Claude 消息正文是否没有任何内容。
+ * @param content 消息的 content 字段。
+ * @return 空数组或空字符串时为 true。
+ */
+func isEmptyAnthropicContent(content gjson.Result) bool {
+	if content.IsArray() {
+		return jsonMemberCount(content) == 0
+	}
+	return content.Type == gjson.String && content.Str == ""
 }
 
 func deleteAnthropicThinkingEffort(body []byte) []byte {
