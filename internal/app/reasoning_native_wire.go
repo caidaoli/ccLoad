@@ -228,12 +228,14 @@ type reasoningChoiceThresholds struct {
  * @details 2026-11-17 离线主集回放：Jev 与 D3 按 choice 都把大量 high/xhigh 判成 medium，
  * 改用阈值后 Jev 可接受率 75.9→85.3%、D3 75.0→87.9%。阈值依附模型而非模板：
  * D3 的阈值套到 Jev 上偏高从 10% 升到 24%。2026-11-23 的 491 条样本回放进一步校准了两者的深度门槛。
+ * 2026-12-21 jev-1.16.0 回放 491 条：深度门槛 0.70 判 xhigh 占 33%（金标 17%），提到 0.90 后
+ * 原标注可接受 84.1→89.6%（+28/−1）、共识 91.7→95.2%（+8/−0），判低不变。
  */
 var reasoningChoiceCalibrations = []struct {
 	prefix     string                    ///< 去掉思考后缀并转小写后的实际模型名前缀
 	thresholds reasoningChoiceThresholds ///< 该模型的阈值
 }{
-	{prefix: "jev-", thresholds: reasoningChoiceThresholds{high: 400, xhigh: 700}},
+	{prefix: "jev-", thresholds: reasoningChoiceThresholds{high: 400, xhigh: 900}},
 	{prefix: "vllm-sr/d3", thresholds: reasoningChoiceThresholds{high: 200, xhigh: 450}},
 	{prefix: "subq-snap-1.3", thresholds: reasoningChoiceThresholds{medium: 375, high: 325, xhigh: 125, minEffortForXhigh: 615, minConfidence: 0.275}},
 }
@@ -382,8 +384,9 @@ var reasoningScoreExpectedPrefixes = []string{"gpt-6-luna"}
  * @details 允许提供商将每项概率舍入到两位小数产生的总和误差；期望按候选等级下标计算并除以概率总和
  * gpt-6-luna 四舍五入取期望；decision-model 在 medium、high 同为候选且最大项落在两者之一时，
  * 期望达到这两档的下标中点则取 high，否则取 medium；
- * gemini-decision 最大项为 high 时，xhigh 及以上概率达到 0.38 即升档；
+ * gemini-decision-1 最大项为 high 时，xhigh 及以上概率达到 0.38 即升档；
  * 若 high 及以上总概率达到 0.78，升档门槛放宽到 0.35（两者均按千分位取整）。
+ * gemini-decision-2 的 argmax 已偏高，升档使 xhigh 判出量约为金标 2.5 倍，故只用 argmax。
  */
 func reasoningScoreChoice(answer gjson.Result, provider, actualModel string, levels []string) (string, error) {
 	invalid := errors.New("reasoning score probabilities missing or invalid")
@@ -450,7 +453,7 @@ func reasoningScoreChoice(answer gjson.Result, provider, actualModel string, lev
 			}
 		}
 	}
-	if xhigh := slices.Index(levels, "xhigh"); xhigh > 0 && levels[best] == "high" && strings.HasPrefix(name, "gemini-decision") {
+	if xhigh := slices.Index(levels, "xhigh"); xhigh > 0 && levels[best] == "high" && strings.HasPrefix(name, "gemini-decision-1") {
 		xhighMass := 0.0
 		for _, value := range values[xhigh:] {
 			xhighMass += value
