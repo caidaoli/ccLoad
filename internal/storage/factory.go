@@ -349,13 +349,37 @@ func CreateMySQLStoreForTest(dsn string) (Store, error) {
 	return s, nil
 }
 
-// createSQLiteStore 内部函数，返回具体类型以支持生命周期方法调用
+/**
+ * @brief 打开并迁移 SQLite 存储；WAL 库的日志分析读改走独立只读连接池。
+ * @param path 数据库文件路径或 :memory:。
+ * @return 调用方负责关闭的存储。
+ * @return 打开、迁移或读取日志模式失败时返回错误。
+ * @details 非 WAL 模式下读者会阻塞写者提交，内存库无法跨连接共享，二者都保持单连接。
+ */
 func createSQLiteStore(path string) (*sqlstore.SQLStore, error) {
 	db, err := migratedSQLiteDB(path)
 	if err != nil {
 		return nil, err
 	}
-	return sqlstore.NewSQLStore(db, "sqlite"), nil
+	store := sqlstore.NewSQLStore(db, "sqlite")
+	var journalMode string
+	if err := db.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("读取SQLite日志模式失败: %w", err)
+	}
+	if journalMode != "wal" {
+		return store, nil
+	}
+	readDB, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=query_only(1)&_loc=Local", path))
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("打开SQLite只读连接池失败: %w", err)
+	}
+	readDB.SetMaxOpenConns(config.SQLiteAnalyticsReadConns)
+	readDB.SetMaxIdleConns(config.SQLiteAnalyticsReadConns)
+	readDB.SetConnMaxLifetime(config.SQLiteConnMaxLifetime)
+	store.UseAnalyticsReadDB(readDB)
+	return store, nil
 }
 
 /**
@@ -384,7 +408,7 @@ func openSQLiteDB(path string) (*sql.DB, error) {
  * @brief 把 SQLite 连接池限制为单连接单写者。
  * @param db 待配置的 SQLite 数据库句柄。
  * @details SQLite 单进程多连接高并发写会触发 BUSY/DEADLOCK，导致冷却等事务更新不可靠；
- *          由 database/sql 串行化所有事务。热读已被缓存层吸收，真有性能问题应切换 MySQL。
+ *          由 database/sql 串行化所有事务。热读已被缓存层吸收，日志分析读走只读连接池。
  */
 func configureSQLitePool(db *sql.DB) {
 	db.SetMaxOpenConns(1)

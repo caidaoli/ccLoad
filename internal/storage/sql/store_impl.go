@@ -3,6 +3,7 @@ package sql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,8 @@ import (
 // 支持 SQLite / MySQL / PostgreSQL（时间/布尔值存储格式完全一致，SQL语法按驱动分支）
 type SQLStore struct {
 	db         *sql.DB
-	driverName string // "sqlite" | "mysql" | "postgres"
+	driverName string    // "sqlite" | "mysql" | "postgres"
+	analytics  *SQLStore ///< 日志分析读所用存储；SQLite WAL 文件库指向只读连接池，否则为自身
 
 	// [FIX] 2025-12：保证 Close 幂等性，防止重复关闭导致 panic
 	closeOnce sync.Once
@@ -61,6 +63,7 @@ func (s *SQLStore) isChannelDeleted(id int64) bool {
  * @details 内部边界归入下一桶，恰好位于结束边界的请求归入最后一桶。
  */
 func (s *SQLStore) GetHealthTimeline(ctx context.Context, params model.HealthTimelineParams) ([]model.HealthTimelineRow, error) {
+	s = s.analytics
 	baseQuery := `
 		SELECT
 			CASE WHEN time = ? THEN ? ELSE time - (time - ?) % ? END AS bucket_ts,
@@ -129,8 +132,20 @@ func NewSQLStore(db *sql.DB, driverName string) *SQLStore {
 		db:         db,
 		driverName: driverName,
 	}
+	store.analytics = store
 	store.ConfigureCooldown(util.CooldownSettings{})
 	return store
+}
+
+/**
+ * @brief 让日志分析读改用独立的只读连接池。
+ * @param readDB 同一 SQLite WAL 库的只读连接池；随本存储 Close 一并关闭。
+ * @details SQLite 写连接只有一条，跨数周的统计扫描会占用它数秒，使冷却清理、
+ *          OAuth 用量写入等短超时操作排队超时；WAL 下读连接不阻塞写连接。
+ * @note 须在存储投入使用前调用，非并发安全。
+ */
+func (s *SQLStore) UseAnalyticsReadDB(readDB *sql.DB) {
+	s.analytics = NewSQLStore(readDB, s.driverName)
 }
 
 // DriverName 返回底层驱动名
@@ -189,8 +204,11 @@ func (s *SQLStore) Ping(ctx context.Context) error {
 func (s *SQLStore) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
+		if s.analytics != s {
+			err = s.analytics.Close()
+		}
 		if s.db != nil {
-			err = s.db.Close()
+			err = errors.Join(err, s.db.Close())
 		}
 	})
 	return err

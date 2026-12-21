@@ -12,6 +12,7 @@ import (
 // 用于tokens.html页面按时间范围筛选显示（2025-12新增）
 // 客户端取消不计次数，但保留已计费的 token 与成本；首字节、耗时与输出速度只算成功请求，与统计页口径一致。
 func (s *SQLStore) GetAuthTokenStatsInRange(ctx context.Context, startTime, endTime time.Time) (map[int64]*model.AuthTokenRangeStats, error) {
+	s = s.analytics
 	sinceMs := startTime.UnixMilli()
 	untilMs := endTime.UnixMilli()
 
@@ -81,6 +82,7 @@ func (s *SQLStore) GetAuthTokenStatsInRange(ctx context.Context, startTime, endT
 // 直接修改传入的stats map中的RPM字段
 // [FIX] 2025-12: 排除499（客户端取消）避免污染RPM统计
 func (s *SQLStore) FillAuthTokenRPMStats(ctx context.Context, stats map[int64]*model.AuthTokenRangeStats, startTime, endTime time.Time, isToday bool) error {
+	s = s.analytics
 	if len(stats) == 0 {
 		return nil
 	}

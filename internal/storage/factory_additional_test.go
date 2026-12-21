@@ -438,3 +438,33 @@ func TestNewStore_HybridCompleteSQLiteRequiresPrimaryForLogRestore(t *testing.T)
 		t.Fatalf("connection-refused primary took too long to fail: %v", elapsed)
 	}
 }
+
+func TestSQLiteFileStoreAnalyticsReadsDoNotWaitForWriteConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, err := createSQLiteStore(filepath.Join(t.TempDir(), "analytics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	now := time.Now()
+	if err := store.AddLog(ctx, &model.LogEntry{
+		Time: model.JSONTime{Time: now}, Model: "m", ChannelID: 1, StatusCode: 200, LogSource: model.LogSourceProxy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Occupy the only write connection, as a long write transaction would.
+	tx, err := store.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	logs, total, err := store.ListLogsRangeWithCount(readCtx, now.Add(-time.Minute), now.Add(time.Minute), 10, 0, nil)
+	if err != nil || total != 1 || len(logs) != 1 {
+		t.Fatalf("analytics read while writer busy = (%d logs, total %d, %v), want the committed log", len(logs), total, err)
+	}
+}

@@ -549,12 +549,14 @@ const logListQuery = `SELECT id, time, model, actual_model, response_model, log_
 
 // ListLogs 查询日志列表
 func (s *SQLStore) ListLogs(ctx context.Context, since time.Time, limit, offset int, filter *model.LogFilter) ([]*model.LogEntry, error) {
+	s = s.analytics
 	qb := NewQueryBuilder(logListQuery+s.logsRangeIndexHint(logsTimeRangeIndex, filter)).Where("time >= ?", since.UnixMilli())
 	return s.listLogs(ctx, qb, limit, offset, filter)
 }
 
 // ListLogsRange 查询指定时间范围内的日志（支持精确日期范围如"昨日"）
 func (s *SQLStore) ListLogsRange(ctx context.Context, since, until time.Time, limit, offset int, filter *model.LogFilter) ([]*model.LogEntry, error) {
+	s = s.analytics
 	qb := NewQueryBuilder(logListQuery+s.logsRangeIndexHint(logsTimeRangeIndex, filter)).
 		Where("time >= ?", since.UnixMilli()).
 		Where("time <= ?", until.UnixMilli())
@@ -608,6 +610,7 @@ func (s *SQLStore) listLogs(ctx context.Context, qb *QueryBuilder, limit, offset
 
 // GetTodayChannelURLStats 聚合当日全部渠道的 URL 级日志统计，用于启动时回填 URLSelector 内存态。
 func (s *SQLStore) GetTodayChannelURLStats(ctx context.Context, dayStart time.Time) ([]model.ChannelURLLogStat, error) {
+	s = s.analytics
 	sinceMs := dayStart.UnixMilli()
 
 	const query = `
@@ -663,6 +666,7 @@ func (s *SQLStore) GetTodayChannelURLStats(ctx context.Context, dayStart time.Ti
 // - list 和 count 并行执行
 // - fillLogChannelNames 只执行一次
 func (s *SQLStore) ListLogsRangeWithCount(ctx context.Context, since, until time.Time, limit, offset int, filter *model.LogFilter) ([]*model.LogEntry, int, error) {
+	s = s.analytics
 	sinceMs := since.UnixMilli()
 	untilMs := until.UnixMilli()
 

@@ -182,6 +182,8 @@ const (
 	// 设计原则：空闲连接数 = 最大连接数，减少连接重建开销
 	SQLiteMaxIdleConnsFile = 5
 
+	SQLiteAnalyticsReadConns = 4 ///< WAL 文件库日志分析读的只读连接数，与唯一写连接并发
+
 	// SQLiteConnMaxLifetime 连接最大生命周期
 	// [INFO] 从1分钟提升到5分钟：降低连接过期频率
 	// 权衡：更长的生命周期 vs 更低的连接重建开销

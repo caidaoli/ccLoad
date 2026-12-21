@@ -197,6 +197,7 @@ func (s *SQLStore) executeStatsQuery(ctx context.Context, startTime, endTime tim
 // 消除 N+1：渠道过滤/名称解析用一次批量查询完成
 // [FIX] 2025-12: 排除499（客户端取消）避免污染成功率和调用次数统计
 func (s *SQLStore) GetStats(ctx context.Context, startTime, endTime time.Time, filter *model.LogFilter, isToday bool) ([]model.StatsEntry, error) {
+	s = s.analytics
 	// 分钟桶 RPM 与主统计扫描同一批日志但互不依赖，大范围时两者都是秒级，并行查询。
 	rpmCtx, cancelRPM := context.WithCancel(ctx)
 	rpmDone := make(chan struct{})
@@ -693,6 +694,7 @@ func buildEntryScope(entryIndexes map[statsRequestKey]int, postgres bool) (strin
 // GetStatsLite 轻量版统计查询，跳过RPM计算和渠道名称填充
 // 适用于 /public/summary 等只需要基础聚合数据的场景
 func (s *SQLStore) GetStatsLite(ctx context.Context, startTime, endTime time.Time, filter *model.LogFilter) ([]model.StatsEntry, error) {
+	s = s.analytics
 	stats, _, err := s.executeStatsQuery(ctx, startTime, endTime, filter, false)
 	return stats, err
 }
@@ -701,6 +703,7 @@ func (s *SQLStore) GetStatsLite(ctx context.Context, startTime, endTime time.Tim
 // 首页摘要的各维度汇总都由这一次扫描派生。先在 logs 上聚合再关联 channels：
 // 直接 JOIN 时 MySQL 会从 channels 出发按 channel_id 逐渠道回扫全部历史。
 func (s *SQLStore) GetUsageBreakdown(ctx context.Context, startTime, endTime time.Time, filter *model.LogFilter) ([]model.UsageBreakdownRow, error) {
+	s = s.analytics
 	aggregateQuery := `
 		SELECT
 			COALESCE(client_protocol, '') AS client_protocol,
@@ -779,6 +782,7 @@ func (s *SQLStore) GetUsageBreakdown(ctx context.Context, startTime, endTime tim
 // isToday参数控制是否计算最近一分钟数据（仅本日有意义）
 // [FIX] 2025-12: 排除499（客户端取消）避免污染RPM统计
 func (s *SQLStore) GetRPMStats(ctx context.Context, startTime, endTime time.Time, filter *model.LogFilter, isToday bool) (*model.RPMStats, error) {
+	s = s.analytics
 	stats := &model.RPMStats{}
 
 	startBucket := startTime.UnixMilli() / minuteMs
@@ -1071,6 +1075,7 @@ func (rpm statsRPM) fill(stats []model.StatsEntry, startTime, endTime time.Time,
  * @return 查询或读取结果失败时返回错误，成功时为 nil。
  */
 func (s *SQLStore) GetChannelSuccessRates(ctx context.Context, since time.Time) (map[int64]model.ChannelHealthStats, error) {
+	s = s.analytics
 	sinceBucket := since.UnixMilli() / minuteMs
 	untilBucket := time.Now().UnixMilli() / minuteMs
 
@@ -1142,6 +1147,7 @@ func (s *SQLStore) GetChannelSuccessRates(ctx context.Context, since time.Time) 
 // GetTodayChannelCosts 获取今日各渠道倍率后成本（effective）
 // 语义：与 CostCache 保持一致——累加 cost * cost_multiplier，用于每日限额检查
 func (s *SQLStore) GetTodayChannelCosts(ctx context.Context, todayStart time.Time) (map[int64]float64, error) {
+	s = s.analytics
 	todayStartMs := todayStart.UnixMilli()
 
 	query := `

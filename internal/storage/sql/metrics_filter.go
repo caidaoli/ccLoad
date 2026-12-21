@@ -12,6 +12,7 @@ import (
 // filter 为 nil 时返回所有数据
 // 客户端取消不计次数与耗时，但保留已计费的 token 与成本。
 func (s *SQLStore) AggregateRangeWithFilter(ctx context.Context, since, until time.Time, bucket time.Duration, filter *model.LogFilter) ([]model.MetricPoint, error) {
+	s = s.analytics
 	bucketMinutes := max(int64(bucket/time.Minute), 1)
 	sinceBucket := since.UnixMilli() / minuteMs
 	untilBucket := until.UnixMilli() / minuteMs
@@ -125,6 +126,7 @@ func buildEmptyMetricPoints(since, until time.Time, bucket time.Duration) []mode
 
 // GetDistinctModels 获取指定时间范围内的去重模型列表
 func (s *SQLStore) GetDistinctModels(ctx context.Context, since, until time.Time, filter *model.LogFilter) ([]string, error) {
+	s = s.analytics
 	args := []any{since.UnixMilli(), until.UnixMilli()}
 
 	query := `
@@ -170,6 +172,7 @@ func (s *SQLStore) GetDistinctModels(ctx context.Context, since, until time.Time
 
 // GetDistinctStatusCodes 获取指定时间范围内的去重状态码列表。
 func (s *SQLStore) GetDistinctStatusCodes(ctx context.Context, since, until time.Time, filter *model.LogFilter) ([]int, error) {
+	s = s.analytics
 	args := []any{since.UnixMilli(), until.UnixMilli()}
 	query := `
 		SELECT DISTINCT logs.status_code
@@ -210,6 +213,7 @@ func (s *SQLStore) GetDistinctStatusCodes(ctx context.Context, since, until time
 
 // GetDistinctChannels 获取指定时间范围内有日志数据的渠道列表（ID+名称）
 func (s *SQLStore) GetDistinctChannels(ctx context.Context, since, until time.Time, filter *model.LogFilter) ([]model.ChannelNameID, error) {
+	s = s.analytics
 	args := []any{since.UnixMilli(), until.UnixMilli()}
 
 	query := `
