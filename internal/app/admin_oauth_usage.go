@@ -942,7 +942,6 @@ func newAnthropicOAuthMetadataRequest(ctx context.Context, targetURL, accessToke
  * @param client Channel-scoped transport.
  * @param baseURL Selected channel endpoint.
  * @param credential Broad Cloud Code credential including the project.
- * @param userAgent Cloud Code User-Agent.
  * @return Legacy quota summary; nil on failure.
  * @return Invalid endpoint, missing credential, or upstream usage error.
  */
@@ -951,7 +950,6 @@ func requestAntigravityUsage(
 	client *http.Client,
 	baseURL string,
 	credential *antigravityauth.Credential,
-	userAgent string,
 ) (*oauthUsageSummary, error) {
 	if client == nil || credential == nil || strings.TrimSpace(credential.AccessToken) == "" || strings.TrimSpace(credential.ProjectID) == "" {
 		return nil, errors.New("usage: Antigravity request is unavailable")
@@ -976,7 +974,7 @@ func requestAntigravityUsage(
 	req.Header.Set("Authorization", "Bearer "+credential.AccessToken)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", strings.TrimSpace(userAgent))
+	req.Header.Set("User-Agent", antigravityauth.UserAgent)
 
 	body, err := executeOAuthUsageRequest(client, req, "Antigravity")
 	if err != nil {
@@ -2130,7 +2128,7 @@ func (s *Server) oauthUsageSummary(ctx context.Context, cfg *model.Config) (*oau
 		if len(cfg.URLs) > 0 {
 			baseURL = cfg.URLs[0].URL
 		}
-		summary, usageErr := requestAntigravityUsage(ctx, s.getClientForChannel(cfg), baseURL, credential, s.antigravityUserAgent())
+		summary, usageErr := requestAntigravityUsage(ctx, s.getClientForChannel(cfg), baseURL, credential)
 		if summary != nil && err != nil {
 			summary.Warnings = append(summary.Warnings, "Antigravity subscription refresh failed")
 		}

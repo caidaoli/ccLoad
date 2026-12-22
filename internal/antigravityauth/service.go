@@ -19,8 +19,6 @@ import (
 	"time"
 
 	"ccLoad/internal/util"
-
-	"github.com/goccy/go-yaml"
 )
 
 // Production Antigravity OAuth endpoints and public client configuration.
@@ -32,30 +30,17 @@ const (
 	DefaultClientID         = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
 	DefaultClientSecret     = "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"
 	DefaultRedirectURI      = "http://localhost:51121/oauth-callback"
-	DefaultManifestURL      = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml"
 	defaultRequestTimeout   = 30 * time.Second
 	maxResponseBytes        = 1 << 20
-	maxManifestBytes        = 4096
 	maxOAuthTokenTTL        = 24 * time.Hour
 	apiVersion              = "v1internal"
-	antigravityHubPlatform  = "os_type=darwin; arch=arm64"
 )
 
 /**
- * @brief Verified Hub versions and their changelists, newest first.
- * @details The first entry serves as both the startup and unmapped manifest fallback.
+ * @brief Hub User-Agent sent on Cloud Code requests.
+ * @details The version and changelist must come from the same Hub release; update them together.
  */
-var hubReleases = [...]struct {
-	version    string ///< Version published in the Hub manifest.
-	changelist string ///< Changelist reported by this release's build metadata.
-}{
-	{"2.40.0", "1042482837"},
-}
-
-/**
- * @brief Hub User-Agent used before a manifest is fetched.
- */
-var DefaultUserAgent = hubUserAgent(hubReleases[0].version)
+const UserAgent = "antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)"
 
 var defaultScopes = []string{
 	"https://www.googleapis.com/auth/cloud-platform",
@@ -164,14 +149,8 @@ type Service struct {
 	ClientID            string
 	ClientSecret        string
 	RedirectURI         string
-	UserAgent           string
-	ManifestURL         string
 	Sleep               func(context.Context, time.Duration) error
 	OnboardPollAttempts int
-}
-
-type updaterManifest struct {
-	Version string `yaml:"version"`
 }
 
 type tokenEndpointError struct {
@@ -218,92 +197,8 @@ func NewService(client *http.Client) *Service {
 		Client: client, AuthorizationURL: DefaultAuthorizationURL, TokenURL: DefaultTokenURL,
 		UserInfoURL: DefaultUserInfoURL, DailyAPIBaseURL: DefaultDailyAPIBaseURL,
 		ClientID: DefaultClientID, ClientSecret: DefaultClientSecret, RedirectURI: DefaultRedirectURI,
-		UserAgent: DefaultUserAgent, ManifestURL: DefaultManifestURL, Sleep: sleepContext, OnboardPollAttempts: 5,
+		Sleep: sleepContext, OnboardPollAttempts: 5,
 	}
-}
-
-/**
- * @brief Reads the Hub manifest and selects a verified User-Agent.
- * @param ctx Request context for the manifest fetch.
- * @return Error if the manifest cannot be fetched or contains an invalid version.
- * @note Call before concurrent use. On error, the existing User-Agent is retained.
- */
-func (s *Service) RefreshUserAgent(ctx context.Context) error {
-	manifestURL := strings.TrimSpace(s.ManifestURL)
-	if manifestURL == "" {
-		return errors.New("antigravity manifest URL is empty")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
-	if err != nil {
-		return fmt.Errorf("build Antigravity manifest request: %w", err)
-	}
-	req.Header.Set("User-Agent", "electron-builder")
-	req.Header.Set("Cache-Control", "no-cache")
-
-	resp, err := s.Client.Do(req)
-	if err != nil {
-		return fmt.Errorf("fetch Antigravity manifest: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("antigravity manifest returned HTTP %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes))
-	if err != nil {
-		return fmt.Errorf("read Antigravity manifest: %w", err)
-	}
-	var manifest updaterManifest
-	if err := yaml.Unmarshal(raw, &manifest); err != nil {
-		return fmt.Errorf("decode Antigravity manifest: %w", err)
-	}
-	version := strings.TrimSpace(manifest.Version)
-	if !validVersion(version) {
-		return fmt.Errorf("antigravity manifest returned invalid version %q", version)
-	}
-	s.UserAgent = hubUserAgent(version)
-	return nil
-}
-
-/**
- * @brief Builds a Hub User-Agent from a verified release pair.
- * @param version Manifest version used to select the release.
- * @return User-Agent for the matching release or the newest registered release.
- */
-func hubUserAgent(version string) string {
-	release := hubReleases[0]
-	for _, candidate := range hubReleases {
-		if candidate.version == version {
-			release = candidate
-			break
-		}
-	}
-	return fmt.Sprintf("antigravity/hub/%s (aidev_client; %s; cl=%s)", release.version, antigravityHubPlatform, release.changelist)
-}
-
-// RequestUserAgent returns the discovered User-Agent or the production fallback.
-func (s *Service) RequestUserAgent() string {
-	if strings.TrimSpace(s.UserAgent) == "" {
-		return DefaultUserAgent
-	}
-	return strings.TrimSpace(s.UserAgent)
-}
-
-func validVersion(version string) bool {
-	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		for _, ch := range part {
-			if ch < '0' || ch > '9' {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // GenerateState returns an unguessable OAuth state value.
@@ -971,7 +866,7 @@ func (s *Service) doJSON(ctx context.Context, method, endpoint, accessToken stri
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("User-Agent", s.RequestUserAgent())
+	req.Header.Set("User-Agent", UserAgent)
 	client := *s.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)

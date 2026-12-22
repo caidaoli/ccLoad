@@ -5592,7 +5592,7 @@ func TestProxy_AntigravityRateLimitRetryBoundary(t *testing.T) {
 
 func TestProxy_AntigravityOAuthWrapsGeminiWireAndTranslatesOpenAIResponse(t *testing.T) {
 	t.Parallel()
-	const discoveredUserAgent = "antigravity/hub/9.8.7 (aidev_client; os_type=darwin; arch=arm64)"
+	const hubUserAgent = "antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)"
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1internal:generateContent" || r.URL.RawQuery != "" {
 			t.Errorf("Antigravity URL = %s?%s", r.URL.Path, r.URL.RawQuery)
@@ -5600,7 +5600,7 @@ func TestProxy_AntigravityOAuthWrapsGeminiWireAndTranslatesOpenAIResponse(t *tes
 		if got := r.Header.Get("Authorization"); got != "Bearer at-antigravity" {
 			t.Errorf("Authorization = %q", got)
 		}
-		if got := r.Header.Get("User-Agent"); got != discoveredUserAgent {
+		if got := r.Header.Get("User-Agent"); got != hubUserAgent {
 			t.Errorf("User-Agent = %q", got)
 		}
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
@@ -5667,7 +5667,6 @@ func TestProxy_AntigravityOAuthWrapsGeminiWireAndTranslatesOpenAIResponse(t *tes
 		name: "antigravity-openai", upstreamProtocol: "gemini", models: "gemini-3-flash", priority: 100,
 		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "at-antigravity"),
 	}}, map[int]string{0: upstream.URL}, nil)
-	env.server.antigravityService.UserAgent = discoveredUserAgent
 
 	response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
 		"model": "gemini-3-flash", "max_tokens": 100,

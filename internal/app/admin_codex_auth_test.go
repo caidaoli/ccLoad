@@ -9160,7 +9160,7 @@ func TestHandleOAuthUsageReturnsAntigravityQuotaWithoutLeakingCredential(t *test
 	t.Parallel()
 	server, store, cleanup := setupAdminTestServer(t)
 	defer cleanup()
-	const discoveredUserAgent = "antigravity/hub/9.8.7 (aidev_client; os_type=darwin; arch=arm64)"
+	const hubUserAgent = "antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)"
 	const quotaURL = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
 	credential := &antigravityauth.Credential{
 		Type: antigravityauth.ChannelType, AccessToken: "at-gravity-quota-secret", RefreshToken: "rt-gravity-quota-secret",
@@ -9191,12 +9191,12 @@ func TestHandleOAuthUsageReturnsAntigravityQuotaWithoutLeakingCredential(t *test
 		responseBody := ""
 		switch request.URL.String() {
 		case antigravityauth.DefaultDailyAPIBaseURL + "/v1internal:loadCodeAssist":
-			if got := request.Header.Get("User-Agent"); got != discoveredUserAgent {
+			if got := request.Header.Get("User-Agent"); got != hubUserAgent {
 				t.Errorf("loadCodeAssist User-Agent = %q", got)
 			}
 			responseBody = `{"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro","availableCredits":[{"creditType":"GOOGLE_ONE_AI","creditAmount":"25.5","minimumCreditAmountForUsage":"1"}]}}`
 		case quotaURL:
-			if got := request.Header.Get("User-Agent"); got != discoveredUserAgent {
+			if got := request.Header.Get("User-Agent"); got != hubUserAgent {
 				t.Errorf("quota User-Agent = %q", got)
 			}
 			var body struct {
@@ -9231,7 +9231,6 @@ func TestHandleOAuthUsageReturnsAntigravityQuotaWithoutLeakingCredential(t *test
 	})}
 	server.antigravityClient = server.client
 	server.antigravityService = antigravityauth.NewService(server.client)
-	server.antigravityService.UserAgent = discoveredUserAgent
 	server.antigravityCredentials = newAntigravityCredentialManager(
 		server.antigravityService, store,
 		func(cfg *model.Config) *http.Client { return server.getClientForChannel(cfg) }, nil,

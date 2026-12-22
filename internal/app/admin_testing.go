@@ -2835,7 +2835,7 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 		injectCodexHeaders(req, cfgForBuild, requestPlan.apiKey, requestPlan.requestBody, requestPlan.upstreamStreaming)
 	} else if cfgForBuild.UsesAntigravityOAuth() {
 		// injectAntigravityOAuthHeaders 整体替换 req.Header，同样属于重建路径。
-		injectAntigravityOAuthHeaders(req, cfgForBuild, s.antigravityUserAgent())
+		injectAntigravityOAuthHeaders(req, cfgForBuild)
 		wireRebuilt = true
 	} else if isAnthropicCountTokensRequest(requestProtocol, requestPlan.endpointPath) {
 		injectAnthropicCountTokensHeadersWithFingerprint(req, cfgForBuild, requestPlan.apiKey,

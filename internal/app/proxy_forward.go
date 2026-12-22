@@ -508,7 +508,7 @@ func (s *Server) buildProxyRequest(
 		injectCodexHeaders(req, cfg, apiKey, body, upstreamStreaming)
 	} else if cfg.UsesAntigravityOAuth() {
 		// injectAntigravityOAuthHeaders 整体替换 req.Header，同样属于重建路径。
-		injectAntigravityOAuthHeaders(req, cfg, s.antigravityUserAgent())
+		injectAntigravityOAuthHeaders(req, cfg)
 		wireRebuilt = true
 	} else if isAnthropicCountTokensRequest(upstreamProtocol, requestPath) {
 		injectAnthropicCountTokensHeadersWithFingerprint(req, cfg, apiKey, body, callerOwnsAnthropicWire, oauthFingerprint, hdr)

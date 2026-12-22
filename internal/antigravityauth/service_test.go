@@ -15,52 +15,6 @@ import (
 )
 
 /**
- * @brief Verifies that Hub manifests select matching version and changelist pairs.
- * @param t Test context.
- */
-func TestServiceRefreshUserAgentFromHubManifest(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/latest-arm64-mac.yml" {
-			t.Errorf("manifest request = %s %s", r.Method, r.URL.Path)
-		}
-		if got := r.Header.Get("User-Agent"); got != "electron-builder" {
-			t.Errorf("manifest User-Agent = %q", got)
-		}
-		if got := r.Header.Get("Cache-Control"); got != "no-cache" {
-			t.Errorf("manifest Cache-Control = %q", got)
-		}
-		_, _ = fmt.Fprintf(w, "version: %s\nfiles: []\n", r.URL.Query().Get("version"))
-	}))
-	defer server.Close()
-
-	const fallbackUserAgent = "antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)"
-	service := NewService(server.Client())
-	if got := service.RequestUserAgent(); got != fallbackUserAgent {
-		t.Fatalf("fallback User-Agent = %q, want %q", got, fallbackUserAgent)
-	}
-	for _, version := range []string{"2.37.0", "2.38.0", "2.39.0", "2.40.0", "2.41.0"} {
-		t.Run(version, func(t *testing.T) {
-			service.ManifestURL = server.URL + "/latest-arm64-mac.yml?version=" + version
-			if err := service.RefreshUserAgent(t.Context()); err != nil {
-				t.Fatalf("RefreshUserAgent: %v", err)
-			}
-			if got := service.RequestUserAgent(); got != fallbackUserAgent {
-				t.Fatalf("refreshed User-Agent = %q, want %q", got, fallbackUserAgent)
-			}
-		})
-	}
-	t.Run("invalid manifest", func(t *testing.T) {
-		service.ManifestURL = server.URL + "/latest-arm64-mac.yml?version=invalid"
-		if err := service.RefreshUserAgent(t.Context()); err == nil {
-			t.Fatal("RefreshUserAgent accepted an invalid manifest version")
-		}
-		if got := service.RequestUserAgent(); got != fallbackUserAgent {
-			t.Fatalf("User-Agent after manifest failure = %q, want %q", got, fallbackUserAgent)
-		}
-	})
-}
-
-/**
  * @brief Verifies loadCodeAssist credit decoding and spending eligibility.
  * @param t Test context.
  */
@@ -118,36 +72,6 @@ func TestFetchSubscriptionCredits(t *testing.T) {
 			}
 			if got := credits.Available(); got != tc.available {
 				t.Errorf("Available()=%t, want %t", got, tc.available)
-			}
-		})
-	}
-}
-
-func TestServiceRefreshUserAgentKeepsFallbackAfterInvalidManifest(t *testing.T) {
-	tests := []struct {
-		name   string
-		status int
-		body   string
-	}{
-		{name: "upstream error", status: http.StatusServiceUnavailable, body: "unavailable"},
-		{name: "missing version", status: http.StatusOK, body: "files: []\n"},
-		{name: "invalid version", status: http.StatusOK, body: "version: 2.8.1-beta\n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			defer server.Close()
-
-			service := NewService(server.Client())
-			service.ManifestURL = server.URL
-			if err := service.RefreshUserAgent(context.Background()); err == nil {
-				t.Fatal("RefreshUserAgent succeeded for an invalid manifest")
-			}
-			if got := service.RequestUserAgent(); got != DefaultUserAgent {
-				t.Fatalf("User-Agent changed after refresh failure: %q", got)
 			}
 		})
 	}
@@ -253,7 +177,7 @@ func TestServiceOnboardsWhenProjectIsMissing(t *testing.T) {
 				t.Fatalf("decode onboardUser request: %v", err)
 			}
 			if r.Method != http.MethodPost || request.TierID != "current-tier" || request.Metadata["ideType"] != "ANTIGRAVITY" ||
-				r.Header.Get("X-Goog-Api-Client") != "" || r.Header.Get("User-Agent") != DefaultUserAgent {
+				r.Header.Get("X-Goog-Api-Client") != "" || r.Header.Get("User-Agent") != UserAgent {
 				t.Errorf("onboardUser contract: request=%+v headers=%v", request, r.Header)
 			}
 			_, _ = w.Write([]byte(`{"name":"operations/onboard-test","done":false}`))
@@ -459,7 +383,7 @@ func TestServiceCompleteCredentialRefreshesPaidTierFromDailyAPI(t *testing.T) {
 		case "/daily/v1internal:loadCodeAssist":
 			loadCalls++
 			assertBearer(t, r, "at-refreshed")
-			if got := r.Header.Get("User-Agent"); got != DefaultUserAgent {
+			if got := r.Header.Get("User-Agent"); got != UserAgent {
 				t.Errorf("User-Agent = %q", got)
 			}
 			var body map[string]map[string]string
@@ -543,7 +467,7 @@ func TestServiceFetchAvailableModels(t *testing.T) {
 			t.Fatalf("模型发现 URL 不应包含凭证或查询参数: %s", r.URL.String())
 		}
 		assertBearer(t, r, "at-models-secret")
-		if got := r.Header.Get("User-Agent"); got != DefaultUserAgent {
+		if got := r.Header.Get("User-Agent"); got != UserAgent {
 			t.Fatalf("User-Agent = %q", got)
 		}
 		var request struct {

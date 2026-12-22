@@ -680,18 +680,6 @@ func closeCursorRunner(runner cursorauth.Runner) {
 	cancel()
 }
 
-// RefreshAntigravityUserAgent resolves the Antigravity Hub version before the
-// HTTP server starts accepting requests. The returned value is always usable;
-// on failure it is the fixed production fallback.
-func (s *Server) RefreshAntigravityUserAgent(ctx context.Context) (string, error) {
-	err := s.antigravityService.RefreshUserAgent(ctx)
-	return s.antigravityUserAgent(), err
-}
-
-func (s *Server) antigravityUserAgent() string {
-	return s.antigravityService.RequestUserAgent()
-}
-
 func loadAntigravityPromptMatcher(configService *ConfigService) *regexp.Regexp {
 	var words []string
 	if err := json.Unmarshal([]byte(configService.GetString("antigravity_sensitive_words", config.DefaultAntigravitySensitiveWordsJSON)), &words); err != nil {

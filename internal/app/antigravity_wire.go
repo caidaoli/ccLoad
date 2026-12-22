@@ -1733,7 +1733,7 @@ func shouldFallbackAntigravityBaseURL(statusCode int, body []byte) bool {
 	}
 }
 
-func injectAntigravityOAuthHeaders(req *http.Request, cfg *model.Config, userAgent string) {
+func injectAntigravityOAuthHeaders(req *http.Request, cfg *model.Config) {
 	if req == nil || cfg == nil || !cfg.UsesAntigravityOAuth() {
 		return
 	}
@@ -1743,7 +1743,7 @@ func injectAntigravityOAuthHeaders(req *http.Request, cfg *model.Config, userAge
 		return // The scoped bearer is attached after channel rules, immediately before dispatch.
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.AntigravityAccessToken)
-	req.Header.Set("User-Agent", strings.TrimSpace(userAgent))
+	req.Header.Set("User-Agent", antigravityauth.UserAgent)
 }
 
 /**

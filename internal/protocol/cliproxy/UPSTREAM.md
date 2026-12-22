@@ -383,9 +383,9 @@ documented adaptations:
   ordered provider base-URL fallback policy.
 - Executor/runtime parity remains implemented at the app boundary rather than in
   this snapshot. Antigravity uses refresh-token-scoped HTTP/1.1 pools with native
-  keepalive limits and bounded LRU eviction. Its runtime User-Agent is resolved
-  once at startup from the official Hub updater manifest, falls back to the newest registered Hub release,
-  and is shared by data, project/model, and quota requests (the OAuth token
+  keepalive limits and bounded LRU eviction. Its User-Agent is a fixed Hub
+  version/changelist pair (the official updater manifest omits the changelist)
+  shared by data, project/model, and quota requests (the OAuth token
   endpoint retains its native client UA); its request finalizer performs one
   object-tree rewrite per attempt. Claude OAuth preserves confirmed native and
   measured Haiku-helper request shapes, owns cache placement only for cloaked
