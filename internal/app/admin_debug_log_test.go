@@ -321,6 +321,62 @@ func TestMergeResponseBody_MergesOpenAIStreamingToolCallIDWithIndexDeltas(t *tes
 }
 
 /**
+ * @brief Claude 流式工具调用显示各自的真实名称，参数保留 shell 符号原文
+ * @param t 测试上下文
+ */
+func TestMergeResponseBody_NamesClaudeStreamingToolsAndKeepsShellSymbols(t *testing.T) {
+	t.Parallel()
+
+	raw := strings.Join([]string{
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}`,
+		``,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"cat <in"}}`,
+		``,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":" && ls >out\"}"}}`,
+		``,
+		`data: {"type":"content_block_stop","index":1}`,
+		``,
+		`data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_2","name":"Read","input":{}}}`,
+		``,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"a.go\"}"}}`,
+		``,
+		`data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_3","name":"TaskList","input":{}}}`,
+		``,
+		`data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":""}}`,
+		``,
+	}, "\n")
+
+	parts := mergeResponseBody(raw)
+	want := "### Bash\n\n```json\n{\n  \"command\": \"cat <in && ls >out\"\n}\n```\n\n" +
+		"### Read\n\n```json\n{\n  \"file_path\": \"a.go\"\n}\n```\n\n" +
+		"### TaskList\n\n```json\n{}\n```"
+	if parts.Tools != want {
+		t.Fatalf("tools=%q, want %q", parts.Tools, want)
+	}
+}
+
+/**
+ * @brief Claude 非流式响应同时包含正文与工具时，两者都出现在合并结果中
+ * @param t 测试上下文
+ */
+func TestMergeResponseBody_KeepsClaudeNonStreamingTools(t *testing.T) {
+	t.Parallel()
+
+	parts := mergeResponseBody(`{"type":"message","role":"assistant","content":[` +
+		`{"type":"text","text":"Checking."},` +
+		`{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}},` +
+		`{"type":"tool_use","id":"toolu_2","name":"Read","input":{"file_path":"a.go"}}]}`)
+	if parts.Content != "Checking." {
+		t.Fatalf("content=%q, want %q", parts.Content, "Checking.")
+	}
+	want := "### Bash\n\n```json\n{\n  \"command\": \"ls\"\n}\n```\n\n" +
+		"### Read\n\n```json\n{\n  \"file_path\": \"a.go\"\n}\n```"
+	if parts.Tools != want {
+		t.Fatalf("tools=%q, want %q", parts.Tools, want)
+	}
+}
+
+/**
  * @brief 调试响应聚合 API 跨 SSE 字符分片解析思考标签并排空尾部标签残片。
  * @param t 测试上下文。
  */

@@ -258,9 +258,13 @@ func (b *mergedResponseBuilder) collectCodexPayload(obj map[string]any) {
 }
 
 func (b *mergedResponseBuilder) collectAnthropicPayload(obj map[string]any) {
+	index := indexKeyFromAny(obj["index"])
+	if block, ok := obj["content_block"].(map[string]any); ok {
+		b.rememberToolName(index, stringFromAny(block["name"]))
+		b.collectAnthropicToolUse(toolKeyFromIndex(index), block)
+	}
 	if delta, ok := obj["delta"].(map[string]any); ok {
-		key := toolKeyFromIndex(indexKeyFromAny(obj["index"]))
-		b.appendToolDelta(key, "tool_call", delta["partial_json"])
+		b.appendToolDelta(toolKeyFromIndex(index), b.toolNameForIndex(index, "tool_call"), delta["partial_json"])
 	}
 	content, ok := obj["content"].([]any)
 	if !ok {
@@ -272,7 +276,27 @@ func (b *mergedResponseBuilder) collectAnthropicPayload(obj map[string]any) {
 			continue
 		}
 		b.appendContentValue(block["text"])
+		b.collectAnthropicToolUse("id:"+stringFromAny(block["id"]), block)
 	}
+}
+
+/**
+ * @brief 收集 Claude 工具块；非工具块忽略
+ * @param key 工具调用的去重键
+ * @param block Claude 内容块
+ * @note 流式起始块的 input 为空对象，先占位以保留无参数调用，随后被同 key 的参数增量覆盖
+ */
+func (b *mergedResponseBuilder) collectAnthropicToolUse(key string, block map[string]any) {
+	name := stringFromAny(block["name"])
+	input, ok := block["input"].(map[string]any)
+	if name == "" || !ok {
+		return
+	}
+	arguments, err := indentJSONForDisplay(input)
+	if err != nil {
+		return
+	}
+	b.appendToolCall(key, name, arguments)
 }
 
 func (b *mergedResponseBuilder) collectToolCalls(value any, streaming bool, choiceIndex string) {
@@ -442,7 +466,15 @@ func (b *mergedResponseBuilder) rememberCodexToolName(obj map[string]any) {
 	if index == "" {
 		index = indexKeyFromAny(item["output_index"])
 	}
-	name := stringFromAny(item["name"])
+	b.rememberToolName(index, stringFromAny(item["name"]))
+}
+
+/**
+ * @brief 记录流式工具块的名称，供后续只带序号的参数增量取用
+ * @param index 工具块在响应中的序号；为空时不记录
+ * @param name 工具名称；为空时不记录
+ */
+func (b *mergedResponseBuilder) rememberToolName(index string, name string) {
 	if index == "" || name == "" {
 		return
 	}
@@ -632,11 +664,28 @@ func formatJSONForMergedContent(text string) string {
 	if err := sonic.Unmarshal([]byte(raw), &parsed); err != nil {
 		return text
 	}
-	formatted, err := json.MarshalIndent(parsed, "", "  ")
+	formatted, err := indentJSONForDisplay(parsed)
 	if err != nil {
 		return text
 	}
-	return codeFence("json", string(formatted))
+	return codeFence("json", formatted)
+}
+
+/**
+ * @brief 缩进 JSON 供阅读，保留 <、>、& 原字符
+ * @param value 已解码的 JSON 值
+ * @return 两空格缩进的 JSON 文本，末尾无换行；失败时为空
+ * @return value 无法编码为 JSON 时返回错误
+ */
+func indentJSONForDisplay(value any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(value); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 func formatMergedToolDiagnostics(text string) string {
@@ -670,9 +719,9 @@ func formatSingleToolCallMarkdown(toolName string, parsed any, original string) 
 		if cmd, ok := obj["cmd"].(string); ok && strings.TrimSpace(cmd) != "" {
 			return "### exec_command\n\n" + codeFence("bash", cmd)
 		}
-		formatted, err := json.MarshalIndent(obj, "", "  ")
+		formatted, err := indentJSONForDisplay(obj)
 		if err == nil {
-			return "### " + toolName + "\n\n" + codeFence("json", string(formatted))
+			return "### " + toolName + "\n\n" + codeFence("json", formatted)
 		}
 	}
 	return "### " + toolName + "\n\n" + codeFence(toolCallRawLanguage(toolName, original), original)
