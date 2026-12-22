@@ -228,7 +228,7 @@ func setupReasoningAutoTestEnv(t testing.TB, judgeURL string, channels []testCha
 	}
 	policy, err := json.Marshal(model.ReasoningAutoConfig{
 		Enabled: true, DecisionModel: "judge",
-		BusinessModels: []string{"gpt-5.6-sol", "gpt-5.6-luna", "gpt-6-chat-thinking", "gpt-6.3-astra", "kimi-k3", "grok-4.7", "Moonshotai/Kimi-K3", "private-chat"}, TimeoutMS: 2000,
+		BusinessModels: []string{"gpt-5.6-sol", "gpt-5.6-luna", "gpt-6-chat-thinking", "gpt-6.3-astra", "kimi-k3", "grok-4.7", "Moonshotai/Kimi-K3", "private-chat", "claude-opus-5-6"}, TimeoutMS: 2000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1057,6 +1057,102 @@ func TestReasoningAutoClaudeCodeAuxiliaryRequestsLeaveSessionState(t *testing.T)
 		if d := entry.ReasoningDecision; d.SuggestedEffort != "" || d.AppliedEffort != applied {
 			t.Fatalf("%s background request log metadata=%+v", status, d)
 		}
+	}
+}
+
+/**
+ * @brief 验证 Claude 上游切档保持顶层等级不变，并在原位重放消息级指令
+ * @param t 测试生命周期
+ */
+func TestReasoningAutoClaudePerTurnEffort(t *testing.T) {
+	t.Parallel()
+	const beta = "mid-conversation-system-2026-04-07,per-turn-control-2026-07-01"
+	message := func(role string, blocks ...any) map[string]any {
+		return map[string]any{"role": role, "content": blocks}
+	}
+	text := func(value string) map[string]any { return map[string]any{"type": "text", "text": value} }
+	toolUse := message("assistant", map[string]any{"type": "tool_use", "id": "toolu_1", "name": "run", "input": map[string]any{}})
+	toolFailed := message("user", map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "is_error": true, "content": "exit status 1"})
+	reminder := map[string]any{"role": "system", "content": "The working directory is unchanged."}
+	clientSwitch := map[string]any{"role": "system", "content": []any{}, "output_config": map[string]any{"effort": "max"}}
+	task, answer := message("user", text("Migrate the ledger.")), message("assistant", text("Migrated."))
+	followUp, done := message("user", text("Rename the column.")), message("assistant", text("Renamed."))
+	cached := message("user", map[string]any{"type": "text", "text": "Rename the column.", "cache_control": map[string]any{"type": "ephemeral"}})
+	type turn struct {
+		messages []any
+		betas    string
+		want     string ///< 顶层等级，随后是各条消息的角色首字母；s:等级 为消息级指令
+	}
+	for _, tc := range []struct {
+		name  string
+		judge []string
+		turns []turn
+	}{
+		{"replays switches in place and holds the level in tool loops", []string{"high", "low", "high"}, []turn{
+			{[]any{task}, beta, "high u"},
+			{[]any{task, answer, cached, reminder}, beta, "high u a u s:low s"},
+			{[]any{task, answer, followUp, reminder, toolUse, toolFailed}, beta, "high u a u s:low s a u"},
+			{[]any{task, answer, map[string]any{"role": "user", "content": "Rename the column."}, reminder, toolUse, toolFailed, done, message("user", text("Prove it is safe."))},
+				beta, "high u a u s:low s a u a u s:high"},
+		}},
+		{"replaces client switches", []string{"high", "low"}, []turn{
+			{[]any{task, clientSwitch}, beta, "high u"},
+			{[]any{task, clientSwitch, answer, followUp}, beta, "high u a u s:low"},
+		}},
+		{"drops switches whose message was rewritten", []string{"high", "low", "low", "low"}, []turn{
+			{[]any{task}, beta, "high u"},
+			{[]any{task, answer, followUp}, beta, "high u a u s:low"},
+			{[]any{task, answer, message("user", text("Drop the column."))}, beta, "high u a u s:low"},
+			{[]any{message("user", text("Summary of the earlier conversation."))}, beta, "low u"},
+		}},
+		{"judges a resent turn again", []string{"high", "low", "high"}, []turn{
+			{[]any{task}, beta, "high u"},
+			{[]any{task, answer, followUp}, beta, "high u a u s:low"},
+			{[]any{task, answer, followUp, reminder}, beta, "high u a u s"},
+		}},
+		{"keeps parallel conversations of one session apart", []string{"high", "low", "medium", "low"}, []turn{
+			{[]any{task}, beta, "high u"},
+			{[]any{task, answer, followUp}, beta, "high u a u s:low"},
+			{[]any{message("user", text("Subagent: list the callers."))}, beta, "medium u"},
+			{[]any{task, answer, followUp, toolUse, toolFailed}, beta, "high u a u s:low a u"},
+			{[]any{task, answer, followUp, done, message("user", text("Commit it."))}, beta, "high u a u s:low a u"},
+		}},
+		{"writes the top level for clients without the beta", []string{"high", "low", "high"}, []turn{
+			{[]any{task}, "", "high u"},
+			{[]any{task, answer, followUp}, "", "low u a u"},
+			{[]any{task, answer, followUp, toolUse, toolFailed}, "", "high u a u a u"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			judge := newReasoningAutoJudge(t, tc.judge...)
+			business := newReasoningAutoBusiness(t)
+			env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+				name: "claude", upstreamProtocol: "anthropic", models: "claude-opus-5-6",
+			}}, []string{business.server.URL})
+			for _, turn := range tc.turns {
+				headers := map[string]string{"X-Claude-Code-Session-Id": "0b6f6a4e-3f0e-4a59-9a0d-6f2b8c1d2e31"}
+				if turn.betas != "" {
+					headers["Anthropic-Beta"] = turn.betas
+				}
+				reasoningAutoRequest(t, env, "/v1/messages", map[string]any{"model": "claude-opus-5-6", "max_tokens": 1024, "messages": turn.messages}, headers)
+			}
+			for i, request := range business.snapshot() {
+				got := gjson.GetBytes(request, "output_config.effort").Str
+				for _, sent := range gjson.GetBytes(request, "messages").Array() {
+					got += " " + sent.Get("role").Str[:1]
+					if effort := sent.Get("output_config.effort"); effort.Exists() {
+						got += ":" + effort.Str
+					}
+				}
+				if got != tc.turns[i].want {
+					t.Errorf("turn %d sent %q, want %q", i+1, got, tc.turns[i].want)
+				}
+			}
+			if judged := len(judge.snapshot()); judged != len(tc.judge) {
+				t.Errorf("decisions=%d, want %d", judged, len(tc.judge))
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 const (
 	reasoningStateLimit         = 1024
 	reasoningStateSweepInterval = time.Minute
+	claudeEffortHistoryLimit    = 256 ///< 单个会话身份记录的对话数上限；主线程与各子代理共用一个身份
 	// Replays of real traffic put reliable answers at 0.39 and above, while
 	// answers at 0.25 and below flipped between distant levels on identical
 	// input; such an answer is recorded but treated as no decision.
@@ -38,6 +40,39 @@ type reasoningState struct {
 	toolTurns    int
 	force        bool
 	lastAccess   time.Time
+	claude       map[[sha256.Size]byte]*claudeEffortHistory ///< 各对话最近发往 Claude 上游的等级，键为首条消息摘要
+}
+
+/**
+ * @brief 一段 Claude 对话已发送的顶层等级与消息级切档指令
+ * @details 顶层等级变化会使消息缓存失效，指令移位或缺失会使其后的 thinking 失效；
+ *          因此首次发送后顶层等级不再改变，每条指令固定在原位重放。
+ * @note 提交后只读，各次尝试基于它构造新值
+ */
+type claudeEffortHistory struct {
+	model    string ///< 实际上游模型；缓存与 thinking 签名不跨模型
+	base     string ///< 顶层 output_config.effort
+	switches []claudeEffortSwitch
+}
+
+/**
+ * @brief 紧跟在一条用户消息之后的切档指令
+ */
+type claudeEffortSwitch struct {
+	index  int               ///< 锚点消息下标，按清除客户端指令后、插入网关指令前的 messages 计
+	digest [sha256.Size]byte ///< 锚点消息正文摘要，用于识别被压缩或改写的历史
+	effort string
+}
+
+/**
+ * @brief 当前对 Claude 上游生效的等级
+ * @return 最后一条指令的等级，没有指令时为顶层等级
+ */
+func (h *claudeEffortHistory) effective() string {
+	if len(h.switches) > 0 {
+		return h.switches[len(h.switches)-1].effort
+	}
+	return h.base
 }
 
 type reasoningStateStore struct {
@@ -90,7 +125,9 @@ type reasoningTurn struct {
 	pendingCount int
 	toolTurns    int
 	force        bool
-	levels       []string ///< 本轮候选可判断等级；实际模型未收录时也按它裁剪
+	levels       []string             ///< 本轮候选可判断等级；实际模型未收录时也按它裁剪
+	conversation [sha256.Size]byte    ///< Claude 对话标识，即首条消息摘要
+	claude       *claudeEffortHistory ///< 本轮开始时该对话的发送记录；上次未按消息级方式发送时为 nil
 }
 
 func reasoningRank(effort string) int {
@@ -139,6 +176,20 @@ func (t *reasoningTurn) acceptSuggestion(effort string, confidence *float64) {
 		} else {
 			t.metadata.Reason = "downgrade_confirmation"
 		}
+	}
+}
+
+/**
+ * @brief 载入同一对话最近发往 Claude 上游的等级记录，并以其生效等级作为本轮起点
+ * @param state 会话判断状态
+ * @param body 客户端 Claude 请求正文
+ * @note 调用方须持有 state.mu
+ * @details 主线程与子代理共用会话身份，会话级等级可能由另一段对话写入
+ */
+func (t *reasoningTurn) resumeClaudeEffort(state *reasoningState, body []byte) {
+	t.conversation = anthropicMessageDigest(gjson.GetBytes(body, "messages.0"))
+	if t.claude = state.claude[t.conversation]; t.claude != nil {
+		t.effort = t.claude.effective()
 	}
 }
 
@@ -218,6 +269,19 @@ func (r *proxyRequestContext) commitSentReasoning(actual, mismatchReason string)
 	}
 	t.state.mu.Lock()
 	defer t.state.mu.Unlock()
+	// The record follows the wire, not the decision: the last attempt sent for
+	// this conversation wins even after an earlier attempt committed the level.
+	if applied && r.claudeEffort != nil {
+		if len(t.state.claude) >= claudeEffortHistoryLimit {
+			clear(t.state.claude)
+		}
+		if t.state.claude == nil {
+			t.state.claude = make(map[[sha256.Size]byte]*claudeEffortHistory)
+		}
+		t.state.claude[t.conversation] = r.claudeEffort
+	} else {
+		delete(t.state.claude, t.conversation)
+	}
 	if t.state.version != t.version {
 		return
 	}
@@ -386,6 +450,7 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 			state := s.reasoningStateFor(r)
 			state.mu.Lock()
 			t.effort = state.effort
+			t.resumeClaudeEffort(state, r.body)
 			state.mu.Unlock()
 			t.metadata.PreviousEffort = t.effort
 			if t.effort != "" {
@@ -400,6 +465,9 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 	state.version++
 	t := &reasoningTurn{state: state, version: state.version, effort: state.effort,
 		pending: state.pending, pendingCount: state.pendingCount, toolTurns: state.toolTurns, force: state.force, levels: levels}
+	if r.clientProtocol == protocol.Anthropic {
+		t.resumeClaudeEffort(state, r.body)
+	}
 	state.lastAccess = time.Now()
 	state.mu.Unlock()
 	t.metadata = model.ReasoningDecision{Status: "skipped", ClientEffort: r.thinkingEffort, PreviousEffort: t.effort}
@@ -412,7 +480,11 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 	user, failed := reasoningTurnInput(original, r.clientProtocol)
 	trigger := "first_turn"
 	reuse := false
-	if t.effort != "" && !t.force {
+	if t.claude != nil && !user {
+		// Claude applies a per-turn effort only from the next user input, and a
+		// top-level change mid-loop would rewrite the cached messages.
+		trigger, reuse = "tool_continuation", true
+	} else if t.effort != "" && !t.force {
 		switch {
 		case user:
 			trigger = "user_input"

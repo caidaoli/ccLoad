@@ -568,6 +568,7 @@ type proxyRequestContext struct {
 	reasoningExpected       string
 	reasoningApplied        string
 	reasoningApplyReason    string
+	claudeEffort            *claudeEffortHistory       ///< 当前尝试以消息级指令写入的 Claude 等级，发送后提交；其他写法为 nil
 	routingSession          *responsesExecutionSession // 当前 Responses execution session 的首选渠道
 	sessionAffinityKey      string                     // Anthropic/Codex 会话绑定键（令牌+会话 ID），空表示不绑定
 	sessionAffinity         sessionAffinityTarget      // 请求开始时的会话绑定，channelID=0 表示无

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 	"ccLoad/internal/protocol/cliproxy/thinking"
 	"ccLoad/internal/util"
 
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -27,13 +30,111 @@ func applyAutomaticReasoning(body []byte, r *proxyRequestContext, upstream proto
 	if effort == "" {
 		return body
 	}
-	out, err := writeReasoningEffort(body, r.clientProtocol, effort)
+	history := &claudeEffortHistory{model: actualModel, base: effort}
+	perTurn := upstream == protocol.Anthropic && anthropicClientSupportsPerTurnEffort(r, actualModel)
+	if previous := r.reasoning.claude; perTurn && previous != nil && previous.model == actualModel {
+		*history = *previous
+	}
+	out, err := writeReasoningEffort(body, r.clientProtocol, history.base)
 	if err != nil {
 		r.reasoningApplyReason = "invalid_request_body"
 		return body
 	}
+	if perTurn {
+		out = writeClaudeEffortSwitches(out, history, effort)
+		r.claudeEffort, effort = history, history.effective()
+	}
 	r.reasoningExpected = effort
 	return out
+}
+
+/**
+ * @brief 判断本次尝试能否用消息级指令切换 Claude 等级
+ * @param r 当前业务请求
+ * @param actualModel 实际路由目标
+ * @return 模型支持且客户端声明了消息级 effort beta 时为 true
+ * @details 缺少 beta 时出站清理会删除消息级 output_config，只留下上游拒收的空 system 消息。
+ */
+func anthropicClientSupportsPerTurnEffort(r *proxyRequestContext, actualModel string) bool {
+	if r.clientProtocol != protocol.Anthropic || !anthropicModelPreservesThinking(anthropicCanonicalModelName(actualModel)) {
+		return false
+	}
+	betas := normalizedAnthropicBetaHeader(r.header)
+	return strings.Contains(betas, "per-turn-control-2026-07-01") || strings.Contains(betas, "mid-conversation-output-config-2026-07-01")
+}
+
+/**
+ * @brief 原位重放已发送的切档指令，并在本轮用户输入后追加新等级
+ * @param body 已清除客户端指令并写好顶层等级的 Claude 请求
+ * @param history 本次尝试的等级记录，switches 为上次发送的指令
+ * @param effort 本轮要生效的等级
+ * @return 插入指令后的正文
+ * @note 会更新 history.switches：丢弃锚点已被改写的指令及其后各条。本轮没有用户输入时
+ *       不追加，生效等级以 history.effective 为准
+ */
+func writeClaudeEffortSwitches(body []byte, history *claudeEffortHistory, effort string) []byte {
+	messages := gjson.GetBytes(body, "messages").Array()
+	anchor := -1
+	if user, _ := anthropicTurnInput(body); user {
+		for index, message := range slices.Backward(messages) {
+			if message.Get("role").Str == "user" {
+				anchor = index
+				break
+			}
+		}
+	}
+	var kept []claudeEffortSwitch
+	for _, change := range history.switches {
+		// A resent turn is judged again, so its own switch is replaced.
+		if change.index >= len(messages) || change.index == anchor || anthropicMessageDigest(messages[change.index]) != change.digest {
+			break
+		}
+		kept = append(kept, change)
+	}
+	history.switches = kept
+	if anchor >= 0 && history.effective() != effort {
+		history.switches = append(history.switches, claudeEffortSwitch{index: anchor, digest: anthropicMessageDigest(messages[anchor]), effort: effort})
+	}
+	if len(history.switches) == 0 {
+		return body
+	}
+	var raw strings.Builder
+	raw.WriteByte('[')
+	pending := history.switches
+	for index, message := range messages {
+		if index > 0 {
+			raw.WriteByte(',')
+		}
+		raw.WriteString(message.Raw)
+		if len(pending) > 0 && pending[0].index == index {
+			raw.WriteString(`,{"role":"system","content":[],"output_config":{"effort":"` + pending[0].effort + `"}}`)
+			pending = pending[1:]
+		}
+	}
+	raw.WriteByte(']')
+	return setJSONRaw(body, "messages", raw.String())
+}
+
+/**
+ * @brief 计算 Claude 消息正文摘要，供识别同一条历史消息
+ * @param message messages 中的一条消息
+ * @return 文本与工具结果标识的摘要；忽略逐轮移动的 cache_control，单个文本块与等值字符串正文结果相同
+ */
+func anthropicMessageDigest(message gjson.Result) (digest [sha256.Size]byte) {
+	hash := sha256.New()
+	add := func(kind, value string) {
+		_, _ = fmt.Fprintf(hash, "%s:%d:%s", kind, len(value), value)
+	}
+	if content := message.Get("content"); content.Type == gjson.String {
+		add("text", content.Str)
+	} else {
+		content.ForEach(func(_, block gjson.Result) bool {
+			add(block.Get("type").Str, block.Get("text").Str+block.Get("tool_use_id").Str)
+			return true
+		})
+	}
+	hash.Sum(digest[:0])
+	return digest
 }
 
 /**
@@ -50,7 +151,7 @@ func automaticReasoningEffort(r *proxyRequestContext, upstream protocol.Protocol
 	if r.reasoning == nil {
 		return ""
 	}
-	r.reasoningExpected, r.reasoningApplied, r.reasoningApplyReason = "", "", ""
+	r.reasoningExpected, r.reasoningApplied, r.reasoningApplyReason, r.claudeEffort = "", "", "", nil
 	turn := r.reasoning
 	if turn.metadata.Status == "skipped" || turn.effort == "" {
 		return ""
