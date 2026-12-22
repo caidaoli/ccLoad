@@ -1468,16 +1468,17 @@ func (s *Server) applyChannelTestResultCooldown(ctx context.Context, cfg *model.
 	}
 	if success, ok := result["success"].(bool); ok && success {
 		if updatePersistedCooldown {
+			recoveredAt := time.Now()
 			if keyIndex != cooldown.NoKeyIndex {
-				if err := s.store.ResetKeyCooldown(ctx, cfg.ID, keyIndex); err != nil {
+				if err := s.cooldownManager.ClearKeyCooldown(ctx, cfg.ID, keyIndex, recoveredAt); err != nil {
 					log.Printf("[WARN] 清除Key #%d冷却状态失败: %v", keyIndex, err)
 				}
 			}
-			if err := s.store.ResetChannelCooldown(ctx, cfg.ID); err != nil {
+			if err := s.cooldownManager.ClearChannelCooldown(ctx, cfg.ID, recoveredAt); err != nil {
 				log.Printf("[WARN] 清除渠道冷却状态失败: %v", err)
 			}
 			if actualModel != "" {
-				if err := s.store.ResetModelCooldown(ctx, cfg.ID, actualModel); err != nil {
+				if err := s.cooldownManager.ClearModelCooldown(ctx, cfg.ID, actualModel, recoveredAt); err != nil {
 					log.Printf("[WARN] 清除模型 %s 冷却状态失败: %v", actualModel, err)
 				}
 			}
@@ -3745,7 +3746,7 @@ func (s *Server) applyChannelTestCapacityCooldown(
 	if testReq != nil {
 		actualModel = channelTestActualModel(result, testReq.Model)
 	}
-	s.applyAntigravityModelCapacityCooldown(ctx, cfg, keyIndex, actualModel, &fwResult{
+	s.applyAntigravityModelCapacityCooldown(ctx, cfg, keyIndex, actualModel, time.Time{}, &fwResult{
 		Status:         http.StatusServiceUnavailable,
 		UpstreamStatus: upstreamStatus,
 		Body:           errorBody,

@@ -1059,7 +1059,7 @@ func (s *Server) HandleCreateCodexPersonalAccessToken(c *gin.Context) {
 }
 
 func (s *Server) clearCodexRejectedCredentialCooldown(ctx context.Context, channelID int64) {
-	if err := s.cooldownManager.ClearChannelCooldown(ctx, channelID); err != nil {
+	if err := s.cooldownManager.ClearChannelCooldown(ctx, channelID, time.Now()); err != nil {
 		log.Printf("[WARN] 清除 Codex 失效凭据渠道冷却失败 (channel=%d): %v", channelID, err)
 	}
 	s.invalidateChannelRelatedCache(channelID)

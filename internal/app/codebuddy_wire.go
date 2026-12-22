@@ -351,10 +351,11 @@ func codeBuddyFailureRecovery(body []byte, headers http.Header, status int, now 
  * @param ctx 当前代理请求上下文。
  * @param cfg 发送请求所用的渠道及凭证。
  * @param res 上游错误响应，可能来自已提交的流。
+ * @param startedAt 本次尝试开始时间；此后渠道已恢复时忽略明确的额度重置时间。
  * @return 已按 CodeBuddy 账号额度处理且应跳过该账号时为 true。
  * @note 凭证匹配与冷却写入同一事务，避免惩罚重新登录的账号。
  */
-func (s *Server) recordCodeBuddyQuotaState(ctx context.Context, cfg *model.Config, res *fwResult) bool {
+func (s *Server) recordCodeBuddyQuotaState(ctx context.Context, cfg *model.Config, res *fwResult, startedAt time.Time) bool {
 	if !cfg.UsesCodeBuddyOAuth() || res.Status != http.StatusPaymentRequired {
 		return false
 	}
@@ -365,6 +366,9 @@ func (s *Server) recordCodeBuddyQuotaState(ctx context.Context, cfg *model.Confi
 	}
 	var duration time.Duration
 	if !until.IsZero() {
+		if s.cooldownManager.ChannelRecoveredSince(cfg.ID, startedAt) {
+			return true
+		}
 		duration = until.Sub(now)
 	}
 	s.applyOAuthCredentialCooldown(ctx, cfg.ID, "CodeBuddy", cfg.GetAuthType(), cfg.OAuthCredential, res.Status, duration, oauthCooldownCredential)

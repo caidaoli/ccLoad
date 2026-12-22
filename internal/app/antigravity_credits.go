@@ -385,9 +385,10 @@ func antigravityAttemptRetryAt(res *fwResult, now time.Time) time.Time {
  * @param cfg 本次出站凭证。
  * @param modelName 实际上游模型。
  * @param res 已归类的上游失败。
+ * @param startedAt 本次尝试开始时间；此后模型已恢复时忽略限流给出的恢复时间。
  * @return 该额度状态由提供商接管时返回 true。
  */
-func (s *Server) recordAntigravity429State(ctx context.Context, cfg *model.Config, modelName string, res *fwResult) bool {
+func (s *Server) recordAntigravity429State(ctx context.Context, cfg *model.Config, modelName string, res *fwResult, startedAt time.Time) bool {
 	if !cfg.UsesAntigravityOAuth() || res.Status != http.StatusTooManyRequests {
 		return false
 	}
@@ -399,7 +400,7 @@ func (s *Server) recordAntigravity429State(ctx context.Context, cfg *model.Confi
 		if until.IsZero() {
 			return false
 		}
-		if until.After(now) {
+		if until.After(now) && !s.cooldownManager.ModelRecoveredSince(cfg.ID, modelName, startedAt) {
 			writeCtx, cancel := cooldownWriteContext(ctx)
 			defer cancel()
 			// The cooldown store has second precision. Round up to preserve the wait.

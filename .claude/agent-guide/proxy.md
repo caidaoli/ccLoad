@@ -64,6 +64,9 @@
 - 成本限额达到 → 跳过该渠道
 - Key/模型/渠道共用指数退避:按错误类型取初始值(默认认证 5 min、服务端 2 min、超时/限流 1 min),翻倍并 30 min 封顶;上游或自定义规则给出精确 reset 截止时间时优先使用
 - **同渠道重试**(`same_channel_retries`,0–10,默认 0;`proxy_handler.go:tryChannelWithSameChannelRetries` + `proxy_error.go:applyCooldownDecision`):未提交响应的模型/渠道级故障中,仅网络错误与 5xx(596 除外)在本渠道原地再试 N 次,无间隔、每次照常写尝试日志。期间冷却只登记不落库:重试成功即丢弃,用尽或放弃时只提交最后一次尝试的冷却,不因中间失败翻倍退避。是否提交按渠道+模型的跨请求连续失败计数(`sameChannelFailureCounter`,内存态,任一成功清零)判定:超过 N 才冷却。已提交响应的中途断流(599)无法原地重试,靠客户端重发;连续不超过 N 次时不冷却,重发仍可回到本渠道。适用 `retry_other_keys_on_failure` 换 Key 回退时当前 Key 照常冷却。CSV 列 `same_channel_retries`,缺列导入保留原值
+- **恢复后的迟到失败**（`cooldown/manager.go:supersededByRecovery`，参照 CLIProxyAPI `811425bc4`）：请求发出后资源已经恢复时，忽略该请求稍后带回的明确截止时间，既不写冷却，也不升级渠道冷却；本次请求仍按原动作换 Key 或换渠道。恢复时刻按渠道、Key、模型分别记录：成功请求使用自己的开始时间，手动清除、额度重置和渠道检测成功使用当时时间，手动清除全部对该渠道所有资源生效。共用额度的任一模型恢复即视为整池恢复。新增写固定截止时间的路径必须传入 `ErrorInput.StartedAt`，绕过 `HandleError` 直接写库的先查 `ChannelRecoveredSince` / `ModelRecoveredSince`。
+  - 不受限制的结果：指数退避、按凭证核对的认证失败，以及没有开始时间的失败（渠道检测、本地 Key 耗尽）。Accio 临时冷却由实时额度查询自行校准。
+  - 恢复时刻只存在当前进程。多个实例共用 MySQL/PostgreSQL 时，一个实例的清除不能拦住另一实例上的在飞请求。检查与写库不在同一事务，恰好在两者之间完成的清除仍可能被覆盖。
 - **冷却探测规则**(`cooldown/detection.go`):渠道 `cooldown_detection_rules` 为空时继承系统设置 `global_cooldown_detection_rules`;按 rules 数组顺序(提交后重编号 0..N-1)匹配 status+正则,命名捕获组可解析精确 reset 时间。网络故障故意不进匹配器(没有可信上游错误体);规则命中但不可执行时回退内置分类器,不猜冷却时长。`EvaluateCooldownDetectionRules` 无副作用,代理链路与 admin 规则测试端点共用
   - HTTP 300 及以上的上游响应，正文正则使用 JSON 中提取的错误文案，非 JSON 则使用原始正文。
   - 显式包含当前 2xx 状态且正文正则非空的启用规则，也在公共响应入口检测成功正文；无状态或无正文的旧规则仍只处理已识别错误。JSON 提取回答文本、SSE 拼接完整事件的回答增量、纯文本直接匹配；不匹配工具参数或思考内容，出现非文本输出即停止探测。OAuth 没有 API Key 冷却目标，成功正文检测只使用模型或渠道范围规则，不将 Key 规则隐式升级为渠道冷却。

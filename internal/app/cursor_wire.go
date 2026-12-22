@@ -319,7 +319,7 @@ func (s *Server) forwardCursorAgent(
 			}
 			return result, timeoutErr
 		}
-		return s.cursorFailureResult(ctx, cfg, modelID, runErr, replayed, reqCtx.deferCursorCooldown, format), runErr
+		return s.cursorFailureResult(ctx, cfg, modelID, started, runErr, replayed, reqCtx.deferCursorCooldown, format), runErr
 	}
 	runBaseCtx := timeoutCtx.ctx
 	if debugCapture != nil {
@@ -598,7 +598,7 @@ func (s *Server) forwardCursorAgent(
 			}
 			if writeErr != nil {
 				runErr = writeErr
-				result = s.cursorFailureResult(ctx, cfg, modelID, writeErr, replayed, reqCtx.deferCursorCooldown, format)
+				result = s.cursorFailureResult(ctx, cfg, modelID, started, writeErr, replayed, reqCtx.deferCursorCooldown, format)
 				result.cursorRunReplayed = replayed
 				status, clientDisconnected = result.status, true
 			}
@@ -868,6 +868,7 @@ func cursorResponseFormat(reqCtx *proxyRequestContext) string {
  * @param ctx 当前请求上下文；公共冷却管道负责断开写入的取消链。
  * @param cfg 当前 Cursor 渠道。
  * @param modelID 实际发送给 Cursor 的模型名。
+ * @param startedAt 本次运行的开始时间；此后已恢复时忽略限流给出的恢复时间。
  * @param err Cursor Runner 返回的失败。
  * @param replayed 是否为已处理的旧工具轮；重放不续期冷却。
  * @param deferCooldown 是否由管理测试在外层统一处理持久化。
@@ -875,7 +876,7 @@ func cursorResponseFormat(reqCtx *proxyRequestContext) string {
  * @return 含代理状态、响应正文和后续路由动作的失败结果。
  * @details 缺终态的 EOF 按流中断冷却模型。仅临时限流使用 SDK 结构化恢复时间；用量上限按现有指数退避。
  */
-func (s *Server) cursorFailureResult(ctx context.Context, cfg *model.Config, modelID string, err error, replayed, deferCooldown bool, format string) *proxyResult {
+func (s *Server) cursorFailureResult(ctx context.Context, cfg *model.Config, modelID string, startedAt time.Time, err error, replayed, deferCooldown bool, format string) *proxyResult {
 	now := time.Now()
 	retryAt, rateLimited := cursorauth.RateLimitRetryTime(err, now)
 	status, action, skipped := http.StatusBadGateway, cooldown.ActionRetryChannel, false
@@ -912,6 +913,7 @@ func (s *Server) cursorFailureResult(ctx context.Context, cfg *model.Config, mod
 		return result
 	}
 	in := cooldownInputForModel(httpErrorInputFromParts(cfg.ID, cooldown.NoKeyIndex, status, result.body, nil), modelID)
+	in.StartedAt = startedAt
 	in.ModelScoped = true
 	if !retryAt.IsZero() {
 		// 持久化以 Unix 秒记录截止时间，向上取整以免提前重试。

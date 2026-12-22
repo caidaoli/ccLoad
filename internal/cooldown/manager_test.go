@@ -978,7 +978,7 @@ func TestClearChannelCooldown(t *testing.T) {
 	}
 
 	// 清除冷却
-	err := manager.ClearChannelCooldown(ctx, cfg.ID)
+	err := manager.ClearChannelCooldown(ctx, cfg.ID, time.Now())
 	if err != nil {
 		t.Fatalf("ClearChannelCooldown failed: %v", err)
 	}
@@ -1030,7 +1030,7 @@ func TestClearKeyCooldown(t *testing.T) {
 	}
 
 	// 清除冷却
-	err := manager.ClearKeyCooldown(ctx, cfg.ID, 0)
+	err := manager.ClearKeyCooldown(ctx, cfg.ID, 0, time.Now())
 	if err != nil {
 		t.Fatalf("ClearKeyCooldown failed: %v", err)
 	}
@@ -2284,6 +2284,91 @@ func TestHandleError_Ordinary429RetryAfterWithoutKeyPreservesBackoff(t *testing.
 			until, exists := getModelCooldownUntil(ctx, store, cfg.ID, "model-a")
 			if !exists || until.Before(before.Add(9*time.Second)) || until.After(time.Now().Add(10*time.Second)) {
 				t.Fatalf("minimum backoff deadline=%v, want 10s", until)
+			}
+		})
+	}
+}
+
+func TestHandleErrorIgnoresFixedCooldownFromBeforeRecovery(t *testing.T) {
+	ctx := context.Background()
+	started := time.Now().Add(-time.Minute)
+	recovered := started.Add(30 * time.Second)
+	until := time.Now().Add(time.Hour)
+	model429 := ErrorInput{KeyIndex: NoKeyIndex, Model: "a", StatusCode: 429, ModelScoped: true, ModelCooldownUntil: until}
+	shared429 := model429
+	shared429.SharedQuotaModels = []string{"a", "b"}
+	keyFallback := model429
+	keyFallback.KeyIndex = 0
+	keyFallback.StatusCode = 503
+	channelLimit := ErrorInput{KeyIndex: 0, Model: "a", StatusCode: 503, ConfiguredDetection: &DetectionEvaluation{
+		Actionable: true, Scope: model.CooldownScopeChannel, CooldownUntil: until,
+	}}
+
+	tests := []struct {
+		name     string
+		in       ErrorInput
+		recover  func(*Manager, int64) error
+		fallback bool
+		want     Action
+		wantCool bool
+	}{
+		{name: "model recovered", in: model429, want: ActionRetryModel,
+			recover: func(m *Manager, id int64) error { return m.ClearModelCooldown(ctx, id, "a", recovered) }},
+		{name: "another model recovered", in: model429, want: ActionRetryModel, wantCool: true,
+			recover: func(m *Manager, id int64) error { return m.ClearModelCooldown(ctx, id, "b", recovered) }},
+		{name: "shared pool recovered through sibling", in: shared429, want: ActionRetryModel,
+			recover: func(m *Manager, id int64) error { return m.ClearModelCooldown(ctx, id, "b", recovered) }},
+		{name: "recovery predates request", in: model429, want: ActionRetryModel, wantCool: true,
+			recover: func(m *Manager, id int64) error { return m.ClearModelCooldown(ctx, id, "a", started.Add(-time.Second)) }},
+		{name: "channel recovered", in: channelLimit, want: ActionRetryChannel,
+			recover: func(m *Manager, id int64) error { return m.ClearChannelCooldown(ctx, id, recovered) }},
+		{name: "everything cleared", in: channelLimit, want: ActionRetryChannel,
+			recover: func(m *Manager, id int64) error { return m.ClearAllCooldowns(ctx, id) }},
+		{name: "key fallback after key recovered", in: keyFallback, fallback: true, want: ActionRetryKey,
+			recover: func(m *Manager, id int64) error { return m.ClearKeyCooldown(ctx, id, 0, recovered) }},
+		{name: "exponential backoff still applies", in: ErrorInput{KeyIndex: NoKeyIndex, Model: "a", StatusCode: 503},
+			want: ActionRetryModel, wantCool: true,
+			recover: func(m *Manager, id int64) error { return m.ClearAllCooldowns(ctx, id) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, cleanup := setupTestStore(t)
+			defer cleanup()
+			manager := NewManager(store)
+			cfg := createTestChannel(t, store, "late-result")
+			if err := store.CreateAPIKeysBatch(ctx, []*model.APIKey{
+				{ChannelID: cfg.ID, KeyIndex: 0, APIKey: "sk-0"}, {ChannelID: cfg.ID, KeyIndex: 1, APIKey: "sk-1"},
+			}); err != nil {
+				t.Fatalf("CreateAPIKeysBatch: %v", err)
+			}
+			if err := tt.recover(manager, cfg.ID); err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			in := tt.in
+			in.ChannelID, in.StartedAt = cfg.ID, started
+			handle := manager.HandleError
+			if tt.fallback {
+				handle = manager.HandleErrorWithKeyFallback
+			}
+			if got := handle(ctx, in); got != tt.want {
+				t.Fatalf("action=%v, want %v", got, tt.want)
+			}
+
+			current, err := store.GetConfig(ctx, cfg.ID)
+			if err != nil {
+				t.Fatalf("GetConfig: %v", err)
+			}
+			key, err := store.GetAPIKey(ctx, cfg.ID, 0)
+			if err != nil {
+				t.Fatalf("GetAPIKey: %v", err)
+			}
+			models, err := store.GetAllModelCooldowns(ctx)
+			if err != nil {
+				t.Fatalf("GetAllModelCooldowns: %v", err)
+			}
+			now := time.Now()
+			if cooled := current.IsCoolingDown(now) || key.IsCoolingDown(now) || len(models[cfg.ID]) > 0; cooled != tt.wantCool {
+				t.Fatalf("cooled=%v, want %v (channel=%d key=%d models=%v)", cooled, tt.wantCool, current.CooldownUntil, key.CooldownUntil, models[cfg.ID])
 			}
 		})
 	}

@@ -26520,3 +26520,122 @@ func TestProxy_AntigravityAICodeDefersCloudCodeCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestProxy_LateRateLimitDoesNotRestoreClearedCooldown(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		before   string // 迟到请求之前发出的成功请求，在其失败前完成
+		after    string // 迟到请求之后发出的成功请求，在其失败前完成
+		clear    bool   // 迟到请求在途时由管理员清除冷却
+		wantCool bool
+	}{
+		{name: "admin clear while in flight", clear: true},
+		{name: "newer request already succeeded", after: "newer"},
+		{name: "only an older request succeeded", before: "older", wantCool: true},
+		{name: "nothing recovered", wantCool: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			arrived := map[string]chan struct{}{}
+			release := map[string]chan struct{}{}
+			for _, name := range []string{"older", "late", "newer"} {
+				arrived[name], release[name] = make(chan struct{}), make(chan struct{})
+			}
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				name := gjson.GetBytes(body, "messages.0.content").String()
+				if gate, ok := arrived[name]; ok {
+					close(gate)
+					<-release[name]
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if name == "older" || name == "newer" {
+					_, _ = io.WriteString(w, `{"id":"c1","object":"chat.completion","model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+					return
+				}
+				w.Header().Set("Retry-After", "3600")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"message":"rate limited","type":"rate_limit_error"}}`)
+			}))
+			defer upstream.Close()
+			env := setupProxyTestEnv(t, []testChannel{{name: "only", upstreamProtocol: "openai", models: "test-model", apiKey: "sk-late"}}, map[int]string{0: upstream.URL})
+			ctx := context.Background()
+			configs, err := env.store.ListConfigs(ctx)
+			if err != nil {
+				t.Fatalf("ListConfigs: %v", err)
+			}
+			channelID := configs[0].ID
+
+			send := func(name string) <-chan int {
+				done := make(chan int, 1)
+				go func() {
+					done <- doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+						"model": "test-model", "messages": []any{map[string]any{"role": "user", "content": name}},
+					}, nil).Code
+				}()
+				if gate, ok := arrived[name]; ok {
+					<-gate
+				}
+				return done
+			}
+			finish := func(name string, done <-chan int, want int) {
+				t.Helper()
+				close(release[name])
+				if got := <-done; got != want {
+					t.Fatalf("%s status=%d, want %d", name, got, want)
+				}
+			}
+			cooled := func() bool {
+				t.Helper()
+				cfg, err := env.store.GetConfig(ctx, channelID)
+				if err != nil {
+					t.Fatalf("GetConfig: %v", err)
+				}
+				keys, err := env.store.GetAPIKeys(ctx, channelID)
+				if err != nil {
+					t.Fatalf("GetAPIKeys: %v", err)
+				}
+				now := time.Now()
+				if channel, key := cfg.IsCoolingDown(now), keys[0].IsCoolingDown(now); channel != key {
+					t.Fatalf("channel cooling=%v, key cooling=%v; want both to agree", channel, key)
+				}
+				return cfg.IsCoolingDown(now)
+			}
+
+			var older, newer <-chan int
+			if tt.before != "" {
+				older = send(tt.before)
+			}
+			late := send("late")
+			if tt.before != "" {
+				finish(tt.before, older, http.StatusOK)
+			}
+			if tt.after != "" {
+				newer = send(tt.after)
+				finish(tt.after, newer, http.StatusOK)
+			}
+			if tt.clear {
+				c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/batch-clear-cooldowns", map[string]any{"channel_ids": []int64{channelID}}))
+				env.server.HandleBatchClearCooldowns(c)
+				if w.Code != http.StatusOK {
+					t.Fatalf("clear cooldowns: %d %s", w.Code, w.Body)
+				}
+			}
+			finish("late", late, http.StatusTooManyRequests)
+			if got := cooled(); got != tt.wantCool {
+				t.Fatalf("cooling after late 429 = %v, want %v", got, tt.wantCool)
+			}
+			if tt.wantCool {
+				return
+			}
+			if status := <-send("fresh"); status != http.StatusTooManyRequests {
+				t.Fatalf("fresh status=%d, want 429", status)
+			}
+			if !cooled() {
+				t.Fatal("a 429 for a request sent after recovery must cool the channel")
+			}
+		})
+	}
+}

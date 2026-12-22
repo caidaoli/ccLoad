@@ -4373,7 +4373,7 @@ func (s *Server) forwardAttempt(
 		isAntigravityModelCapacityExhausted(res.Status, res.Body)
 	if modelCapacityRateLimited {
 		if antigravityCapacityRetries == 0 {
-			s.applyAntigravityModelCapacityCooldown(ctx, cfg, keyIndex, actualModel, res)
+			s.applyAntigravityModelCapacityCooldown(ctx, cfg, keyIndex, actualModel, reqCtx.attemptStartTime, res)
 		}
 		// 保留 UpstreamStatus=503 供诊断和自定义规则使用；网关侧按模型容量限流处理。
 		res.Status = http.StatusTooManyRequests
@@ -4457,14 +4457,15 @@ func (s *Server) forwardAttempt(
 			if cfg.UsesCodeBuddyOAuth() && (rateLimit.Status == http.StatusTooManyRequests || rateLimit.Status == http.StatusServiceUnavailable) {
 				codeBuddyModelLimit, _ = codeBuddyFailureRecovery(rateLimit.Body, rateLimit.Header, rateLimit.Status, time.Now())
 			}
-			if !s.recordCodeBuddyQuotaState(ctx, cfg, &rateLimit) &&
+			if !s.recordCodeBuddyQuotaState(ctx, cfg, &rateLimit, reqCtx.attemptStartTime) &&
 				(codeBuddyModelLimit || rateLimit.Status == http.StatusTooManyRequests) &&
-				!s.recordAntigravity429State(ctx, cfg, actualModel, &rateLimit) {
+				!s.recordAntigravity429State(ctx, cfg, actualModel, &rateLimit, reqCtx.attemptStartTime) {
 				cooldownModel := actualModel
 				if cfg.UsesZAIOAuth() && res.zaiTrial {
 					cooldownModel = zaiTrialModelKey(actualModel)
 				}
 				input := cooldownInputForModel(httpErrorInput(cfg.ID, keyIndex, &rateLimit), cooldownModel)
+				input.StartedAt = reqCtx.attemptStartTime
 				var until time.Time
 				if cfg.UsesZAIOAuth() && isZAITrialModel(cooldownModel) {
 					until = s.evaluateZAITrialCooldown(cfg, input).Until

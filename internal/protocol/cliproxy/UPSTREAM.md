@@ -141,8 +141,8 @@ Antigravity is the first eligible provider adapter:
 ## Runtime review
 
 The official `v8.1.32..v8.1.35` interval contains 23 non-merge commits. Three
-only change README sponsor content. Of 20 runtime commits, three were ported,
-14 were inapplicable and three are outstanding. None were covered or rejected.
+only change README sponsor content. Of 20 runtime commits, four were ported,
+14 were inapplicable and two are outstanding. None were covered or rejected.
 
 ### Ported
 
@@ -155,11 +155,14 @@ only change README sponsor content. Of 20 runtime commits, three were ported,
 - `d13d5ee17` reads quota resets and `model_cooldown` from `response.error` in
   `internal/util/classifier.go:parseStructuredQuotaError`. Its duplex 1012
   replay does not apply.
+- `811425bc4` ignores late results from attempts that started before a
+  recovery. `internal/cooldown/manager.go` keeps the recovery times in process
+  memory and compares them with the attempt start time. Only cooldowns with an
+  explicit deadline are fenced. Exponential backoff, credential rejections and
+  late successes keep their previous behavior.
 
 ### Outstanding
 
-- `811425bc4` ignores late results from attempts that started before a
-  recovery. ccLoad can still restore a cleared cooldown from such a result.
 - `0545bd09a` and `f43c96fd6` translate Responses SDK Persistent requests and
   hosted `clock` tools for Codex OAuth. ccLoad has no such translation.
 

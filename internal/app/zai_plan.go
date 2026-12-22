@@ -195,7 +195,7 @@ func (s *Server) evaluateZAITrialCooldown(cfg *model.Config, in cooldown.ErrorIn
  * @param cfg 实际发送时的渠道及凭证快照。
  * @param in 真实体验失败，网络失败不解释为额度耗尽。
  * @return 后续路由动作；写入失败或旧认证错误不改变原有故障转移。
- * @return 冷却策略接受该失败时为 true；客户端错误、取消、凭证无效或过期认证错误为 false。
+ * @return 冷却策略接受该失败时为 true；客户端错误、取消、凭证无效、过期认证错误或恢复前请求的迟到结果为 false。
  * @note 同账号重复渠道共享一个窗口；CAS 防止旧账号结果污染新账号，付费资格独立。
  */
 func (s *Server) applyZAITrialCooldown(ctx context.Context, cfg *model.Config, in cooldown.ErrorInput) (cooldown.Action, bool) {
@@ -222,6 +222,9 @@ func (s *Server) applyZAITrialCooldown(ctx context.Context, cfg *model.Config, i
 			return d.Action, true
 		}
 		return cooldown.ActionRetryModel, true
+	}
+	if !d.Until.IsZero() && s.cooldownManager.ModelRecoveredSince(cfg.ID, d.Model, in.StartedAt) {
+		return cooldown.ActionRetryModel, false
 	}
 	s.zaiPlans.quotaMu.Lock()
 	defer s.zaiPlans.quotaMu.Unlock()

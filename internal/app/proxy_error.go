@@ -182,6 +182,7 @@ func (s *Server) canTryAnotherURL(ctx context.Context, cfg *model.Config, in coo
  * @param cfg 实际出站渠道配置。
  * @param keyIndex 当前 Key 索引。
  * @param actualModel 实际上游模型。
+ * @param startedAt 本次尝试开始时间；零值不检查此后是否已恢复。
  * @param res 已确认的容量错误。
  */
 func (s *Server) applyAntigravityModelCapacityCooldown(
@@ -189,6 +190,7 @@ func (s *Server) applyAntigravityModelCapacityCooldown(
 	cfg *model.Config,
 	keyIndex int,
 	actualModel string,
+	startedAt time.Time,
 	res *fwResult,
 ) {
 	cooldownCtx, cancel := cooldownWriteContext(ctx)
@@ -199,6 +201,7 @@ func (s *Server) applyAntigravityModelCapacityCooldown(
 	// server-error policy starts at two minutes. Bypass channel rules here: this
 	// exact error must never cool a Key, URL, or unrelated model.
 	in := cooldownInputForModel(httpErrorInput(cfg.ID, keyIndex, res), actualModel)
+	in.StartedAt = startedAt
 	setAntigravityCapacityRetryHint(&in)
 	in.ChannelModels = s.channelModelCooldownKeys(cfg)
 	s.cooldownManager.HandleError(cooldownCtx, in)
@@ -886,17 +889,18 @@ func (s *Server) updateTokenStatsAsync(tokenHash string, costMultiplier float64,
  * @param cfg 实际成功渠道。
  * @param keyIndex 实际成功的 Key 索引；NoKeyIndex 表示只有渠道凭证。
  * @param actualModel 实际成功的上游模型；为空时没有模型冷却需要清理。
+ * @param startedAt 成功请求的开始时间；更早发出的请求不能再按旧结果重新冷却这些资源。
  * @note 清除失败按各自计数记录，相关缓存始终失效。
  */
-func (s *Server) clearSuccessfulRouteCooldowns(ctx context.Context, cfg *model.Config, keyIndex int, actualModel string) {
-	if err := s.cooldownManager.ClearChannelCooldown(ctx, cfg.ID); err != nil {
+func (s *Server) clearSuccessfulRouteCooldowns(ctx context.Context, cfg *model.Config, keyIndex int, actualModel string, startedAt time.Time) {
+	if err := s.cooldownManager.ClearChannelCooldown(ctx, cfg.ID, startedAt); err != nil {
 		count := cooldownClearChannelFailCount.Add(1)
 		if count%100 == 1 {
 			log.Printf("[WARN] ClearChannelCooldown 失败 (累计: %d): channel_id=%d err=%v", count, cfg.ID, err)
 		}
 	}
 	if keyIndex != cooldown.NoKeyIndex {
-		if err := s.cooldownManager.ClearKeyCooldown(ctx, cfg.ID, keyIndex); err != nil {
+		if err := s.cooldownManager.ClearKeyCooldown(ctx, cfg.ID, keyIndex, startedAt); err != nil {
 			count := cooldownClearKeyFailCount.Add(1)
 			if count%100 == 1 {
 				log.Printf("[WARN] ClearKeyCooldown 失败 (累计: %d): channel_id=%d key_index=%d err=%v", count, cfg.ID, keyIndex, err)
@@ -904,7 +908,7 @@ func (s *Server) clearSuccessfulRouteCooldowns(ctx context.Context, cfg *model.C
 		}
 	}
 	if actualModel != "" {
-		if err := s.cooldownManager.ClearModelCooldown(ctx, cfg.ID, actualModel); err != nil {
+		if err := s.cooldownManager.ClearModelCooldown(ctx, cfg.ID, actualModel, startedAt); err != nil {
 			count := cooldownClearModelFailCount.Add(1)
 			if count%100 == 1 {
 				log.Printf("[WARN] ClearModelCooldown 失败 (累计: %d): channel_id=%d model=%s err=%v",
@@ -946,7 +950,7 @@ func (s *Server) handleProxySuccess(
 		s.recoverZAITrialCooldown(cooldownCtx, cfg, actualModel, res.zaiTrialStarted)
 	}
 	if !cfg.AntigravityCredits && !reqCtx.countTokens() && (!cfg.UsesZAIOAuth() || !res.zaiTrial) {
-		s.clearSuccessfulRouteCooldowns(cooldownCtx, cfg, keyIndex, actualModel)
+		s.clearSuccessfulRouteCooldowns(cooldownCtx, cfg, keyIndex, actualModel, reqCtx.attemptStartTime)
 	}
 	if cfg.SameChannelRetries > 0 {
 		s.sameChannelFailures.reset(sameChannelFailureKey{channelID: cfg.ID, model: actualModel})
@@ -1006,6 +1010,7 @@ func (s *Server) handleStreamingErrorNoRetry(
 ) (*proxyResult, cooldown.Action) {
 	tosRejected := s.disableAntigravityTOSCredential(ctx, cfg, res)
 	input := cooldownInputForModel(httpErrorInput(cfg.ID, keyIndex, res), actualModel)
+	input.StartedAt = reqCtx.attemptStartTime
 	if cfg.UsesZAIOAuth() && res.zaiTrial {
 		input.Model = zaiTrialModelKey(actualModel)
 	}
@@ -1029,7 +1034,7 @@ func (s *Server) handleStreamingErrorNoRetry(
 			} else {
 				_ = s.applyCooldownDecision(ctx, cfg, input)
 			}
-		} else if !s.recordCodeBuddyQuotaState(ctx, cfg, res) && !s.recordAntigravity429State(ctx, cfg, actualModel, res) {
+		} else if !s.recordCodeBuddyQuotaState(ctx, cfg, res, reqCtx.attemptStartTime) && !s.recordAntigravity429State(ctx, cfg, actualModel, res, reqCtx.attemptStartTime) {
 			_ = s.applyCooldownDecision(ctx, cfg, input)
 		}
 	}
@@ -1145,6 +1150,7 @@ func (s *Server) handleProxyErrorResponse(
 		return countTokensUpstreamErrorResult(cfg, res, duration)
 	}
 	input := cooldownInputForModel(httpErrorInput(cfg.ID, keyIndex, res), actualModel)
+	input.StartedAt = reqCtx.attemptStartTime
 	if cfg.UsesZAIOAuth() && res.zaiTrial {
 		input.Model = zaiTrialModelKey(actualModel)
 	}
@@ -1210,11 +1216,11 @@ func (s *Server) handleProxyErrorResponse(
 		failure.nextAction = action
 		return failure, action
 	}
-	if s.recordCodeBuddyQuotaState(ctx, cfg, res) {
+	if s.recordCodeBuddyQuotaState(ctx, cfg, res, reqCtx.attemptStartTime) {
 		failure.nextAction = cooldown.ActionSkipChannel
 		return failure, cooldown.ActionSkipChannel
 	}
-	if s.recordAntigravity429State(ctx, cfg, actualModel, res) {
+	if s.recordAntigravity429State(ctx, cfg, actualModel, res, reqCtx.attemptStartTime) {
 		failure.nextAction = cooldown.ActionRetryChannel
 		return failure, cooldown.ActionRetryChannel
 	}

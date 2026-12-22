@@ -346,7 +346,7 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 				}
 				start := time.Now()
 				current, callErr := s.callSystemOne(attemptCtx, channel, apiKey, url.url, row, transcript, levels, cfg.PromptTemplate, cfg.CustomPrompt)
-				action, retryURL := s.routeAfterReasoningAttempt(attemptCtx, channel, keyIndex, &current, callErr, len(urls) > 1, i+1 < len(urls))
+				action, retryURL := s.routeAfterReasoningAttempt(attemptCtx, channel, keyIndex, start, &current, callErr, len(urls) > 1, i+1 < len(urls))
 				if ctxErr := attemptCtx.Err(); ctxErr != nil {
 					// Cooldown and recovery writes also consume the decision budget.
 					current.setContextFailure(ctxErr)
@@ -389,6 +389,7 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
  * @param ctx 判定预算，取消后停止尝试且不处罚上游。
  * @param cfg 当前渠道。
  * @param keyIndex 本次使用的 Key。
+ * @param startedAt 本次出站尝试的起始时间，用于区分恢复前后的结果。
  * @param result 记录用于日志的有效状态和失败原因。
  * @param err 原生调用或上下文的失败原因，成功时为 nil。
  * @param multiURL 本渠道本次可尝试多个地址。
@@ -396,12 +397,12 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
  * @return 下一步的路由动作。
  * @return 应用相同 Key 尝试下个地址时为 true。
  */
-func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Config, keyIndex int, result *reasoningCallResult, err error, multiURL, hasNextURL bool) (cooldown.Action, bool) {
+func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Config, keyIndex int, startedAt time.Time, result *reasoningCallResult, err error, multiURL, hasNextURL bool) (cooldown.Action, bool) {
 	if ctx.Err() != nil {
 		return cooldown.ActionReturnClient, false
 	}
 	if err == nil {
-		s.clearSuccessfulRouteCooldowns(ctx, cfg, keyIndex, result.actualModel)
+		s.clearSuccessfulRouteCooldowns(ctx, cfg, keyIndex, result.actualModel, startedAt)
 		if cfg.SameChannelRetries > 0 {
 			s.sameChannelFailures.reset(sameChannelFailureKey{channelID: cfg.ID, model: result.actualModel})
 		}
@@ -446,6 +447,7 @@ func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Conf
 			result.reason = "upstream_error"
 		}
 		in = httpErrorInputFromParts(cfg.ID, keyIndex, result.status, result.responseBody, result.responseHeader)
+		in.StartedAt = startedAt
 		in.UpstreamStatusCode = result.upstreamStatus
 		in.ConfiguredDetection = result.configuredDetection
 	}

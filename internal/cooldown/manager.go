@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ccLoad/internal/model"
@@ -35,10 +37,11 @@ const NoKeyIndex = -1
  */
 type ErrorInput struct {
 	ChannelID          int64
-	Model              string   ///< 实际发送给上游的模型名，调用方已去除首尾空白
-	ChannelModels      []string ///< 该渠道可实际发送的模型键（已去空白、去重、非空），用于判断模型资源是否全部冷却
-	SharedQuotaModels  []string ///< 上游确认共用耗尽额度的模型，含本次实际模型。
-	ChannelKeyCount    int      ///< 渠道快照中的启用 Key 数，包含正在冷却的 Key。
+	StartedAt          time.Time ///< 本次尝试开始时间；此后资源已恢复时忽略带明确截止时间的冷却，零值不检查。
+	Model              string    ///< 实际发送给上游的模型名，调用方已去除首尾空白
+	ChannelModels      []string  ///< 该渠道可实际发送的模型键（已去空白、去重、非空），用于判断模型资源是否全部冷却
+	SharedQuotaModels  []string  ///< 上游确认共用耗尽额度的模型，含本次实际模型。
+	ChannelKeyCount    int       ///< 渠道快照中的启用 Key 数，包含正在冷却的 Key。
 	KeyIndex           int
 	StatusCode         int
 	UpstreamStatusCode int  // 原始上游 HTTP 状态码；0 表示与 StatusCode 相同
@@ -60,6 +63,34 @@ type ErrorInput struct {
 // 遵循SRP原则：专注于冷却决策和执行
 type Manager struct {
 	store storage.Store
+
+	recoveryMu sync.Mutex
+	recoveries map[recoveryTarget]time.Time ///< 各资源最近一次恢复的时刻，早于它发出的请求已不能反映当前状态。
+}
+
+/**
+ * @brief 恢复时刻所属的资源范围
+ */
+type recoveryScope uint8
+
+/**
+ * @brief 区分整个渠道的手动清除与单个资源的恢复
+ */
+const (
+	recoveryScopeAll     recoveryScope = iota ///< 渠道、Key 和模型冷却一并清除。
+	recoveryScopeChannel                      ///< 只恢复渠道冷却。
+	recoveryScopeKey                          ///< 只恢复指定 Key。
+	recoveryScopeModel                        ///< 只恢复指定的实际上游模型。
+)
+
+/**
+ * @brief 恢复时刻的索引，未使用的字段保持零值
+ */
+type recoveryTarget struct {
+	channelID int64
+	scope     recoveryScope
+	keyIndex  int
+	model     string
 }
 
 /**
@@ -122,7 +153,104 @@ func (m *Manager) Evaluate(in ErrorInput) Decision {
  * @return 冷却管理器。
  */
 func NewManager(store storage.Store) *Manager {
-	return &Manager{store: store}
+	return &Manager{store: store, recoveries: make(map[recoveryTarget]time.Time)}
+}
+
+/**
+ * @brief 登记资源恢复，使更早发出的请求不能再按旧结果冷却它
+ * @param target 已恢复的资源
+ * @param at 恢复时刻；早于已登记时刻时不回退
+ * @note 并发安全；只保存在当前进程，在飞请求不会跨进程存活。
+ */
+func (m *Manager) markRecovered(target recoveryTarget, at time.Time) {
+	m.recoveryMu.Lock()
+	defer m.recoveryMu.Unlock()
+	if at.After(m.recoveries[target]) {
+		m.recoveries[target] = at
+	}
+}
+
+/**
+ * @brief 判断请求发出后其目标资源是否已经恢复
+ * @param channelID 目标渠道
+ * @param startedAt 请求开始时间；零值表示未知，始终返回 false
+ * @param target 本次将被冷却的资源
+ * @return 渠道被整体清除或目标在请求发出后恢复时为 true
+ * @note 并发安全。
+ */
+func (m *Manager) recoveredSince(channelID int64, startedAt time.Time, target recoveryTarget) bool {
+	if startedAt.IsZero() {
+		return false
+	}
+	m.recoveryMu.Lock()
+	defer m.recoveryMu.Unlock()
+	return m.recoveries[recoveryTarget{channelID: channelID}].After(startedAt) || m.recoveries[target].After(startedAt)
+}
+
+/**
+ * @brief 判断请求发出后渠道冷却是否已恢复，供直接写渠道冷却的调用方忽略迟到结果
+ * @param channelID 目标渠道
+ * @param startedAt 请求开始时间；零值始终返回 false
+ * @return 渠道在请求发出后恢复时为 true
+ */
+func (m *Manager) ChannelRecoveredSince(channelID int64, startedAt time.Time) bool {
+	return m.recoveredSince(channelID, startedAt, recoveryTarget{channelID: channelID, scope: recoveryScopeChannel})
+}
+
+/**
+ * @brief 判断请求发出后模型是否已恢复，供直接写模型冷却的调用方忽略迟到结果
+ * @param channelID 目标渠道
+ * @param model 实际上游模型
+ * @param startedAt 请求开始时间；零值始终返回 false
+ * @return 模型在请求发出后恢复时为 true
+ */
+func (m *Manager) ModelRecoveredSince(channelID int64, model string, startedAt time.Time) bool {
+	return m.recoveredSince(channelID, startedAt, recoveryTarget{channelID: channelID, scope: recoveryScopeModel, model: model})
+}
+
+/**
+ * @brief 判断带明确截止时间的冷却是否来自目标资源恢复之前的请求
+ * @param in 上游失败及其尝试开始时间
+ * @param decision 已完成分类的冷却决策
+ * @return 冷却已过时、不应写入时为 true；指数退避的冷却始终为 false
+ * @details 只检查明确截止时间：它可能长达数天，而指数退避很短且随下次成功清除。
+ */
+func (m *Manager) supersededByRecovery(in ErrorInput, decision cooldownDecision) bool {
+	channelID := in.ChannelID
+	var superseded bool
+	switch {
+	case decision.action == ActionRetryKey && in.KeyIndex != NoKeyIndex && decision.hasKeyCooldownUntil:
+		superseded = m.keyRecoveredSince(in)
+	case decision.action == ActionRetryModel && decision.model != "" && decision.hasModelCooldownUntil:
+		// 共用额度的任一模型已恢复，就说明整个额度池已可用。
+		superseded = m.ModelRecoveredSince(channelID, decision.model, in.StartedAt) ||
+			slices.ContainsFunc(decision.sharedQuotaModels, func(name string) bool {
+				return m.ModelRecoveredSince(channelID, name, in.StartedAt)
+			})
+	case decision.action == ActionRetryChannel && decision.hasChannelCooldownUntil:
+		superseded = m.ChannelRecoveredSince(channelID, in.StartedAt)
+	}
+	if superseded {
+		logSupersededCooldown(in)
+	}
+	return superseded
+}
+
+/**
+ * @brief 判断请求发出后其使用的 Key 是否已恢复
+ * @param in 上游失败及其尝试开始时间
+ * @return Key 在请求发出后恢复时为 true
+ */
+func (m *Manager) keyRecoveredSince(in ErrorInput) bool {
+	return m.recoveredSince(in.ChannelID, in.StartedAt, recoveryTarget{channelID: in.ChannelID, scope: recoveryScopeKey, keyIndex: in.KeyIndex})
+}
+
+/**
+ * @brief 记录被忽略的迟到冷却
+ * @param in 上游失败
+ */
+func logSupersededCooldown(in ErrorInput) {
+	log.Printf("[COOLDOWN] 忽略恢复前请求的迟到失败: 渠道=%d Key=%d 模型=%s status=%d", in.ChannelID, in.KeyIndex, in.Model, in.StatusCode)
 }
 
 /**
@@ -373,6 +501,9 @@ func canFallbackToOtherKey(in ErrorInput, decision cooldownDecision) bool {
 }
 
 func (m *Manager) handleErrorDecision(ctx context.Context, in ErrorInput, decision cooldownDecision) Action {
+	if m.supersededByRecovery(in, decision) {
+		return decision.action
+	}
 	channelID := in.ChannelID
 	keyIndex := in.KeyIndex
 	statusCode := in.StatusCode
@@ -487,6 +618,10 @@ func (m *Manager) handleErrorDecision(ctx context.Context, in ErrorInput, decisi
 
 func (m *Manager) handleKeyFallback(ctx context.Context, in ErrorInput, decision cooldownDecision) Action {
 	if decision.hasModelCooldownUntil {
+		if m.keyRecoveredSince(in) {
+			logSupersededCooldown(in)
+			return ActionRetryKey
+		}
 		if err := m.store.SetKeyCooldown(ctx, in.ChannelID, in.KeyIndex, decision.modelCooldownUntil); err != nil {
 			log.Printf("[WARN] 渠道故障换Key时按模型重置时间设置 Key 冷却失败 (channel=%d, key=%d, until=%v): %v",
 				in.ChannelID, in.KeyIndex, decision.modelCooldownUntil, err)
@@ -586,24 +721,51 @@ func (m *Manager) allConfiguredModelsCooldownUntil(ctx context.Context, in Error
 	return earliest, !earliest.IsZero()
 }
 
-// ClearChannelCooldown 清除渠道冷却状态
-// 简化成功后的冷却清除逻辑
-func (m *Manager) ClearChannelCooldown(ctx context.Context, channelID int64) error {
+/**
+ * @brief 清除渠道冷却，并使更早请求的明确截止时间失效
+ * @param ctx 存储写入上下文
+ * @param channelID 目标渠道
+ * @param recoveredAt 渠道确认可用的时刻：成功请求用其开始时间，手动恢复用当前时间，零值只清除冷却
+ * @return 存储写入失败时返回错误
+ */
+func (m *Manager) ClearChannelCooldown(ctx context.Context, channelID int64, recoveredAt time.Time) error {
+	m.markRecovered(recoveryTarget{channelID: channelID, scope: recoveryScopeChannel}, recoveredAt)
 	return m.store.ResetChannelCooldown(ctx, channelID)
 }
 
-// ClearAllCooldowns 清除指定渠道的渠道、Key 和模型冷却状态。
+/**
+ * @brief 手动清除渠道、Key 和模型冷却，并忽略此前发出的请求稍后带回的明确截止时间
+ * @param ctx 存储写入上下文
+ * @param channelID 目标渠道
+ * @return 存储写入失败时返回错误
+ */
 func (m *Manager) ClearAllCooldowns(ctx context.Context, channelID int64) error {
+	m.markRecovered(recoveryTarget{channelID: channelID}, time.Now())
 	return m.store.ResetAllCooldowns(ctx, channelID)
 }
 
-// ClearKeyCooldown 清除Key冷却状态
-// 简化成功后的冷却清除逻辑
-func (m *Manager) ClearKeyCooldown(ctx context.Context, channelID int64, keyIndex int) error {
+/**
+ * @brief 清除 Key 冷却，并使更早请求的明确截止时间失效
+ * @param ctx 存储写入上下文
+ * @param channelID 目标渠道
+ * @param keyIndex 已恢复的 Key 索引
+ * @param recoveredAt Key 确认可用的时刻，取值同 ClearChannelCooldown
+ * @return 存储写入失败时返回错误
+ */
+func (m *Manager) ClearKeyCooldown(ctx context.Context, channelID int64, keyIndex int, recoveredAt time.Time) error {
+	m.markRecovered(recoveryTarget{channelID: channelID, scope: recoveryScopeKey, keyIndex: keyIndex}, recoveredAt)
 	return m.store.ResetKeyCooldown(ctx, channelID, keyIndex)
 }
 
-// ClearModelCooldown 清除指定渠道的实际上游模型冷却。
-func (m *Manager) ClearModelCooldown(ctx context.Context, channelID int64, model string) error {
+/**
+ * @brief 清除实际上游模型的冷却，并使更早请求的明确截止时间失效
+ * @param ctx 存储写入上下文
+ * @param channelID 目标渠道
+ * @param model 已恢复的实际上游模型
+ * @param recoveredAt 模型确认可用的时刻，取值同 ClearChannelCooldown
+ * @return 存储写入失败时返回错误
+ */
+func (m *Manager) ClearModelCooldown(ctx context.Context, channelID int64, model string, recoveredAt time.Time) error {
+	m.markRecovered(recoveryTarget{channelID: channelID, scope: recoveryScopeModel, model: model}, recoveredAt)
 	return m.store.ResetModelCooldown(ctx, channelID, model)
 }
