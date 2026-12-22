@@ -2890,6 +2890,19 @@ func TestRestorationTracksSentMappingsAcrossExpiry(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证格式不对的占位符密钥被拒绝，而不是退回随机密钥
+ * @param t 测试上下文
+ */
+func TestNewEngineWithKeyRejectsMalformedKey(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"", "abcd", strings.Repeat("z", 64), strings.Repeat("ab", 33)} {
+		if engine, err := privacy.NewEngineWithKey(key); err == nil || engine != nil {
+			t.Errorf("NewEngineWithKey(%q) = %v, %v, want error", key, engine, err)
+		}
+	}
+}
+
 func TestEngineStatsReportsLiveDictionary(t *testing.T) {
 	e := privacy.NewEngine()
 	now := time.Now()

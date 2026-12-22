@@ -110,6 +110,22 @@ func NewEngine() *Engine {
 	return e
 }
 
+/**
+ * @brief 用持久化密钥创建引擎，使同一调用方的同一原值在重启后仍得到相同占位符
+ * @param hexKey 32 字节密钥的十六进制
+ * @return 还原字典为空的引擎，失败时为 nil
+ * @return 密钥不是 32 字节十六进制时返回错误，错误不含密钥内容
+ */
+func NewEngineWithKey(hexKey string) (*Engine, error) {
+	key, err := hex.DecodeString(hexKey)
+	if err != nil || len(key) != sha256.Size {
+		return nil, errors.New("placeholder key must be 32 hex-encoded bytes")
+	}
+	e := NewEngine()
+	copy(e.key[:], key)
+	return e, nil
+}
+
 // HasMappings reports whether scope still has unexpired reversible values.
 // It does not extend their lifetime.
 func (e *Engine) HasMappings(scope string) bool {

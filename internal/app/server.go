@@ -433,7 +433,11 @@ func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig
 	s.zaiStart.policy = util.NewCooldownPolicy(runtimeCfg.Cooldown)
 	s.reasoningAuto.Store(runtimeCfg.ReasoningAuto)
 	s.privacyPolicy.Store(runtimeCfg.PrivacyPolicy)
-	s.privacyEngine = privacy.NewEngine()
+	privacyEngine, err := privacy.NewEngineWithKey(configService.GetString(config.PrivacyPlaceholderKeySettingKey, ""))
+	if err != nil {
+		log.Fatalf("[FATAL] 无效的 %s: %v", config.PrivacyPlaceholderKeySettingKey, err)
+	}
+	s.privacyEngine = privacyEngine
 
 	// 初始化高性能缓存层（60秒TTL，避免数据库性能杀手查询）
 	s.channelCache = storage.NewChannelCache(store, 60*time.Second)

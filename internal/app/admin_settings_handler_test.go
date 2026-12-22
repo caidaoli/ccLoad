@@ -824,7 +824,7 @@ func TestAdminSettingsHandlers(t *testing.T) {
 	})
 }
 
-func TestAdminRetiredSettingsHiddenButPreserved(t *testing.T) {
+func TestAdminInternalSettingsHiddenButPreserved(t *testing.T) {
 	server, store, cleanup := setupAdminTestServer(t)
 	defer cleanup()
 	db := store.(*sqlstore.SQLStore)
@@ -839,15 +839,20 @@ func TestAdminRetiredSettingsHiddenButPreserved(t *testing.T) {
 	if err := server.configService.LoadDefaults(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	privacyKey, err := store.GetSetting(context.Background(), config.PrivacyPlaceholderKeySettingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	restartCh := make(chan struct{}, 1)
 	server.SetRestartFunc(func() { restartCh <- struct{}{} })
 
 	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/settings", nil))
 	server.AdminListSettings(c)
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "TypeSafe") {
-		t.Fatalf("list exposes retired settings: status=%d body=%s", w.Code, w.Body.String())
+	if body := w.Body.String(); w.Code != http.StatusOK || strings.Contains(body, "TypeSafe") ||
+		strings.Contains(body, privacyKey.Key) || strings.Contains(body, privacyKey.Value) {
+		t.Fatalf("list exposes internal settings: status=%d body=%s", w.Code, body)
 	}
-	for _, key := range []string{"TypeSafe_enabled", "TypeSafe_api_key"} {
+	for _, key := range []string{"TypeSafe_enabled", "TypeSafe_api_key", privacyKey.Key} {
 		c, w = newTestContext(t, newRequest(http.MethodGet, "/admin/settings/"+key, nil))
 		c.Params = gin.Params{{Key: "key", Value: key}}
 		server.AdminGetSetting(c)
@@ -867,6 +872,9 @@ func TestAdminRetiredSettingsHiddenButPreserved(t *testing.T) {
 	apiKey, err := store.GetSetting(context.Background(), "TypeSafe_api_key")
 	if err != nil || apiKey.Value != "legacy-secret" {
 		t.Fatalf("retired key row changed: %+v %v", apiKey, err)
+	}
+	if after, err := store.GetSetting(context.Background(), privacyKey.Key); err != nil || after.Value != privacyKey.Value {
+		t.Fatalf("placeholder key changed: %+v %v", after, err)
 	}
 }
 

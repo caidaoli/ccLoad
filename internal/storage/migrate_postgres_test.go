@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ccLoad/internal/config"
 	"ccLoad/internal/model"
 	sqlstore "ccLoad/internal/storage/sql"
 
@@ -329,11 +330,22 @@ func TestPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatalf("第一次迁移失败: %v", err)
 		}
+		key1, err := store1.GetSetting(t.Context(), config.PrivacyPlaceholderKeySettingKey)
+		if err != nil {
+			t.Fatalf("读取占位符密钥失败: %v", err)
+		}
 		_ = store1.Close()
 
 		store2, err := CreatePostgresStoreForTest(env.dsn)
 		if err != nil {
 			t.Fatalf("第二次迁移失败（应幂等）: %v", err)
+		}
+		key2, err := store2.GetSetting(t.Context(), config.PrivacyPlaceholderKeySettingKey)
+		if err != nil {
+			t.Fatalf("读取占位符密钥失败: %v", err)
+		}
+		if key1.Value != key2.Value {
+			t.Fatal("二次迁移更换了占位符密钥")
 		}
 		_ = store2.Close()
 		t.Log("幂等性验证通过：二次迁移成功")

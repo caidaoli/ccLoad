@@ -48,14 +48,17 @@ func isContainerManagedUpdateSetting(key string) bool {
 	return key == autoUpdateIntervalSettingKey || key == autoUpdateChannelSettingKey
 }
 
-// 已下线功能的设置：库中旧行保留不删，管理接口不再展示或写入。
-var retiredSettingKeys = map[string]bool{
-	"TypeSafe_enabled": true,
-	"TypeSafe_api_key": true,
+/**
+ * @brief 管理接口不展示也不可写的设置：已下线功能的旧行，以及仅供程序内部使用的密钥
+ */
+var internalSettingKeys = map[string]bool{
+	"TypeSafe_enabled":                     true,
+	"TypeSafe_api_key":                     true,
+	config.PrivacyPlaceholderKeySettingKey: true,
 }
 
 func isHiddenSetting(key string) bool {
-	return retiredSettingKeys[key] || isContainerManagedUpdateSetting(key)
+	return internalSettingKeys[key] || isContainerManagedUpdateSetting(key)
 }
 
 func rejectContainerManagedUpdateSetting(c *gin.Context, key string) bool {
@@ -275,7 +278,7 @@ func (s *Server) AdminBatchUpdateSettings(c *gin.Context) {
 			return
 		}
 		setting := s.configService.GetSetting(key)
-		if setting == nil || retiredSettingKeys[key] {
+		if setting == nil || internalSettingKeys[key] {
 			RespondErrorMsg(c, http.StatusBadRequest, fmt.Sprintf("unknown setting: %s", key))
 			return
 		}

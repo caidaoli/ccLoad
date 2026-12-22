@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/storage"
 
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
@@ -35,6 +37,46 @@ func privacyRequest(t *testing.T, env *proxyTestEnv, path string, body any) *htt
 	recorder := httptest.NewRecorder()
 	env.engine.ServeHTTP(recorder, req)
 	return recorder
+}
+
+/**
+ * @brief 验证同一数据库重启后占位符不变，不同数据库的占位符不同
+ * @param t 测试上下文
+ */
+func TestPrivacyPlaceholdersSurviveRestart(t *testing.T) {
+	t.Parallel()
+	policy, err := parsePrivacyPolicy(`{"enabled":true,"words":["private-project"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const raw = "open private-project"
+	mask := func(path string) string {
+		t.Helper()
+		store, err := storage.CreateSQLiteStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := newServer(NewConfigService(store), testLogBatchTimeout)
+		session := server.privacyEngine.Session("caller", policy)
+		masked, err := session.MaskText(raw)
+		if err != nil || strings.Contains(masked, "private-project") || session.RestoreText(masked) != raw {
+			t.Fatalf("mask = %q, %v", masked, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return masked
+	}
+	path := filepath.Join(t.TempDir(), "ccload.db")
+	first := mask(path)
+	if restarted := mask(path); restarted != first {
+		t.Fatalf("placeholder changed after restart: %q -> %q", first, restarted)
+	}
+	if other := mask(filepath.Join(t.TempDir(), "other.db")); other == first {
+		t.Fatalf("independent databases share placeholder %q", other)
+	}
 }
 
 /**

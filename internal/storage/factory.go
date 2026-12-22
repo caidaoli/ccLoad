@@ -118,6 +118,11 @@ func NewStore() (Store, error) {
 		}
 		log.Printf("[INFO] SQLite 首次初始化已从 %s 导入", primaryName)
 	} else {
+		if err := adoptPrimaryPrivacyKey(restoreCtx, primary, sqlite); err != nil {
+			_ = sqlite.Close()
+			_ = primary.Close()
+			return nil, fmt.Errorf("同步脱敏占位符密钥失败: %w", err)
+		}
 		log.Printf("[INFO] 保留现有 SQLite 配置；从 %s 增量导入日志", primaryName)
 		if err := syncMgr.RestoreLogsOnStartup(restoreCtx, logDays); err != nil {
 			log.Printf("[WARN] 日志导入失败: %v（历史日志可能不完整）", err)
@@ -191,6 +196,22 @@ func prepareHybridBootstrap(ctx context.Context, sqlite *sqlstore.SQLStore, file
 		return err
 	})
 	return needsImport, err
+}
+
+/**
+ * @brief 让保留下来的本地库沿用主库的脱敏占位符密钥
+ * @param ctx 数据库操作上下文
+ * @param primary 已迁移的主库
+ * @param sqlite 已迁移的本地权威库，其密钥会被覆盖
+ * @return 读取主库或写入本地库失败时返回错误
+ * @details 两库迁移时各自生成密钥；不统一的话，本地文件丢失后从主库重新导入会换掉全部占位符。
+ */
+func adoptPrimaryPrivacyKey(ctx context.Context, primary, sqlite *sqlstore.SQLStore) error {
+	setting, err := primary.GetSetting(ctx, config.PrivacyPlaceholderKeySettingKey)
+	if err != nil {
+		return err
+	}
+	return sqlite.UpdateSetting(ctx, setting.Key, setting.Value)
 }
 
 func completeHybridBootstrap(ctx context.Context, sqlite *sqlstore.SQLStore) error {

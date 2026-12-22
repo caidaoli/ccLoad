@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"ccLoad/internal/config"
 	"ccLoad/internal/model"
 	sqlstore "ccLoad/internal/storage/sql"
 )
@@ -247,6 +248,9 @@ func TestCreateSQLiteStore_MemoryInstancesAreIsolated(t *testing.T) {
 		for i, setting := range settings {
 			got, want := *setting, *defaults[i]
 			got.UpdatedAt, want.UpdatedAt = 0, 0
+			if got.Key == config.PrivacyPlaceholderKeySettingKey {
+				got.Value, want.Value = "", "" // 每个新库各自随机生成
+			}
 			if got != want {
 				t.Errorf("memory store setting = %+v, want %+v", got, want)
 			}
@@ -404,6 +408,47 @@ func TestHybridBootstrapRetriesPendingImportAndPreservesExistingDatabase(t *test
 	needsImport, err = prepareHybridBootstrap(ctx, interrupted, true)
 	if err != nil || !needsImport {
 		t.Fatalf("empty marker prepare = (%v, %v), want retry", needsImport, err)
+	}
+}
+
+/**
+ * @brief 验证保留下来的本地库改用主库的占位符密钥，重新打开后不变
+ * @param t 测试上下文
+ */
+func TestHybridExistingSQLiteAdoptsPrimaryPrivacyKey(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	open := func(path string) *sqlstore.SQLStore {
+		t.Helper()
+		store, err := createSQLiteStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	keyOf := func(store *sqlstore.SQLStore) string {
+		t.Helper()
+		setting, err := store.GetSetting(ctx, config.PrivacyPlaceholderKeySettingKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return setting.Value
+	}
+	localPath := filepath.Join(t.TempDir(), "local.db")
+	primary, local := open(filepath.Join(t.TempDir(), "primary.db")), open(localPath)
+	want := keyOf(primary)
+	if keyOf(local) == want {
+		t.Fatal("independent databases share a placeholder key")
+	}
+	if err := adoptPrimaryPrivacyKey(ctx, primary, local); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := keyOf(open(localPath)); got != want {
+		t.Fatalf("local key after reopen = %q, want primary key %q", got, want)
 	}
 }
 

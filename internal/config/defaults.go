@@ -17,6 +17,12 @@ const (
 )
 
 /**
+ * @brief 脱敏占位符密钥的系统设置键，值为 32 字节随机密钥的十六进制
+ * @note 首次建库时生成，之后不变；管理接口不展示也不可写，更换会改写历史占位符并击穿 prompt cache
+ */
+const PrivacyPlaceholderKeySettingKey = "privacy_placeholder_key"
+
+/**
  * @brief HTTP 代理请求正文共享内存预算的配置键与默认值
  */
 const (

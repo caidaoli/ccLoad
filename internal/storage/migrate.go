@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strconv"
@@ -579,6 +581,8 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		"Responses WebSocket downstream connection limit per API token (0 = use default %d)",
 		config.DefaultResponsesWebsocketMaxConnectionsPerToken,
 	)
+	var privacyKey [32]byte
+	_, _ = rand.Read(privacyKey[:]) // crypto/rand.Read 不返回错误
 	settings := []struct {
 		key, value, valueType, desc, defaultVal string
 	}{
@@ -605,6 +609,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		{"global_cooldown_detection_rules", "{}", "json", "未配置渠道专属规则时继承的全局冷却探测规则", "{}"},
 		{"model_multimodal_fallback", "{}", "json", "多模态请求(含图片/文件等非文本内容)自动改用回退模型，JSON对象格式 {\"文本模型\":\"回退模型\"}", "{}"},
 		{"privacy_redaction", "{}", "json", "隐私脱敏配置（默认关闭，保存后立即生效）", "{}"},
+		{config.PrivacyPlaceholderKeySettingKey, hex.EncodeToString(privacyKey[:]), "string", "脱敏占位符密钥（首次建库自动生成，仅供程序内部使用）", ""},
 		{"reasoning_auto", `{ "enabled": false, "decision_model": "", "business_models": [], "timeout_ms": 2000 }`, "json", "动态思考等级配置（保存后立即生效）", `{ "enabled": false, "decision_model": "", "business_models": [], "timeout_ms": 2000 }`},
 		{"model_custom_pricing", "{}", "json", "模型自定义价格覆盖（价格单位为美元/百万Token）", "{}"},
 		{"antigravity_sensitive_words", config.DefaultAntigravitySensitiveWordsJSON, "json", "Antigravity systemInstruction 和 CodeBuddy/Qoder/Accio system/developer 消息文本中统一使用 U+034F 混淆的敏感词 JSON 字符串数组", config.DefaultAntigravitySensitiveWordsJSON},

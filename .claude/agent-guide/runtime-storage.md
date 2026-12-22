@@ -42,7 +42,7 @@
 - `privacy.NewPolicy` 预编译规则。预筛选按正则语法推导必含字面量与无法跨越的分隔符，保持锚点和词边界语义。对至少 128 字节的文本，各规则共用一次扫描生成的三字节索引，仅排除必含片段缺失的候选。遇到 ſ 或 K 时额外检查可能折叠为 s 或 k 的区段，保留原文字节偏移。
 - 普通文本（含短消息）与工具 JSON 共用同一策略的两代检测缓存，合计最多 131072 段正文和 524288 个命中，只存摘要、日期、偏移、类型和匹配上下文。缓存按摘要分 16 片，各自加锁并平分容量，避免并发请求在同一把锁上串行；单段命中超过 16384 个时不缓存。工具 JSON 缓存规则和键名命中，调用方已知值独立处理。启用生日规则时，年龄判定上界跨 UTC 日期后重新检测。检测缓存和本轮 JSON 去重的摘要在 amd64 上用 BLAKE2b-256，其他架构用 SHA-256，不影响占位符的 HMAC。
 - 设置页弹窗分为基础规则（含允许名单）、自定义规则、测试预览。按命中类型共用拦截设置，失去检测来源的拦截需恢复检测或显式移除。切离预览清空输入框和结果，样例只在编辑器打开期间留在内存，切回时按最新草稿自动重跑。Esc 关闭整个编辑器并清空样例。预览调用 `POST /admin/privacy-redaction/preview`（`admin_privacy_preview.go`），以未应用草稿强制启用、用一次性 `privacy.Preview` 引擎处理≤64KiB样例，不读写线上字典、不持久化、不外发。弹窗“应用”先以空样例调用同一 preview 接口做服务端校验（RE2、匹配空串等），失败保持弹窗并显示原因。热更新键须同时维护前后端集合。
-- `internal/privacy` 的规则参考 magpie `c74b932c8288e8aa103d0a231b57f3d71bd75b6d`，来源许可证为 `LICENSE.magpie`。HMAC 占位符及还原字典按调用方 Token hash 隔离，只保存在本进程内；空身份使用请求独立引擎。占位符为进程随机密钥下的 HMAC，同一 scope 同一值及其 JSON 表示确定，原始语法片段与解码字符串即使值相同也使用不同占位符，淘汰后再出现仍得到相同占位符。字典逐值记录最近使用时间，空闲 24h 过期；总计最多 65536 个值 / 32MiB 原值与占位符，单 scope 4096 值；scope 只在持有值时存在，数量受总值数约束，不另设上限。满时按 LRU 淘汰空闲超过 1h 的值，可淘汰的不够才拒绝发送，不退回明文。重启或过期后无法还原仅存在于上游隐藏历史中的旧占位符；需要客户端完整重放明文历史。
+- `internal/privacy` 的规则参考 magpie `c74b932c8288e8aa103d0a231b57f3d71bd75b6d`，来源许可证为 `LICENSE.magpie`。HMAC 占位符及还原字典按调用方 Token hash 隔离，字典只保存在本进程内；空身份使用请求独立引擎。占位符为 `system_settings.privacy_placeholder_key` 密钥下的 HMAC：迁移时生成一次，重启和更新沿用，管理接口不展示、不可写（`admin_settings.go:internalSettingKeys`），缺失或格式错误时拒绝启动，不临时换随机密钥，否则历史占位符全部改写并击穿 prompt cache。混合模式首次导入随配置表带入，保留已有 SQLite 时每次启动以主库密钥覆盖本地。同一 scope 同一值及其 JSON 表示确定，原始语法片段与解码字符串即使值相同也使用不同占位符，淘汰后再出现仍得到相同占位符。字典逐值记录最近使用时间，空闲 24h 过期；总计最多 65536 个值 / 32MiB 原值与占位符，单 scope 4096 值；scope 只在持有值时存在，数量受总值数约束，不另设上限。满时按 LRU 淘汰空闲超过 1h 的值，可淘汰的不够才拒绝发送，不退回明文。重启或过期后字典为空，无法还原仅存在于上游隐藏历史中的旧占位符；客户端重放明文后会得到相同占位符并恢复还原。
 - 拦截错误用 `errors.Is(err, privacy.ErrBlocked)` 识别，响应和日志仅公开首个被拦截文本或工具结果中的类型，按首次命中顺序去重，不回显原值或外层错误。日志页在所有语言下原样显示 `local: request blocked by privacy policy: KIND, KIND`。
 - 请求日志信息列的本地错误统一使用英文。手动和定时检测仅在写入日志时转换本地错误提示，保留管理接口文案及上游原始错误。
 - 预览响应保留 `masked/hits`，命中项增加 `source`（`builtin/word/custom`）与词表/自定义规则的零基 `rule_index`；复用生产 `Policy.scan` 并按实际替换优先级标记首个命中的来源，不把这些元数据加入线上字典或检测缓存。`warnings` 始终为数组，`broad_pattern` 指明零基自定义规则编号：按实际捕获范围覆盖多数普通样例时提示，但不拒绝应用或保存；空样例校验同样返回警告。测试预览页签与应用后的设置页展示警告，预览接口返回 `Cache-Control: no-store`。
@@ -51,7 +51,7 @@
 
 ## 已下线设置
 
-- TypeSafe（Jev）错误分析已移除。`TypeSafe_enabled`/`TypeSafe_api_key` 旧行保留在 `system_settings` 中不删，迁移不再播种；`admin_settings.go:retiredSettingKeys` 让列表/单项查询不展示、批量写入按未知设置拒绝。历史 `log_source=jev` 日志行同样不删，但前后端不再识别该来源：读出按 proxy 归一，仅在“全部日志”中可见，不再有 Jev 专属标记、消息解析和 Debug 入口。
+- TypeSafe（Jev）错误分析已移除。`TypeSafe_enabled`/`TypeSafe_api_key` 旧行保留在 `system_settings` 中不删，迁移不再播种；`admin_settings.go:internalSettingKeys` 让列表/单项查询不展示、批量写入按未知设置拒绝。历史 `log_source=jev` 日志行同样不删，但前后端不再识别该来源：读出按 proxy 归一，仅在“全部日志”中可见，不再有 Jev 专属标记、消息解析和 Debug 入口。
 - 设置页将 API Token 登录和程序更新并入高级，按全局冷却规则、Token 登录/渠道显示、更新间隔/渠道/检查按钮排序；容器说明紧邻只读更新控件。
 
 ## API Token 网页登录
@@ -106,7 +106,7 @@
 - 互斥:`CCLOAD_MYSQL` 与 `CCLOAD_POSTGRES` 同时设置 → `log.Fatal`
 - PG DSN:URL(`postgres://user:pass@host:5432/db?sslmode=disable`)或 libpq 关键字串;驱动 `pgx/stdlib`
 - 混合数据流:SQLite 是权威库,配置/鉴权/Key/冷却/设置/日志都同步读写 SQLite,提交成功即返回;主库只由进程内 write-behind worker 写入,同一实体合并最终状态,失败 10 秒后重试。分析读默认 SQLite,本地分析读取失败才允许回退主库。Web session 与 DebugData 仅存 SQLite
-- 混合启动:仅首次创建 SQLite 文件时从主库一致性快照导入配置;`CCLOAD_SQLITE_LOG_DAYS=0` 全局关闭启动日志导入,否则每次启动都要求主库可用,SQLite 有日志时从主库增量导入 `time > MAX(sqlite.logs.time)` 的尾部日志,SQLite 日志为空时才按该变量限制首次日志窗口;已有 SQLite 配置禁止被启动恢复覆盖。SQLite DSN 必须启用 `PRAGMA foreign_keys=1`
+- 混合启动:仅首次创建 SQLite 文件时从主库一致性快照导入配置;`CCLOAD_SQLITE_LOG_DAYS=0` 全局关闭启动日志导入,否则每次启动都要求主库可用,SQLite 有日志时从主库增量导入 `time > MAX(sqlite.logs.time)` 的尾部日志,SQLite 日志为空时才按该变量限制首次日志窗口;已有 SQLite 配置禁止被启动恢复覆盖（仅 `privacy_placeholder_key` 沿用主库的值）。SQLite DSN 必须启用 `PRAGMA foreign_keys=1`
 - 混合边界:单实例、单写者;不支持外部直接修改主库或多个混合实例。无 outbox,进程退出允许丢失待同步内存任务;日志写入/清理仅单次 best-effort,不进入 10 秒重试,新日志批次可替换旧批次并计入 dropped
 - 刷新 journal（沿用表名 `codex_refresh_journal`，Codex 刷新及 Anthropic 过期凭证导入共用）与凭据同属敏感持久数据：grant 指纹唯一，发送前原子 claim，成功 receipt 仅写一次；不随渠道删除、不按时间清理。SQLite/MySQL/PostgreSQL 共用语义，混合模式仅同步读写权威 SQLite，不走异步复制或主库回退。从主库首次恢复配置到新 SQLite 时，在同一恢复事务中搬运主库已有的刷新记录，只补本地缺少的 grant，不覆盖本地权威记录；不为缺少记录的凭据伪造未完成申领，这类 grant 在下次刷新时正常申领一次。远端配置副本不能替代包含 journal 的本地数据库备份。
 - SQLite 连接:写连接只有一条,串行化所有事务;WAL 文件库的日志分析读(列表、统计、趋势、健康度、今日成本等 `readAnalytics` 系方法)改走 4 连接 `query_only` 只读池,避免跨周统计占住写连接数秒,导致冷却清理(3 秒)和 OAuth 被动用量(2 秒)等短超时写入 `context deadline exceeded`。非 WAL 或内存库保持单连接
