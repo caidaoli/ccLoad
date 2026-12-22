@@ -17,14 +17,15 @@ Go 构建和测试必须带 `-tags sonic`（Makefile 已处理）。环境变量
 make build                                         # 构建并注入版本
 make dev                                           # 开发运行
 go test -tags sonic ./internal/app -run 'TestXxx'  # 受影响测试
-go test -tags sonic ./internal/...                 # 全量 Go 测试
+go test -tags sonic ./internal/...                 # 常规全量 Go 测试
 make verify-web                                    # 前端验证，含 node:test
 make race                                          # 并发相关改动（按进程分片并行）
 golangci-lint run ./...                            # Go 改动提交前零警告
 ```
 
-- 迭代运行受影响包；Go 改动提交前跑全量测试与 lint，前端改动跑 `make verify-web`；独立检查可并行。
-- 不用 `-count=1`，除非排查缓存、不稳定测试或测量性能。
+- 迭代运行受影响包；Go 改动提交前跑常规全量 Go 测试与 lint，前端改动跑 `make verify-web`；独立检查可并行。
+- MySQL 和 PostgreSQL 集成测试另行执行，分别在 `sonic` 基础上加 `mysql_integration` 和 `postgres_integration` 构建标签。
+- 默认复用 Go 测试缓存。排查缓存、不稳定测试、性能测量或专项验证明确要求重新执行时，使用 `-count=1`。
 - 调整测试并行度时读 [测试并行化](.claude/agent-guide/testing.md)。
 
 ## 通用代码约束

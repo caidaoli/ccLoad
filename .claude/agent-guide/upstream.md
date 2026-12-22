@@ -14,6 +14,7 @@
 | OpenCode Zen / Zen Go | [upstream/opencode.md](upstream/opencode.md) |
 | Codex | [upstream/codex.md](upstream/codex.md) |
 | Cursor | [upstream/cursor.md](upstream/cursor.md) |
+| Loomy | [协议依据](../../internal/loomyauth/UPSTREAM.md) |
 | Z.ai / BigModel | [upstream/zai.md](upstream/zai.md) |
 | Antigravity | [upstream/antigravity.md](upstream/antigravity.md) |
 | Vertex | [upstream/vertex.md](upstream/vertex.md) |

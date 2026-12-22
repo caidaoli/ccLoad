@@ -24,7 +24,6 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       channel: ${{ steps.release.outputs.channel }}
       prerelease: ${{ steps.release.outputs.prerelease }}
-      make_latest: ${{ steps.release.outputs.make_latest }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v7
@@ -41,11 +40,9 @@ jobs:
           if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             channel=stable
             prerelease=false
-            make_latest=true
           elif [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$ ]]; then
             channel=beta
             prerelease=true
-            make_latest=false
           else
             echo "Unsupported release tag: $RELEASE_TAG" >&2
             echo "Expected vX.Y.Z or vX.Y.Z-beta.N" >&2
@@ -66,7 +63,6 @@ jobs:
             echo "tag=$RELEASE_TAG"
             echo "channel=$channel"
             echo "prerelease=$prerelease"
-            echo "make_latest=$make_latest"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -139,6 +135,11 @@ jobs:
     name: Publish ${{ needs.metadata.outputs.channel }} release
     needs: [metadata, build]
     runs-on: ubuntu-latest
+    concurrency:
+      group: github-release
+      queue: max
+    outputs:
+      aliases: ${{ steps.channels.outputs.aliases }}
     permissions:
       contents: write
     steps:
@@ -168,6 +169,23 @@ jobs:
           RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
         run: bash .github/scripts/generate-release-notes.sh "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
 
+      # 重跑单个发布 job 时必须重新比较远端 Tag，不能复用之前的 metadata 结果。
+      - &release-channels
+        name: Resolve release channels
+        id: channels
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # 手动重发时，历史 Tag 中可能还没有当前工作流使用的脚本。
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git fetch --no-tags --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+          fi
+          git show "$GITHUB_WORKFLOW_SHA:.github/scripts/release-aliases.sh" > "$RUNNER_TEMP/release-aliases.sh"
+          aliases=$(bash "$RUNNER_TEMP/release-aliases.sh" "$RELEASE_TAG")
+          echo "aliases=$aliases" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -175,7 +193,7 @@ jobs:
           name: Release ${{ needs.metadata.outputs.tag }}
           draft: false
           prerelease: ${{ needs.metadata.outputs.prerelease }}
-          make_latest: ${{ needs.metadata.outputs.make_latest }}
+          make_latest: ${{ contains(steps.channels.outputs.aliases, 'latest') }}
           body_path: ${{ runner.temp }}/release-notes.md
           fail_on_unmatched_files: true
           files: |
@@ -185,7 +203,7 @@ jobs:
   homebrew:
     name: Update Homebrew stable formula
     needs: [metadata, release]
-    if: needs.metadata.outputs.channel == 'stable'
+    if: contains(needs.release.outputs.aliases, 'latest')
     runs-on: macos-latest
     concurrency:
       group: homebrew-stable
@@ -237,6 +255,9 @@ jobs:
     name: Publish ${{ needs.metadata.outputs.channel }} container image
     needs: [metadata, build]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-images
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -268,15 +289,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - *release-channels
+
       - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ steps.image.outputs.name }}
+          flavor: latest=false
           tags: |
             type=raw,value=${{ needs.metadata.outputs.tag }}
-            type=raw,value=latest,enable=${{ needs.metadata.outputs.channel == 'stable' }}
-            type=raw,value=beta,enable=${{ needs.metadata.outputs.channel == 'beta' }}
+            type=raw,value=latest,enable=${{ contains(steps.channels.outputs.aliases, 'latest') }}
+            type=raw,value=beta,enable=${{ contains(steps.channels.outputs.aliases, 'beta') }}
 
       - name: Build and push image
         uses: docker/build-push-action@v7
@@ -292,51 +316,25 @@ jobs:
           cache-from: type=registry,ref=${{ steps.image.outputs.name }}:buildcache
           cache-to: type=registry,ref=${{ steps.image.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
 
-      - name: Promote beta alias for stable releases
-        if: needs.metadata.outputs.channel == 'stable'
+      - name: Verify published images
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+          ALIASES: ${{ steps.channels.outputs.aliases }}
         shell: bash
         run: |
           set -euo pipefail
-          # beta 别名与 preview 更新渠道同语义：指向全渠道 SemVer 最高版本。
-          # 存在更高的 beta Tag 时跳过，绝不把先行 beta 用户降级。
-          git fetch --quiet --tags origin
-          while IFS= read -r beta_tag; do
-            [[ "$beta_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$ ]] || continue
-            highest=$(printf '%s\n%s\n' "$RELEASE_TAG" "$beta_tag" | sed 's/-beta\./~beta./' | sort -V | tail -1)
-            if [[ "$highest" != "$RELEASE_TAG" ]]; then
-              echo "Skip beta promotion: $beta_tag is newer than $RELEASE_TAG"
-              exit 0
+          release_digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{.Manifest.Digest}}')
+          if [[ -z "$release_digest" ]]; then
+            echo "Missing manifest digest for $IMAGE:$RELEASE_TAG" >&2
+            exit 1
+          fi
+          read -r -a aliases <<< "$ALIASES"
+          for alias_tag in "${aliases[@]}"; do
+            alias_digest=$(docker buildx imagetools inspect "$IMAGE:$alias_tag" --format '{{.Manifest.Digest}}')
+            if [[ "$release_digest" != "$alias_digest" ]]; then
+              echo "Container tags do not reference the same image: $RELEASE_TAG=$release_digest, $alias_tag=$alias_digest" >&2
+              exit 1
             fi
-          done < <(git tag --list 'v*-beta.*')
-          docker buildx imagetools create --tag "$IMAGE:beta" "$IMAGE:$RELEASE_TAG"
-          release_digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{.Manifest.Digest}}')
-          beta_digest=$(docker buildx imagetools inspect "$IMAGE:beta" --format '{{.Manifest.Digest}}')
-          if [[ -z "$release_digest" || "$release_digest" != "$beta_digest" ]]; then
-            echo "beta promotion failed: $RELEASE_TAG=$release_digest, beta=$beta_digest" >&2
-            exit 1
-          fi
-          echo "Promoted $IMAGE:beta to $RELEASE_TAG at $release_digest"
-
-      - name: Verify published image aliases
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
-          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$RELEASE_CHANNEL" == beta ]]; then
-            alias_tag=beta
-          else
-            alias_tag=latest
-          fi
-          release_digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{.Manifest.Digest}}')
-          alias_digest=$(docker buildx imagetools inspect "$IMAGE:$alias_tag" --format '{{.Manifest.Digest}}')
-          if [[ -z "$release_digest" || "$release_digest" != "$alias_digest" ]]; then
-            echo "Container tags do not reference the same image: $RELEASE_TAG=$release_digest, $alias_tag=$alias_digest" >&2
-            exit 1
-          fi
-          echo "Published $IMAGE:$RELEASE_TAG and $IMAGE:$alias_tag at $release_digest"
+          done
+          echo "Published $IMAGE:$RELEASE_TAG at $release_digest (aliases: $ALIASES)"

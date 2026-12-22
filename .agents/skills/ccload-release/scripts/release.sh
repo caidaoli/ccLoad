@@ -66,6 +66,12 @@ assert_equal() {
   fi
 }
 
+assert_aliases() {
+  local actual
+  actual=$(bash .github/scripts/release-aliases.sh "$1")
+  assert_equal "$2" "$actual" "aliases for $1"
+}
+
 self_test_root=
 
 is_conventional_commit_message() {
@@ -191,15 +197,15 @@ EOF
   fi
   [[ "$commit_count" -gt 0 ]] || fail "no commits outside www/ exist after ${release_base_tag:-repository start}"
 
-  if printf '%s\n' "$messages" | grep -Eq '(^|[[:space:]])BREAKING([ -]CHANGE)?:' || \
-     printf '%s\n' "$subjects" | grep -Eq '^[[:alnum:]_-]+(\([^)]*\))?!:'; then
+  if grep -Eq '(^|[[:space:]])BREAKING([ -]CHANGE)?:' <<< "$messages" || \
+     grep -Eq '^[[:alnum:]_-]+(\([^)]*\))?!:' <<< "$subjects"; then
     if [[ "$channel" == stable ]]; then
       # 主版本只能由 --version 显式指定；隐式破坏性改动按次版本发布。
       bump='minor'
     else
       large_beta_change=true
     fi
-  elif printf '%s\n' "$subjects" | grep -Eq '^feat(\([^)]*\))?!?:'; then
+  elif grep -Eq '^feat(\([^)]*\))?!?:' <<< "$subjects"; then
     if [[ "$channel" == stable ]]; then
       bump='minor'
     else
@@ -274,6 +280,9 @@ self_test() {
   git init --bare "$remote_dir" >/dev/null
   git clone "$remote_dir" "$work_dir" >/dev/null 2>&1
   git -C "$work_dir" config user.name 'Release Self Test'
+  mkdir -p "$work_dir/.github/scripts"
+  cp "$(git -C "$(dirname "$script_path")" rev-parse --show-toplevel)/.github/scripts/release-aliases.sh" "$work_dir/.github/scripts/"
+  git -C "$work_dir" add .github/scripts/release-aliases.sh
   git -C "$work_dir" config user.email 'release-self-test@example.invalid'
   printf 'base\n' >"$work_dir/release-test.txt"
   git -C "$work_dir" add release-test.txt
@@ -445,6 +454,12 @@ EOF
   assert_equal "$stable_published_head" "$stable_tag_target" 'stable published Tag target'
   [[ "$stable_publish_output" == *'Container: ghcr.io/caidaoli/ccload:v1.1.0 and ghcr.io/caidaoli/ccload:latest'* ]] || \
     fail "publish did not report the stable container images"
+  (
+    cd "$work_dir"
+    assert_aliases v1.1.0 'latest beta'
+    assert_aliases v1.0.0 ''
+    assert_aliases v1.0.1-beta.1 ''
+  )
   published_head=$stable_published_head
 
   printf 'path-filtered change\n' >>"$work_dir/release-test.txt"
@@ -481,6 +496,34 @@ EOF
     fail "stable release counted www-only commits"
   [[ "$www_stable_output" == *'target tag:      v1.1.1'* ]] || \
     fail "www-only feat commits raised the stable version beyond a patch"
+
+  # 让匹配项位于长提交记录的开头，覆盖提前匹配时的版本判断。
+  (
+    cd "$work_dir"
+    git mv www/index.html history.txt
+    git add history.txt
+    printf 'fix: %01048576d\n' 0 | git commit -q -F -
+    git mv history.txt pending.txt
+    for subject in 'feat: feature' 'fix!: incompatible' 'fix: BREAKING CHANGE: incompatible'; do
+      plan=$("$script_path" stable --dry-run --commit-message "$subject")
+      [[ "$plan" == *'target tag:      v1.2.0'* ]] || fail "missed $subject in long history"
+    done
+  )
+
+  (
+    cd "$work_dir"
+    for tag in v1.1.1-beta.2 v1.1.1-beta.10 v20.0.0-rc.1; do
+      git --git-dir="$remote_dir" tag "$tag" master
+    done
+    assert_aliases v1.1.0 'latest'
+    assert_aliases v1.1.1-beta.10 'beta'
+    git --git-dir="$remote_dir" tag v1.1.1 master
+    assert_aliases v1.1.1 'latest beta'
+    assert_aliases v1.1.1-beta.10 ''
+    if bash .github/scripts/release-aliases.sh v9.9.9 2>/dev/null; then
+      fail "accepted a release Tag missing from origin"
+    fi
+  )
 
   rm -rf -- "$self_test_root"
   self_test_root=
@@ -703,16 +746,20 @@ is_prerelease=$(gh release view "$release_tag" --json isPrerelease --jq '.isPrer
 release_url=$(gh release view "$release_tag" --json url --jq '.url')
 if [[ "$channel" == beta ]]; then
   [[ "$is_prerelease" == true ]] || fail "$release_tag was not published as a prerelease"
-  alias_tag=beta
 else
   [[ "$is_prerelease" == false ]] || fail "$release_tag was unexpectedly published as a prerelease"
-  alias_tag=latest
 fi
 image=ghcr.io/caidaoli/ccload
 release_digest=$(docker buildx imagetools inspect "$image:$release_tag" --format '{{.Manifest.Digest}}')
-alias_digest=$(docker buildx imagetools inspect "$image:$alias_tag" --format '{{.Manifest.Digest}}')
 [[ -n "$release_digest" ]] || fail "$image:$release_tag returned an empty manifest digest"
-[[ "$release_digest" == "$alias_digest" ]] || \
-  fail "$image:$release_tag and $image:$alias_tag reference different images"
+aliases=$(bash .github/scripts/release-aliases.sh "$release_tag")
+read -r -a alias_tags <<< "$aliases"
+containers="$image:$release_tag"
+for alias_tag in "${alias_tags[@]}"; do
+  alias_digest=$(docker buildx imagetools inspect "$image:$alias_tag" --format '{{.Manifest.Digest}}')
+  [[ "$release_digest" == "$alias_digest" ]] || \
+    fail "$image:$release_tag and $image:$alias_tag reference different images"
+  containers+=" and $image:$alias_tag"
+done
 printf 'Release: %s\n' "$release_url"
-printf 'Container: %s:%s and %s:%s\n' "$image" "$release_tag" "$image" "$alias_tag"
+printf 'Container: %s\n' "$containers"

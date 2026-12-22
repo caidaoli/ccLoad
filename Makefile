@@ -28,7 +28,7 @@ LDFLAGS = -s -w \
 	-X '$(VERSION_PKG).BuildTime=$(BUILD_TIME)' \
 	-X $(VERSION_PKG).BuiltBy=$(BUILT_BY)
 
-.PHONY: help build docker-build web-test verify-web race www-setup www-build www-run www-release generate-plist inject-env-vars install-service uninstall-service start stop restart status logs clean
+.PHONY: help build docker-build web-test verify-web race www-setup www-build www-run www-release generate-plist inject-env-vars install-service uninstall-service start stop restart status logs error-logs clean dev info
 
 # 默认目标
 help:
@@ -36,6 +36,7 @@ help:
 	@echo ""
 	@echo "可用命令:"
 	@echo "  build             - 构建二进制文件"
+	@echo "  dev               - 以开发模式运行 ccLoad"
 	@echo "  docker-build      - 构建 Docker 镜像（自动注入版本信息）"
 	@echo "  web-test          - 运行 web 前端 node:test 测试"
 	@echo "  verify-web        - 执行 web 前端验证"
@@ -51,7 +52,9 @@ help:
 	@echo "  stop             - 停止服务"
 	@echo "  restart          - 重启服务"
 	@echo "  status           - 查看服务状态"
+	@echo "  info             - 查看服务配置路径和运行状态"
 	@echo "  logs             - 查看服务日志"
+	@echo "  error-logs       - 实时查看错误日志"
 	@echo "  clean            - 清理构建文件和日志"
 
 # 构建二进制文件（纯Go静态编译 + trimpath）
@@ -172,16 +175,27 @@ install-service: build generate-plist
 	@echo "服务安装完成并已启动"
 	@$(MAKE) status
 
+# launchctl list 的第三列是完整的服务标签，已加载但没运行的服务也会列出。
+service_entry = services=$$(launchctl list) || exit 1; printf '%s\n' "$$services" | awk -v label="$(SERVICE_NAME)" '$$3 == label'
+
 # 卸载服务
 uninstall-service:
 	@echo "卸载 LaunchAgent 服务..."
-	@if [ -f "$(TARGET_PLIST)" ]; then \
-		launchctl unload $(TARGET_PLIST) 2>/dev/null || true; \
-		rm -f $(TARGET_PLIST); \
-		echo "服务已卸载"; \
-	else \
+	@set -e; \
+	entry=$$($(service_entry)); \
+	if [ -n "$$entry" ]; then \
+		launchctl unload "$(TARGET_PLIST)"; \
+		entry=$$($(service_entry)); \
+		if [ -n "$$entry" ]; then \
+			echo "卸载失败，$(SERVICE_NAME) 仍已加载" >&2; \
+			exit 1; \
+		fi; \
+	elif [ ! -f "$(TARGET_PLIST)" ]; then \
 		echo "服务未安装"; \
-	fi
+		exit 0; \
+	fi; \
+	rm -f "$(TARGET_PLIST)"; \
+	echo "服务已卸载"
 
 # 启动服务
 start:
@@ -198,12 +212,14 @@ stop:
 	@$(MAKE) status
 
 # 重启服务
-restart: stop start
+restart: stop
+	@$(MAKE) start
 
 # 查看服务状态
 status:
 	@echo "服务状态:"
-	@launchctl list | grep $(SERVICE_NAME) || echo "服务未运行"
+	@entry=$$($(service_entry)) || exit 1; \
+	printf '%s\n' "$${entry:-服务未运行}"
 
 # 查看日志
 logs:

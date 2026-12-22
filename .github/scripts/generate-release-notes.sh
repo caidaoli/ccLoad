@@ -45,7 +45,13 @@ self_test() {
   git -C "$repo" commit -q -m 'chore: initial'
   git -C "$repo" tag -a v1.0.0 -m 'Release v1.0.0'
 
+  mkdir "$repo/www"
+  printf 'website\n' > "$repo/www/index.html"
+  git -C "$repo" add www/index.html
+  git -C "$repo" commit -q -m 'docs(www): website only'
+
   printf 'beta one\n' > "$repo/change.txt"
+  printf 'website for beta one\n' > "$repo/www/index.html"
   git -C "$repo" commit -qam 'fix(core): direct beta fix'
   git -C "$repo" tag -a v1.1.0-beta.1 -m 'Release v1.1.0-beta.1'
 
@@ -56,6 +62,7 @@ self_test() {
   assert_contains "$notes" 'fix(core): direct beta fix'
   assert_contains "$notes" 'compare/v1.0.0...v1.1.0-beta.1'
   assert_not_contains "$notes" 'chore: initial'
+  assert_not_contains "$notes" 'docs(www): website only'
 
   printf 'beta two\n' > "$repo/change.txt"
   git -C "$repo" commit -qam 'feat(api): beta follow-up'
@@ -118,6 +125,17 @@ self_test() {
   assert_contains "$notes" 'fix(core): beta after stable tag'
   assert_contains "$notes" 'compare/v1.2.0...v1.2.1-beta.1'
   assert_not_contains "$notes" 'fix(core): beta next patch'
+
+  printf 'website update\n' > "$repo/www/index.html"
+  git -C "$repo" commit -qam 'docs(www): website update'
+  git -C "$repo" tag -a v1.2.1-beta.2 -m 'Release v1.2.1-beta.2'
+  if (
+    cd "$repo"
+    GITHUB_REPOSITORY=caidaoli/ccLoad bash "$script_path" v1.2.1-beta.2 "$notes"
+  ) > "$self_test_tmp/error.log" 2>&1; then
+    fail 'website-only release range unexpectedly succeeded'
+  fi
+  assert_contains "$self_test_tmp/error.log" 'no non-merge commits outside www/ exist in v1.2.1-beta.1..v1.2.1-beta.2'
 
   printf 'PASS: release notes self-test\n'
 }
@@ -209,6 +227,7 @@ main() {
   local output=${2:-}
   local repository=${GITHUB_REPOSITORY:-caidaoli/ccLoad}
   local release_commit base_tag commit_count commit subject short_commit
+  local -a release_history
 
   [[ -n "$release_tag" && -n "$output" && $# -eq 2 ]] || \
     fail 'usage: generate-release-notes.sh <release-tag> <output-file>'
@@ -222,8 +241,9 @@ main() {
   git merge-base --is-ancestor "$base_tag^{commit}" "$release_commit" || \
     fail "$base_tag is not an ancestor of $release_tag"
 
-  commit_count=$(git rev-list --count --no-merges "$base_tag..$release_tag")
-  (( commit_count > 0 )) || fail "no non-merge commits exist in $base_tag..$release_tag"
+  release_history=(--full-history --no-merges "$base_tag..$release_tag" -- . ':(exclude)www')
+  commit_count=$(git rev-list --count "${release_history[@]}")
+  (( commit_count > 0 )) || fail "no non-merge commits outside www/ exist in $base_tag..$release_tag"
 
   mkdir -p -- "$(dirname -- "$output")"
   {
@@ -232,7 +252,7 @@ main() {
       short_commit=${commit:0:8}
       printf -- "- %s ([\`%s\`](https://github.com/%s/commit/%s))\n" \
         "$subject" "$short_commit" "$repository" "$commit"
-    done < <(git log --reverse --no-merges --format='%H%x09%s' "$base_tag..$release_tag")
+    done < <(git log --reverse --format='%H%x09%s' "${release_history[@]}")
     printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
       "$repository" "$base_tag" "$release_tag"
   } > "$output"
