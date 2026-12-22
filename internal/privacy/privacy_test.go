@@ -380,6 +380,38 @@ func TestKnownASCIIValueRemainsCallerScoped(t *testing.T) {
 }
 
 /**
+ * @brief 验证普通单词密码只在凭据上下文遮蔽，不改写同一调用方的其他正文，有辨识度的凭据仍跨轮遮蔽。
+ * @param t 测试上下文。
+ */
+func TestOrdinaryWordCredentialsStayContextual(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		reused bool
+	}{
+		{"demo", false}, {"13306", false}, {"sample_config", false},
+		{"horse7battery", true}, {"p@ssphrase", true}, {"correcthorsebatterystaple", true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			engine := privacy.NewEngine()
+			prose := "run " + tc.value + " now"
+			dsn := "postgres://app:" + strings.ReplaceAll(tc.value, "@", "%40") + "@127.0.0.1:5432/db"
+			label := "密码：" + tc.value
+			for _, text := range []string{dsn, label} {
+				s := newSession(t, engine, "caller", enabled())
+				got, err := s.MaskText(text)
+				if err != nil || got == text || s.RestoreText(got) != text {
+					t.Fatalf("contextual mask of %q = %q, %v", text, got, err)
+				}
+			}
+			got, err := newSession(t, engine, "caller", enabled()).MaskText(prose)
+			if err != nil || (got != prose) != tc.reused {
+				t.Fatalf("prose = %q, %v; want masked=%t", got, err, tc.reused)
+			}
+		})
+	}
+}
+
+/**
  * @brief 对结构化工具参数保留业务 Key 和依赖版本，并继续遮蔽凭据。
  * @param t 测试上下文。
  */

@@ -800,6 +800,21 @@ func (item *entry) allowsHanBoundary() bool {
 	return hasLetter && hasOther
 }
 
+/**
+ * @brief 判断原值脱离标签后是否仍可认定为同一凭据，而非恰好同形的普通词。
+ * @return 个人信息、词表和自定义规则恒为 true；凭据短于 6 字节，或短于 16 字节且仅由字母、
+ *         `_`、`-`、`.` 组成时返回 false。
+ * @details 示例连接串的密码常是普通单词，全局替换会改写无关历史正文并使上游 prompt cache 失效。
+ */
+func (item *entry) distinctive() bool {
+	if item.category != "" || len(item.value) >= 16 {
+		return true
+	}
+	return len(item.value) >= 6 && strings.ContainsFunc(item.value, func(r rune) bool {
+		return !unicode.IsLetter(r) && r != '_' && r != '-' && r != '.'
+	})
+}
+
 func (s *Session) knownMatches(text string) []match {
 	s.indexOnce.Do(s.buildIndex)
 	s.mu.RLock()
@@ -831,9 +846,10 @@ func (s *Session) learn(items []*entry) {
  * @brief 添加当前策略仍可遮蔽的历史原值或已输出的 URL 别名。
  * @param item 当前调用方的字典项。
  * @details 用户词表和规则继续按当前匹配结果生效，包括 URL 编码前仍命中的完整值。
+ *          无辨识度的凭据不进入索引，只在标签或连接串等上下文命中处遮蔽。
  */
 func (s *Session) index(item *entry) {
-	if item.syntax || !s.policy.config.covers(item.category) || s.policy.allowed(item.value) {
+	if item.syntax || !item.distinctive() || !s.policy.config.covers(item.category) || s.policy.allowed(item.value) {
 		return
 	}
 	configured := item.category == "word" || item.category == "custom"
