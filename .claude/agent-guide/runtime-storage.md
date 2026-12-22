@@ -1,8 +1,6 @@
 # 配置、管理账户、更新与存储
 
-修改对应运行机制时读取相关章节。渠道级限流见 [routing.md](routing.md)，Responses WebSocket 生命周期见 [proxy.md](proxy.md)；原「关键机制」中的引导期配置说明位于本文件「系统设置与连接生命周期」章节。
-
-- **OpenAI 缓存 TTL 持久化**（2026-11-10）：`logs` 及日志 API 新增 `cache_30m_input_tokens`、`cache_12h_input_tokens`，启动时沿现有列迁移为旧库补零默认值；单条、批量和混合存储同步均保留两列。旧日志不反推TTL；`cache_creation_input_tokens` 继续表示所有写入分桶总量。全局与渠道价格配置新增可选 `cache_write_12h_price`、`cache_write_12h_price_high`，缺省与显式零价不同，旧统一写入价的覆盖语义不变，详见计费契约。
+修改对应运行机制时读取相关章节。渠道级限流见 [routing.md](routing.md)，Responses WebSocket 生命周期见 [proxy.md](proxy.md)。
 
 ## 系统设置与连接生命周期
 
@@ -28,7 +26,7 @@
 
 - 系统设置 `reasoning_auto` 使用 JSON：`enabled`、`decision_model`、`business_models`、`timeout_ms`，以及可选 `prompt_template`、`custom_prompt`；旧配置中的 `decision_channel_id` 作为未知字段忽略，不再固定渠道。默认关闭，空业务模型名单不启用任何模型；名单按去除思考后缀后的逻辑模型精确匹配，不支持通配符；保存时每个业务模型须有已启用聊天渠道且目录可查到至少两档等级（见[路由契约](routing.md)），设置页弹窗只请求 `GET /admin/reasoning-auto/prompts`：判断模型候选取 `decision_models`（已启用决策渠道的启用逻辑模型），业务模型候选取 `business_models`（已启用非决策渠道中满足该条件的逻辑模型），不加载完整渠道列表，也不在前端复制目录。models.dev 快照 schema v2 增加 `reasoning_efforts`；v1 缓存仍装载价格但丢弃 ETag，下次同步全量拉取。超时范围 100–10000 ms，默认 2000 ms。保存后热生效（`Server.reasoningAuto` 原子快照，`commitSettingUpdates` 发布）：下一个请求按新名单判定是否走动态等级，一次判断只读一份快照（包括指令），跨渠道重试不混用保存前后的配置；已有会话状态不清空，按 TTL 过期。热生效键集合为后端 `hotReloadedSettingKeys` 与前端 `hotReloadSettingKeys`，两处须同步；批量保存含其他设置时仍重启。
 - 判断指令：`prompt_template` 空或 `auto` 按最终重定向后的实际模型匹配 `jev`、`vllm-sr`、`subq`、`aliyun`、`gemini`、`openai`，未知模型沿用 Jev；也可固定某个内置模板。`custom` 必须带完整 `custom_prompt`，其他模式不得带自定义内容。快照含 `instructions`、五档 `criteria`（low/medium/high/xhigh/max），以及可选 `depth`（instructions 与 high/xhigh/max 三档 criteria）；每段文本非空且至多 8192 UTF-8 字节，整个自定义 JSON 至多 65536 字节。`GET /admin/reasoning-auto/prompts` 返回内置内容、模型匹配前缀及 `model_templates`（按服务端真实二级重定向和请求体模型规则解析的逻辑模型→模板集合）；编辑器直接使用该集合，不复制路由算法。弹窗编辑内置内容后转自定义，切换模型保留自定义，恢复模型默认时清除快照；内置只保存模板标识，不保存复制文本。跨渠道对应多个提供商时，自动模式在实际调用时选择，编辑前须先指定模板。
-- 动态判断及管理渠道测试按实际模型选择原生接口，手选指令不改变接口：Jev、`vllm-sr/d3*` 和 `subq-snap-1.3*` 使用 System One，vllm-sr 模板与 Jev 共用两问内容（独立模板置信度低、回退多，已于 2026-11-27 撤回），阈值仍按模型单独校准；阿里云 `decision-model*` 使用 `/compatible-mode/v1/systemone`（state 为序列化 conversation JSON 字符串）；`gemini-decision*` 使用 `/v1beta/decisions`、`x-goog-api-key`；`gpt-6-luna*` 使用 `/v1/decisions`、Bearer，后二者使用 input 字符串。明文请求体 ≥4 KiB 时按实际模型和原生协议选编码（`reasoningDecisionEncoding`，与 Codex/Anthropic 共用 `compressRequestBody`）：Jev 与 OpenAI 用 zstd（OpenAI 拒收 gzip），Gemini 用 gzip（zstd 返回 415），阿里云忽略 `Content-Encoding` 故保持明文（2026-11-16 官方端点实测）。`subq-snap-*` 虽共用 Jev 协议，仍直接发送未压缩 JSON（2026-12-16 SubQ 官方端点实测，zstd 和 gzip 均返回 422，未压缩返回 200）。请求规则已设编码时不压，调试日志记录明文。压缩请求返回 400/415 时立即以明文重发一次，明文 200 才按“渠道 + 请求域名 + 提供商”记入进程内 `plainRequestTargets`，此后该目标只发明文（重启后重新探测）；明文也失败不标记。Jev、vllm-sr 和 SubQ 内置有 depth，保留两问 choice、主问题置信度门槛和 depth 的 max 降为 xhigh；三家默认单题 score：阿里云中文、Gemini 和 OpenAI 英文（判断指令与五档标准一并切换，用户任务正文不翻译）。阿里云和 OpenAI 按剩余工作核心是否已定论区分 high 与 xhigh（2026-11-16 同集回放使 xhigh 召回从近 0 提升），OpenAI 另排除转述、按给定标准执行等步骤；Gemini 保留原五档标准与指令（去掉“选最低够用档位”，该措辞使 xhigh 召回仅 4/26）；OpenAI 使用独立指令，要求按剩余工作本身而非话题判断，xhigh 不列举支付、并发等话题（2026-11-27 回放：话题列举使方案已定的执行与收尾被判 xhigh/high，改后生产盲标 78.6→90.8%、共识 90.4→92.2%）；`gpt-6-luna*` 按概率期望 `floor(Σk·p_k/Σp+0.5)` 取档（2026-11-19 三方共识金标回放 84.3→90.4%，dev/test/生产各 +5~6pp），其余先按概率 argmax 取档、平票低档；`decision-model*` 仅当原档为 medium/high 且两档均在可选档位中时，以归一化概率期望与这两档索引的中点重判 medium/high，保留原 low/xhigh/max；`gemini-decision-1*` 的 argmax 为 high 时，若 xhigh 及以上概率和 ≥0.380，或该概率和 ≥0.350 且 high 及以上概率和 ≥0.780，则升到 xhigh（均按千分位取整）。2026-11-21 共识金标回放中，原 0.380 规则将最佳 xhigh 命中从 7/26 提至 16/26。2026-12-07 用两批归档响应复算新增条件，命中分别从 22/57 提至 24/57 和从 16/26 提至 17/26，均无新增误升。`gemini-decision-2` 只用 argmax：2026-12-21 回放中其 argmax 已判 xhigh 44 次（共识金标 26），沿用升档判 67 次；去掉升档后共识 230 条可接受 90.0→93.9%（+9/−0），截断改动后的新投影 178 条 86.5→93.3%（+12/−0），xhigh 召回 15/26、14/17。期望解码偏移 0.40 可接受率更高，但共识 xhigh 召回降到 8/26，未采用。Gemini 单题的判档置信度为空，保留 max，最终仍按业务模型能力裁剪。无效答案和拒答沿用判断失败回退；没有报告的用量不虚构为已知。自定义保留其来源模板是否含 depth 的策略。 两问取档门槛按实际模型匹配：`jev-*` 首题 high 概率门槛 0.40、深度 xhigh 概率门槛 0.90（2026-12-21 按 jev-1.16.0 回放由 0.70 上调）；`vllm-sr/d3*` 分别为 0.20/0.45。`subq-snap-1.3*` 自动选择 `subq`，首题使用专用指令，档位描述和深度题沿用 Jev，门槛见[动态思考等级](proxy.md#动态思考等级)。2026-12-15 用 492 条相同的脱敏输入比较 Jev 模板与 SubQ 专用模板，分别使用对应校准。两轮专用模板回放按原标注均可接受 450 条、精确命中 300 条，原方案为 439 和 291 条。低置信度回退从 100 条降至 95 和 94 条，xhigh 及以上召回从 33/83 变为 33/83 和 32/83。最早 196 条按共识标注分别可接受 191 和 190 条，精确命中 153 和 154 条。两轮均参与校准，未模拟连续会话最终生效等级。Jev 的深度 high 描述来自 491 条同批回归优化，尚不代表独立盲测结果。已固定模板或使用 `custom` 的配置保留原指令。
+- 判断接口、请求压缩、内置指令的选用、取档阈值与会话状态见[动态思考等级](reasoning-auto.md)；动态判断与管理渠道测试共用同一套接口选择。
 - 判断服务沿用渠道管理，判断渠道只能是 System One 渠道。System One 是认证类型 `auth_type=system_one`（由“添加 → 决策渠道”入口新建：预设对话框选 TypeSafe/Gemini/OpenAI/阿里云/vllm-sr/自定义并填 Key，打开编辑器时预填 URL 与 `decision-auto` → 预设模型的重定向；提供商按重定向后实际模型识别，故 `decision_model=decision-auto` 可跨提供商故障切换；中文界面统称“决策渠道”，之后不可改），URL 不声明协议，凭证与存储口径同 API Key（`model.UsesAPIKeyCredentials`），不可带 OAuth 凭证或管理账户。它是独立上游决策能力，不增加聊天协议转换；下游 `POST /v1/systemone` 按实际模型适配原生决策接口，独立于动态思考设置。模型发现默认走 `GET /v1/models`；Google/OpenAI 官方域名按原生目录读取已支持的决策模型，不合成上游未列出的模型；阿里云部署目录可能不列决策模型，此时手动添加 `decision-model`。定时聊天检测跳过决策渠道；手动测试按实际模型调用上述原生接口，测试请求不带 `client_protocol`（带了返回 400），普通渠道仍必填。
 - 日志可空 `reasoning_decision` JSON 是持久化和管理 API 契约，决策调用日志以请求协议 `system_one` 区分（无独立来源）；开启 Debug 日志时，判断调用与手动测试同代理尝试一样保存实际发送的 System One 请求（凭证脱敏）及上游原始响应，未形成响应时记录传输错误；三种数据库及混合存储读写均需保留。旧日志元数据为空时行为不变。TypeSafe 旧错误分析设置与 `jev` 日志来源继续退役。
 - 日志可空 `privacy_masked` JSON（`secret/personal/word/custom`，只写非零组）记录本次尝试实际外发正文中本 scope 可还原的去重占位符数；未触发为 NULL，仅管理员日志视图返回，令牌视图白名单不含；三种数据库及混合存储读写均需保留。
@@ -47,7 +45,7 @@
 - 请求日志信息列的本地错误统一使用英文。手动和定时检测仅在写入日志时转换本地错误提示，保留管理接口文案及上游原始错误。
 - 预览响应保留 `masked/hits`，命中项增加 `source`（`builtin/word/custom`）与词表/自定义规则的零基 `rule_index`；复用生产 `Policy.scan` 并按实际替换优先级标记首个命中的来源，不把这些元数据加入线上字典或检测缓存。`warnings` 始终为数组，`broad_pattern` 指明零基自定义规则编号：按实际捕获范围覆盖多数普通样例时提示，但不拒绝应用或保存；空样例校验同样返回警告。测试预览页签与应用后的设置页展示警告，预览接口返回 `Cache-Control: no-store`。
 - 文本正文上限 64MiB、JSON 深度 128、单文本 65536 个命中；配置上限 2MiB，words/allow 各256项、单项512 Unicode字符且不含换行，rules最多32条（kind最长24大写字母/数字/下划线，以字母开头；prefix 3–64字符或RE2 regex最多300字符二选一；有捕获组取首个参与匹配组）。API 无效配置拒绝持久化和发布；错误消息不回显原值。
-- 接线、协议与恢复边界见 [代理契约](proxy.md#隐私脱敏)。开关关闭后，已有字典仍用于还原上游历史占位符，客户端回传的签名思考仍会解封为上游原文，见代理契约。
+- 接线、协议与恢复边界见 [隐私契约](privacy.md)。开关关闭后，已有字典仍用于还原上游历史占位符，客户端回传的签名思考仍会解封为上游原文，见隐私契约。
 
 ## 已下线设置
 
@@ -100,7 +98,8 @@
 
 ## 存储
 
-- 存储相关配置全是引导期环境变量,不进系统设置(原因见「关键机制」引导期配置条)
+- **OpenAI 缓存 TTL 持久化**（2026-11-10）：`logs` 及日志 API 新增 `cache_30m_input_tokens`、`cache_12h_input_tokens`，启动时沿现有列迁移为旧库补零默认值；单条、批量和混合存储同步均保留两列。旧日志不反推TTL；`cache_creation_input_tokens` 继续表示所有写入分桶总量。全局与渠道价格配置新增可选 `cache_write_12h_price`、`cache_write_12h_price_high`，缺省与显式零价不同，旧统一写入价的覆盖语义不变，详见计费契约。
+- 存储相关配置全是引导期环境变量,不进系统设置(原因见「系统设置与连接生命周期」引导期配置条)
 - 模式:纯 SQLite(默认)/ 纯 MySQL(`CCLOAD_MYSQL`)/ 纯 PostgreSQL(`CCLOAD_POSTGRES`)/ 混合(主库 DSN + `CCLOAD_ENABLE_SQLITE_REPLICA=1`)
 - 互斥:`CCLOAD_MYSQL` 与 `CCLOAD_POSTGRES` 同时设置 → `log.Fatal`
 - PG DSN:URL(`postgres://user:pass@host:5432/db?sslmode=disable`)或 libpq 关键字串;驱动 `pgx/stdlib`

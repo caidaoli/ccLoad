@@ -33,7 +33,7 @@ pathspec 排除只剔除全部文件都在排除目录内的 commit；同时改�
 | `sdk/cliproxy/auth`（选择、冷却、额度、会话亲和）、`internal/credentialweight` | `selector*.go`、`key_selector.go`、`internal/cooldown/`、`oauth_quota_cost.go` | routing.md、proxy.md#故障切换 |
 | `sdk/api/handlers`、`internal/api`（handlers、请求体限制、压缩） | `proxy_handler.go`、`proxy_forward.go`、`proxy_stream.go` | proxy.md |
 | `internal/clienterror` | `internal/util/classifier.go`、`internal/cooldown/detection.go` | proxy.md#故障切换 |
-| `internal/thinking` 运行时部分（apply、validate、`provider/`） | `reasoning_*.go`、各 `*_wire.go` 的思考最终化 | routing.md、proxy.md#动态思考等级 |
+| `internal/thinking` 运行时部分（apply、validate、`provider/`） | `reasoning_*.go`、各 `*_wire.go` 的思考最终化 | routing.md、reasoning-auto.md |
 | `internal/registry`、`internal/client/*/models`、`internal/modelconfig`、`sdk/cliproxy/modelcatalog` | `model_catalog_sync.go`、`proxy_codex_models.go`、`codex_wire.go`、`internal/util/models_fetcher.go` | routing.md、upstream/codex.md |
 | `sdk/cliproxy/usage` | `internal/util/cost_calculator.go`、`internal/oauthcost/` | billing.md |
 | `internal/cache`、`sdk/cliproxy/session` | 签名回放和会话粘性：ccLoad 用纯 wire 载体和自己的会话缓存，先对照 protocol.md 再判断 | protocol.md |
