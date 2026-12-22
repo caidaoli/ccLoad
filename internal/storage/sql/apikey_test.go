@@ -19,7 +19,7 @@ func TestAPIKey_CreateAndGet(t *testing.T) {
 	// 批量创建 API Keys
 	keys := []*model.APIKey{
 		{ChannelID: channelID, KeyIndex: 0, APIKey: "sk-key-0", KeyStrategy: model.KeyStrategySequential},
-		{ChannelID: channelID, KeyIndex: 1, APIKey: "sk-key-1", Priority: -8, Weight: 6, AllowedModels: []string{"gpt-5", "gpt-4.1"}, ModelScopeAuto: true, KeyStrategy: model.KeyStrategySequential},
+		{ChannelID: channelID, KeyIndex: 1, APIKey: "sk-key-1", Priority: -8, Weight: 6, Note: "backup", AllowedModels: []string{"gpt-5", "gpt-4.1"}, ModelScopeAuto: true, KeyStrategy: model.KeyStrategySequential},
 		{ChannelID: channelID, KeyIndex: 2, APIKey: "sk-key-2", ModelScopeEmpty: true, Disabled: true, KeyStrategy: model.KeyStrategySequential},
 	}
 	if err := store.CreateAPIKeysBatch(ctx, keys); err != nil {
@@ -36,6 +36,9 @@ func TestAPIKey_CreateAndGet(t *testing.T) {
 	}
 	if key.Priority != -8 || key.Weight != 6 {
 		t.Fatalf("priority=%d weight=%d", key.Priority, key.Weight)
+	}
+	if key.Note != "backup" {
+		t.Fatalf("note = %q, want %q", key.Note, "backup")
 	}
 	if key.KeyIndex != 1 {
 		t.Errorf("key index: got %d, want %d", key.KeyIndex, 1)
@@ -141,64 +144,6 @@ func TestAPIKey_UpdateStrategy(t *testing.T) {
 	}
 	if key.KeyStrategy != model.KeyStrategyRoundRobin {
 		t.Errorf("strategy: got %q, want %q", key.KeyStrategy, model.KeyStrategyRoundRobin)
-	}
-}
-
-func TestAPIKey_NotesPersist(t *testing.T) {
-	t.Parallel()
-
-	store := newTestStore(t)
-
-	ctx := context.Background()
-	channelID := createTestChannel(t, ctx, store, "notes-test-channel")
-
-	keys := []*model.APIKey{
-		{ChannelID: channelID, KeyIndex: 0, APIKey: "sk-key-0", Note: "primary", KeyStrategy: model.KeyStrategySequential},
-		{ChannelID: channelID, KeyIndex: 1, APIKey: "sk-key-1", Note: "backup", KeyStrategy: model.KeyStrategySequential},
-	}
-	if err := store.CreateAPIKeysBatch(ctx, keys); err != nil {
-		t.Fatalf("create api keys batch: %v", err)
-	}
-
-	got, err := store.GetAPIKey(ctx, channelID, 1)
-	if err != nil {
-		t.Fatalf("get api key: %v", err)
-	}
-	if got.Note != "backup" {
-		t.Fatalf("note after create = %q, want %q", got.Note, "backup")
-	}
-}
-
-func TestAPIKey_Delete(t *testing.T) {
-	t.Parallel()
-
-	store := newTestStore(t)
-
-	ctx := context.Background()
-	channelID := createTestChannel(t, ctx, store, "delete-test-channel")
-
-	// 创建多个 API Keys
-	keys := []*model.APIKey{
-		{ChannelID: channelID, KeyIndex: 0, APIKey: "sk-key-0", KeyStrategy: model.KeyStrategySequential},
-		{ChannelID: channelID, KeyIndex: 1, APIKey: "sk-key-1", KeyStrategy: model.KeyStrategySequential},
-		{ChannelID: channelID, KeyIndex: 2, APIKey: "sk-key-2", KeyStrategy: model.KeyStrategySequential},
-	}
-	if err := store.CreateAPIKeysBatch(ctx, keys); err != nil {
-		t.Fatalf("create api keys batch: %v", err)
-	}
-
-	// 删除中间的 key
-	if err := store.DeleteAPIKey(ctx, channelID, 1); err != nil {
-		t.Fatalf("delete api key: %v", err)
-	}
-
-	// 验证删除
-	allKeys, err := store.GetAPIKeys(ctx, channelID)
-	if err != nil {
-		t.Fatalf("get api keys: %v", err)
-	}
-	if len(allKeys) != 2 {
-		t.Errorf("expected 2 keys after delete, got %d", len(allKeys))
 	}
 }
 

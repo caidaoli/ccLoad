@@ -84,17 +84,33 @@ func TestAdminAPI_CreateAuthToken_Basic(t *testing.T) {
 	}
 }
 
-func TestAdminAPI_CreateAuthToken_InvalidChannelRestrictionMode(t *testing.T) {
-	server := newInMemoryServer(t)
+/**
+ * @brief 验证渠道限制模式非法或费用上限缺少并发上限时拒绝创建令牌
+ * @param t 测试上下文
+ */
+func TestAdminAPI_CreateAuthToken_RejectsInvalidPayload(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"unknown channel restriction mode", "channel_restriction_mode", "denyy"},
+		{"cost limit without max concurrency", "cost_limit_usd", 1.0},
+		{"daily limit without max concurrency", "cost_daily_limit_usd", 1.0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newInMemoryServer(t)
 
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/auth-tokens", map[string]any{
-		"description":              "Test Token",
-		"channel_restriction_mode": "denyy",
-	}))
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/auth-tokens", map[string]any{
+				"description": "Test Token",
+				tt.field:      tt.value,
+			}))
 
-	server.HandleCreateAuthToken(c)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
+			server.HandleCreateAuthToken(c)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
+			}
+		})
 	}
 }
 
@@ -290,36 +306,6 @@ func TestAdminAPI_CreateAuthToken_NegativeMaxConcurrency(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("Expected 400, got %d", w.Code)
-	}
-}
-
-func TestAdminAPI_CreateAuthToken_CostLimitRequiresMaxConcurrency(t *testing.T) {
-	server := newInMemoryServer(t)
-
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/auth-tokens", map[string]any{
-		"description":    "limited token",
-		"cost_limit_usd": 1.0,
-	}))
-
-	server.HandleCreateAuthToken(c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
-	}
-}
-
-func TestAdminAPI_CreateAuthToken_DailyLimitRequiresMaxConcurrency(t *testing.T) {
-	server := newInMemoryServer(t)
-
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/auth-tokens", map[string]any{
-		"description":          "daily limited token",
-		"cost_daily_limit_usd": 1.0,
-	}))
-
-	server.HandleCreateAuthToken(c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
 	}
 }
 

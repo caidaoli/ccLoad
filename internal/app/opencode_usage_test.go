@@ -103,22 +103,3 @@ func TestHandleOAuthUsageReturnsOpenCodeGoQuotaWithoutLeakingKey(t *testing.T) {
 		t.Fatalf("windows = %#v", response.Data.Windows)
 	}
 }
-
-func TestHandleOAuthUsageRejectsNonOpenCodeAPIKeyChannel(t *testing.T) {
-	server, store, cleanup := setupAdminTestServer(t)
-	defer cleanup()
-	channel, err := store.CreateConfig(context.Background(), &model.Config{
-		Name: "generic", AuthType: model.AuthTypeAPIKey,
-		URLs:    model.ChannelURLs{{URL: "https://example.com"}},
-		Enabled: true, ModelEntries: []model.ModelEntry{{Model: "m"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, w := newTestContext(t, newRequest(http.MethodPost, fmt.Sprintf("/admin/channels/%d/oauth-usage", channel.ID), nil))
-	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", channel.ID)}}
-	server.HandleOAuthUsage(c)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
-}

@@ -190,13 +190,6 @@ func TestMarkSSEErrorForwardResultRejectsNonErrorWebsocketStatus(t *testing.T) {
 	}
 }
 
-func TestClassifySSEErrorStatusTreatsWebsocketConnectionLimitAsRateLimit(t *testing.T) {
-	body := []byte(`{"type":"error","error":{"code":"websocket_connection_limit_reached"}}`)
-	if got := classifySSEErrorStatus(body); got != http.StatusTooManyRequests {
-		t.Fatalf("status=%d, want 429", got)
-	}
-}
-
 /**
  * @brief 验证缺少 type 的错误帧被识别为错误，显式类型的正常事件不被误判。
  * @param t 测试上下文。

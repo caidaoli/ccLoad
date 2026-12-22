@@ -729,53 +729,34 @@ func TestResponsesWebsocketUpgradeAndRejectUnsupportedEvent(t *testing.T) {
 	}
 }
 
-// TestResponsesWebsocketAcceptsCodexDirectRouteAlias verifies the Codex CLI
-// direct route (/backend-api/codex/responses, chatgpt_base_url compatible)
-// upgrades and completes a turn exactly like the canonical /v1/responses
-// path. This mirrors CLIProxyAPI's codexDirect route group.
-func TestResponsesWebsocketAcceptsCodexDirectRouteAlias(t *testing.T) {
+/**
+ * @brief 验证 Codex 路径别名可建立 Responses WebSocket 并完成一轮请求
+ * @param t 测试上下文
+ */
+func TestResponsesWebsocketAcceptsCodexPathAliases(t *testing.T) {
 	t.Parallel()
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-alias\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	env := setupProxyTestEnv(t, []testChannel{{
-		name: "codex-direct-alias", upstreamProtocol: "codex", models: "gpt-test", priority: 100,
-	}}, map[int]string{0: upstream.URL})
-	conn := dialResponsesWebsocketAtPath(t, env.engine, "test-api-key", "/backend-api/codex/responses")
+	for _, path := range []string{"/backend-api/codex/responses", "/v1/codex/responses"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-alias\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			}))
+			env := setupProxyTestEnv(t, []testChannel{{
+				name: "codex-path-alias", upstreamProtocol: "codex", models: "gpt-test", priority: 100,
+			}}, map[int]string{0: upstream.URL})
+			conn := dialResponsesWebsocketAtPath(t, env.engine, "test-api-key", path)
 
-	if err := conn.WriteJSON(map[string]any{
-		"type": "response.create", "model": "gpt-test",
-		"input": []any{map[string]any{"role": "user", "content": "hello"}},
-	}); err != nil {
-		t.Fatalf("write turn over codex direct alias: %v", err)
+			if err := conn.WriteJSON(map[string]any{
+				"type": "response.create", "model": "gpt-test",
+				"input": []any{map[string]any{"role": "user", "content": "hello"}},
+			}); err != nil {
+				t.Fatalf("write turn: %v", err)
+			}
+			readWebsocketUntilType(t, conn, "response.completed")
+		})
 	}
-	readWebsocketUntilType(t, conn, "response.completed")
-}
-
-// TestResponsesWebsocketAcceptsV1CodexPath verifies the omp/pi Codex flavor
-// path (/v1/codex/responses, baseUrl + "/codex/responses") upgrades and
-// completes a turn exactly like the canonical /v1/responses path.
-func TestResponsesWebsocketAcceptsV1CodexPath(t *testing.T) {
-	t.Parallel()
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-v1codex\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	env := setupProxyTestEnv(t, []testChannel{{
-		name: "codex-v1-path", upstreamProtocol: "codex", models: "gpt-test", priority: 100,
-	}}, map[int]string{0: upstream.URL})
-	conn := dialResponsesWebsocketAtPath(t, env.engine, "test-api-key", "/v1/codex/responses")
-
-	if err := conn.WriteJSON(map[string]any{
-		"type": "response.create", "model": "gpt-test",
-		"input": []any{map[string]any{"role": "user", "content": "hello"}},
-	}); err != nil {
-		t.Fatalf("write turn over /v1/codex/responses: %v", err)
-	}
-	readWebsocketUntilType(t, conn, "response.completed")
 }
 
 // TestCodexResponsePathsHTTPSSEFallback verifies the codex response path

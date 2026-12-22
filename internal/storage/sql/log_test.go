@@ -91,17 +91,18 @@ func TestLog_AddAndList(t *testing.T) {
 
 	now := time.Now()
 	log := &model.LogEntry{
-		Time:           newJSONTime(now),
-		Model:          "gpt-4",
-		ActualModel:    "gpt-4-sent",
-		ResponseModel:  "gpt-4-served",
-		ChannelID:      channelID,
-		ClientProtocol: "openai",
-		StatusCode:     200,
-		Message:        "success",
-		Duration:       1.5,
-		IsStreaming:    false,
-		APIKeyUsed:     "abcd...efgh",
+		Time:            newJSONTime(now),
+		Model:           "gpt-4",
+		ActualModel:     "gpt-4-sent",
+		ResponseModel:   "gpt-4-served",
+		ChannelID:       channelID,
+		ClientProtocol:  "openai",
+		StatusCode:      200,
+		Message:         "success",
+		Duration:        1.5,
+		IsStreaming:     false,
+		ReasoningTokens: 1234,
+		APIKeyUsed:      "abcd...efgh",
 	}
 	if err := store.AddLog(ctx, log); err != nil {
 		t.Fatalf("add log: %v", err)
@@ -118,6 +119,9 @@ func TestLog_AddAndList(t *testing.T) {
 	}
 	if len(logs) > 0 && logs[0].Model != "gpt-4" {
 		t.Errorf("model: got %q, want %q", logs[0].Model, "gpt-4")
+	}
+	if len(logs) > 0 && logs[0].ReasoningTokens != 1234 {
+		t.Errorf("reasoning_tokens: got %d, want 1234", logs[0].ReasoningTokens)
 	}
 	if len(logs) > 0 && logs[0].ClientProtocol != "openai" {
 		t.Errorf("client_protocol: got %q, want openai", logs[0].ClientProtocol)
@@ -421,39 +425,6 @@ func TestLog_BatchAccumulatesOAuthQuotaStandardCostByPeriod(t *testing.T) {
 	}
 	if rollbackLogs != 0 {
 		t.Fatalf("rolled back log count = %d, want 0", rollbackLogs)
-	}
-}
-
-func TestLog_AddAndListPersistsReasoningTokens(t *testing.T) {
-	t.Parallel()
-
-	store := newTestStore(t)
-
-	ctx := context.Background()
-	channelID := createTestChannel(t, ctx, store, "log-reasoning-token-channel")
-
-	now := time.Now()
-	if err := store.AddLog(ctx, &model.LogEntry{
-		Time:            newJSONTime(now),
-		Model:           "gpt-5-codex",
-		ChannelID:       channelID,
-		StatusCode:      200,
-		Message:         "success",
-		ThinkingEffort:  "xhigh",
-		ReasoningTokens: 1234,
-	}); err != nil {
-		t.Fatalf("add log: %v", err)
-	}
-
-	logs, err := store.ListLogs(ctx, now.Add(-time.Hour), 10, 0, nil)
-	if err != nil {
-		t.Fatalf("list logs: %v", err)
-	}
-	if len(logs) != 1 {
-		t.Fatalf("len(logs)=%d, want 1", len(logs))
-	}
-	if logs[0].ReasoningTokens != 1234 {
-		t.Fatalf("reasoning_tokens=%d, want 1234", logs[0].ReasoningTokens)
 	}
 }
 

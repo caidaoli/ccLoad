@@ -1001,67 +1001,43 @@ func TestHandleCreateChannel_RejectsIncompleteCooldownRulesWithoutPersisting(t *
 	}
 }
 
+/**
+ * @brief 验证创建渠道时保存协议转换模式，且响应不暴露已移除的 protocol_transforms
+ * @param t 测试上下文
+ */
 func TestHandleCreateChannel_PersistsProtocolTransformModeAndIgnoresRemovedTransforms(t *testing.T) {
-	server, _, cleanup := setupAdminTestServer(t)
-	defer cleanup()
+	for _, mode := range []string{model.ProtocolTransformModeLocal, model.ProtocolTransformModeUpstream} {
+		t.Run(mode, func(t *testing.T) {
+			server, _, cleanup := setupAdminTestServer(t)
+			defer cleanup()
 
-	payload := map[string]any{
-		"name":                    "Transform-Channel",
-		"api_key":                 "sk-transform",
-		"urls":                    []map[string]any{{"url": "https://transform.example.com"}},
-		"priority":                42,
-		"protocol_transforms":     []string{"openai", "anthropic"},
-		"protocol_transform_mode": "local",
-		"models": []map[string]any{
-			{"model": "gemini-2.5-pro"},
-		},
-		"enabled": true,
-	}
+			payload := map[string]any{
+				"name":                    "Transform-Channel",
+				"api_key":                 "sk-transform",
+				"urls":                    []map[string]any{{"url": "https://transform.example.com"}},
+				"priority":                42,
+				"protocol_transforms":     []string{"openai", "anthropic"},
+				"protocol_transform_mode": mode,
+				"models": []map[string]any{
+					{"model": "gemini-2.5-pro"},
+				},
+				"enabled": true,
+			}
 
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels", payload))
-	server.handleCreateChannel(c)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("期望状态码 %d，实际 %d，响应体: %s", http.StatusCreated, w.Code, w.Body.String())
-	}
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels", payload))
+			server.handleCreateChannel(c)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("期望状态码 %d，实际 %d，响应体: %s", http.StatusCreated, w.Code, w.Body.String())
+			}
 
-	resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
-	if resp.Data["protocol_transform_mode"] != model.ProtocolTransformModeLocal {
-		t.Fatalf("protocol_transform_mode=%v, want local", resp.Data["protocol_transform_mode"])
-	}
-	if _, exists := resp.Data["protocol_transforms"]; exists {
-		t.Fatalf("response must not expose removed protocol_transforms: %+v", resp.Data)
-	}
-}
-
-func TestHandleCreateChannel_PersistsUpstreamProtocolTransformMode(t *testing.T) {
-	server, _, cleanup := setupAdminTestServer(t)
-	defer cleanup()
-
-	payload := map[string]any{
-		"name":                    "Upstream-Mode-Channel",
-		"api_key":                 "sk-upstream-mode",
-		"urls":                    []map[string]any{{"url": "https://upstream-mode.example.com"}},
-		"priority":                23,
-		"protocol_transforms":     []string{"gemini"},
-		"protocol_transform_mode": "upstream",
-		"models": []map[string]any{
-			{"model": "claude-sonnet-4-5"},
-		},
-		"enabled": true,
-	}
-
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels", payload))
-	server.handleCreateChannel(c)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("期望 status=%d 允许 upstream 模式创建，实际=%d，响应体: %s", http.StatusCreated, w.Code, w.Body.String())
-	}
-
-	resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
-	if resp.Data["protocol_transform_mode"] != model.ProtocolTransformModeUpstream {
-		t.Fatalf("protocol_transform_mode=%v, want upstream", resp.Data["protocol_transform_mode"])
-	}
-	if _, exists := resp.Data["protocol_transforms"]; exists {
-		t.Fatalf("response must not echo removed protocol_transforms: %+v", resp.Data)
+			resp := mustParseAPIResponse[map[string]any](t, w.Body.Bytes())
+			if resp.Data["protocol_transform_mode"] != mode {
+				t.Fatalf("protocol_transform_mode=%v, want %s", resp.Data["protocol_transform_mode"], mode)
+			}
+			if _, exists := resp.Data["protocol_transforms"]; exists {
+				t.Fatalf("response must not expose removed protocol_transforms: %+v", resp.Data)
+			}
+		})
 	}
 }
 

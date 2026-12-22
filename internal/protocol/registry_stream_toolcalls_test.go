@@ -717,31 +717,6 @@ data: {"type":"response.output_item.done","item":{"type":"function_call","id":"t
 	}
 }
 
-func TestRegistry_Stream_CodexToAnthropic_FunctionCallUsesCallID(t *testing.T) {
-	t.Parallel()
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	codexChunk := `event: response.output_item.done
-data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_fc1","name":"calculator","arguments":"{\"expr\":\"1+2\"}"}}
-
-`
-
-	var state any
-	out, err := reg.TranslateResponseStream(context.Background(), protocol.Codex, protocol.Anthropic, "claude-3-5-sonnet", nil, nil, []byte(codexChunk), &state)
-	if err != nil {
-		t.Fatalf("stream error: %v", err)
-	}
-	if len(out) == 0 {
-		t.Fatalf("expected output chunks, got none")
-	}
-
-	result := string(bytes.Join(out, nil))
-	if !strings.Contains(result, `"id":"call_fc1"`) {
-		t.Fatalf("expected tool_use id to preserve call_id, got:\n%s", result)
-	}
-}
-
 func TestRegistry_Stream_CodexToAnthropic_FunctionCallCompletion(t *testing.T) {
 	t.Parallel()
 	reg := protocol.NewRegistry()
@@ -771,6 +746,9 @@ data: {"type":"response.completed","response":{"id":"resp_1","model":"claude-3-5
 	result := string(bytes.Join(outputs, nil))
 	if strings.Count(result, `event: content_block_stop`) != 1 {
 		t.Fatalf("expected exactly one content_block_stop for tool-only response, got:\n%s", result)
+	}
+	if !strings.Contains(result, `"id":"call_fc1"`) {
+		t.Fatalf("expected tool_use id to preserve call_id, got:\n%s", result)
 	}
 	if !strings.Contains(result, `"stop_reason":"tool_use"`) {
 		t.Fatalf("expected stop_reason=tool_use for tool-only response, got:\n%s", result)

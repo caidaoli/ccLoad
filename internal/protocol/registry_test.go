@@ -18,28 +18,42 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestRegistry_TranslateRequest_OpenAIToGemini(t *testing.T) {
+/**
+ * @brief 验证各客户端协议的纯文本请求转换为 Gemini 后只含一条 user 内容
+ * @param t 测试上下文
+ */
+func TestRegistry_TranslateRequest_TextToGemini(t *testing.T) {
 	reg := protocol.NewRegistry()
 	builtin.Register(reg)
 
-	raw := []byte(`{"model":"gemini-2.5-pro","messages":[{"role":"user","content":"hello"}],"stream":false}`)
-	got, err := reg.TranslateRequest(protocol.OpenAI, protocol.Gemini, "gemini-2.5-pro", raw, false)
-	if err != nil {
-		t.Fatalf("TranslateRequest failed: %v", err)
-	}
-	var request struct {
-		Contents []struct {
-			Role  string `json:"role"`
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"contents"`
-	}
-	if err := json.Unmarshal(got, &request); err != nil {
-		t.Fatalf("unmarshal translated request: %v", err)
-	}
-	if len(request.Contents) != 1 || request.Contents[0].Role != "user" || len(request.Contents[0].Parts) != 1 || request.Contents[0].Parts[0].Text != "hello" {
-		t.Fatalf("unexpected translated request: %s", got)
+	for _, tt := range []struct {
+		client protocol.Protocol
+		raw    string
+	}{
+		{protocol.OpenAI, `{"model":"gemini-2.5-pro","messages":[{"role":"user","content":"hello"}],"stream":false}`},
+		{protocol.Anthropic, `{"model":"gemini-2.5-pro","messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`},
+		{protocol.Codex, `{"model":"gemini-2.5-pro","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`},
+	} {
+		t.Run(string(tt.client), func(t *testing.T) {
+			got, err := reg.TranslateRequest(tt.client, protocol.Gemini, "gemini-2.5-pro", []byte(tt.raw), false)
+			if err != nil {
+				t.Fatalf("TranslateRequest failed: %v", err)
+			}
+			var request struct {
+				Contents []struct {
+					Role  string `json:"role"`
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"contents"`
+			}
+			if err := json.Unmarshal(got, &request); err != nil {
+				t.Fatalf("unmarshal translated request: %v", err)
+			}
+			if len(request.Contents) != 1 || request.Contents[0].Role != "user" || len(request.Contents[0].Parts) != 1 || request.Contents[0].Parts[0].Text != "hello" {
+				t.Fatalf("unexpected translated request: %s", got)
+			}
+		})
 	}
 }
 
@@ -82,31 +96,6 @@ func TestRegistry_TranslateResponseNonStream_GeminiToOpenAI(t *testing.T) {
 	}
 	if response.ID == "" || response.Object != "chat.completion" || response.Model != "gemini-2.5-pro" || len(response.Choices) != 1 || response.Choices[0].Message.Role != "assistant" || response.Choices[0].Message.Content != "world" || string(response.Choices[0].FinishReason) != "null" || response.Usage.PromptTokens != 3 || response.Usage.CompletionTokens != 5 || response.Usage.TotalTokens != 8 {
 		t.Fatalf("unexpected translated response: %s", got)
-	}
-}
-
-func TestRegistry_TranslateRequest_AnthropicToGemini(t *testing.T) {
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	raw := []byte(`{"model":"gemini-2.5-pro","messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`)
-	got, err := reg.TranslateRequest(protocol.Anthropic, protocol.Gemini, "gemini-2.5-pro", raw, false)
-	if err != nil {
-		t.Fatalf("TranslateRequest failed: %v", err)
-	}
-	var request struct {
-		Contents []struct {
-			Role  string `json:"role"`
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"contents"`
-	}
-	if err := json.Unmarshal(got, &request); err != nil {
-		t.Fatalf("unmarshal translated request: %v", err)
-	}
-	if len(request.Contents) != 1 || request.Contents[0].Role != "user" || len(request.Contents[0].Parts) != 1 || request.Contents[0].Parts[0].Text != "hello" {
-		t.Fatalf("unexpected translated request: %s", got)
 	}
 }
 
@@ -260,31 +249,6 @@ func TestRegistry_TranslateResponseNonStream_GeminiToAnthropic(t *testing.T) {
 	}
 	if !strings.Contains(string(got), `"type":"message"`) || !strings.Contains(string(got), `"role":"assistant"`) || !strings.Contains(string(got), `"type":"text"`) || !strings.Contains(string(got), `"text":"world"`) || !strings.Contains(string(got), `"model":"gemini-2.5-pro"`) || !strings.Contains(string(got), `"stop_reason":"end_turn"`) {
 		t.Fatalf("unexpected translated response: %s", got)
-	}
-}
-
-func TestRegistry_TranslateRequest_CodexToGemini(t *testing.T) {
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	raw := []byte(`{"model":"gemini-2.5-pro","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
-	got, err := reg.TranslateRequest(protocol.Codex, protocol.Gemini, "gemini-2.5-pro", raw, false)
-	if err != nil {
-		t.Fatalf("TranslateRequest failed: %v", err)
-	}
-	var request struct {
-		Contents []struct {
-			Role  string `json:"role"`
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"contents"`
-	}
-	if err := json.Unmarshal(got, &request); err != nil {
-		t.Fatalf("unmarshal translated request: %v", err)
-	}
-	if len(request.Contents) != 1 || request.Contents[0].Role != "user" || len(request.Contents[0].Parts) != 1 || request.Contents[0].Parts[0].Text != "hello" {
-		t.Fatalf("unexpected translated request: %s", got)
 	}
 }
 
@@ -1971,36 +1935,25 @@ func TestRegistry_TranslateRequest_CodexToGemini_SupportsStructuredContent(t *te
 	}
 }
 
-func TestRegistry_TranslateRequest_OpenAIToGemini_RejectsUnknownStructuredContent(t *testing.T) {
+/**
+ * @brief 验证各客户端协议转 Gemini 时拒绝未知的结构化内容类型
+ * @param t 测试上下文
+ */
+func TestRegistry_TranslateRequest_ToGemini_RejectsUnknownStructuredContent(t *testing.T) {
 	reg := protocol.NewRegistry()
 	builtin.Register(reg)
 
-	raw := []byte(`{"model":"gemini-2.5-pro","messages":[{"role":"user","content":[{"type":"mystery","value":true}]}]}`)
-	_, err := reg.TranslateRequest(protocol.OpenAI, protocol.Gemini, "gemini-2.5-pro", raw, false)
-	if err == nil {
-		t.Fatal("expected unsupported structured content error")
-	}
-}
-
-func TestRegistry_TranslateRequest_AnthropicToGemini_RejectsUnknownStructuredContent(t *testing.T) {
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	raw := []byte(`{"model":"gemini-2.5-pro","messages":[{"role":"user","content":[{"type":"mystery","value":true}]}]}`)
-	_, err := reg.TranslateRequest(protocol.Anthropic, protocol.Gemini, "gemini-2.5-pro", raw, false)
-	if err == nil {
-		t.Fatal("expected unsupported structured content error")
-	}
-}
-
-func TestRegistry_TranslateRequest_CodexToGemini_RejectsUnknownStructuredContent(t *testing.T) {
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	raw := []byte(`{"model":"gemini-2.5-pro","input":[{"type":"message","role":"user","content":[{"type":"mystery","value":true}]}]}`)
-	_, err := reg.TranslateRequest(protocol.Codex, protocol.Gemini, "gemini-2.5-pro", raw, false)
-	if err == nil {
-		t.Fatal("expected unsupported codex input error")
+	messages := `{"model":"gemini-2.5-pro","messages":[{"role":"user","content":[{"type":"mystery","value":true}]}]}`
+	for client, raw := range map[protocol.Protocol]string{
+		protocol.OpenAI:    messages,
+		protocol.Anthropic: messages,
+		protocol.Codex:     `{"model":"gemini-2.5-pro","input":[{"type":"message","role":"user","content":[{"type":"mystery","value":true}]}]}`,
+	} {
+		t.Run(string(client), func(t *testing.T) {
+			if _, err := reg.TranslateRequest(client, protocol.Gemini, "gemini-2.5-pro", []byte(raw), false); err == nil {
+				t.Fatal("expected unsupported structured content error")
+			}
+		})
 	}
 }
 
@@ -2036,43 +1989,41 @@ func TestBuildTransformPlan_SupportedTransformDefaults(t *testing.T) {
 	}
 }
 
-func TestBuildTransformPlan_SupportsAnthropicToOpenAI(t *testing.T) {
-	plan, err := protocol.BuildTransformPlan(
-		protocol.Anthropic,
-		protocol.OpenAI,
-		"/v1/messages",
-		"",
-		[]byte(`{"model":"gpt-4o"}`),
-		nil,
-		"gpt-4o",
-		"",
-		false,
-	)
-	if err != nil {
-		t.Fatalf("BuildTransformPlan failed: %v", err)
-	}
-	if !plan.NeedsTransform || plan.RequestFamily != protocol.RequestFamilyMessages {
-		t.Fatalf("unexpected plan: %+v", plan)
-	}
-}
-
-func TestBuildTransformPlan_SupportsAnthropicToCodex(t *testing.T) {
-	plan, err := protocol.BuildTransformPlan(
-		protocol.Anthropic,
-		protocol.Codex,
-		"/v1/messages",
-		"",
-		[]byte(`{"model":"gpt-5-codex"}`),
-		nil,
-		"gpt-5-codex",
-		"",
-		true,
-	)
-	if err != nil {
-		t.Fatalf("BuildTransformPlan failed: %v", err)
-	}
-	if !plan.NeedsTransform || plan.RequestFamily != protocol.RequestFamilyMessages {
-		t.Fatalf("unexpected plan: %+v", plan)
+/**
+ * @brief 验证各协议组合的转换计划保留请求族与流式标记
+ * @param t 测试上下文
+ */
+func TestBuildTransformPlan_SupportedPairs(t *testing.T) {
+	geminiBody := `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`
+	for _, tt := range []struct {
+		name          string
+		client        protocol.Protocol
+		upstream      protocol.Protocol
+		path          string
+		upstreamPath  string
+		body          string
+		originalModel string
+		actualModel   string
+		streaming     bool
+		family        protocol.RequestFamily
+	}{
+		{"anthropic to openai", protocol.Anthropic, protocol.OpenAI, "/v1/messages", "", `{"model":"gpt-4o"}`, "gpt-4o", "", false, protocol.RequestFamilyMessages},
+		{"anthropic to codex", protocol.Anthropic, protocol.Codex, "/v1/messages", "", `{"model":"gpt-5-codex"}`, "gpt-5-codex", "", true, protocol.RequestFamilyMessages},
+		{"openai to codex", protocol.OpenAI, protocol.Codex, "/v1/chat/completions", "", `{"model":"gpt-5-codex"}`, "gpt-5-codex", "", false, protocol.RequestFamilyChatCompletions},
+		{"codex to openai", protocol.Codex, protocol.OpenAI, "/v1/responses", "", `{"model":"gpt-4o"}`, "gpt-4o", "", false, protocol.RequestFamilyResponses},
+		{"codex to anthropic with base path prefix", protocol.Codex, protocol.Anthropic, "/anthropic/v1/responses", "/anthropic/v1/messages", `{"model":"claude-3-5-sonnet"}`, "claude-3-5-sonnet", "", false, protocol.RequestFamilyResponses},
+		{"gemini to anthropic", protocol.Gemini, protocol.Anthropic, "/v1beta/models/gemini-2.5-pro:generateContent", "/v1/messages", geminiBody, "gemini-2.5-pro", "claude-3-5-sonnet", false, protocol.RequestFamilyGenerateContent},
+		{"gemini to codex", protocol.Gemini, protocol.Codex, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", "/v1/responses", geminiBody, "gemini-2.5-pro", "gpt-5-codex", true, protocol.RequestFamilyGenerateContent},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := protocol.BuildTransformPlan(tt.client, tt.upstream, tt.path, tt.upstreamPath, []byte(tt.body), nil, tt.originalModel, tt.actualModel, tt.streaming)
+			if err != nil {
+				t.Fatalf("BuildTransformPlan failed: %v", err)
+			}
+			if !plan.NeedsTransform || plan.RequestFamily != tt.family || plan.Streaming != tt.streaming {
+				t.Fatalf("unexpected plan: %+v", plan)
+			}
+		})
 	}
 }
 
@@ -2254,66 +2205,6 @@ func TestBuildTransformPlan_SameProtocolNoOp(t *testing.T) {
 	}
 	if got := string(plan.TranslatedBody); got != `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}` {
 		t.Fatalf("expected translated body to reuse original body, got %s", got)
-	}
-}
-
-func TestBuildTransformPlan_SupportsOpenAIToCodex(t *testing.T) {
-	plan, err := protocol.BuildTransformPlan(
-		protocol.OpenAI,
-		protocol.Codex,
-		"/v1/chat/completions",
-		"",
-		[]byte(`{"model":"gpt-5-codex"}`),
-		nil,
-		"gpt-5-codex",
-		"",
-		false,
-	)
-	if err != nil {
-		t.Fatalf("BuildTransformPlan failed: %v", err)
-	}
-	if !plan.NeedsTransform || plan.RequestFamily != protocol.RequestFamilyChatCompletions {
-		t.Fatalf("unexpected plan: %+v", plan)
-	}
-}
-
-func TestBuildTransformPlan_SupportsCodexToOpenAI(t *testing.T) {
-	plan, err := protocol.BuildTransformPlan(
-		protocol.Codex,
-		protocol.OpenAI,
-		"/v1/responses",
-		"",
-		[]byte(`{"model":"gpt-4o"}`),
-		nil,
-		"gpt-4o",
-		"",
-		false,
-	)
-	if err != nil {
-		t.Fatalf("BuildTransformPlan failed: %v", err)
-	}
-	if !plan.NeedsTransform || plan.RequestFamily != protocol.RequestFamilyResponses {
-		t.Fatalf("unexpected plan: %+v", plan)
-	}
-}
-
-func TestBuildTransformPlan_SupportsCodexToAnthropicWithBasePathPrefix(t *testing.T) {
-	plan, err := protocol.BuildTransformPlan(
-		protocol.Codex,
-		protocol.Anthropic,
-		"/anthropic/v1/responses",
-		"/anthropic/v1/messages",
-		[]byte(`{"model":"claude-3-5-sonnet"}`),
-		nil,
-		"claude-3-5-sonnet",
-		"",
-		false,
-	)
-	if err != nil {
-		t.Fatalf("BuildTransformPlan failed: %v", err)
-	}
-	if !plan.NeedsTransform || plan.RequestFamily != protocol.RequestFamilyResponses {
-		t.Fatalf("unexpected plan: %+v", plan)
 	}
 }
 

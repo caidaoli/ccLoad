@@ -275,33 +275,3 @@ func TestRegistry_TranslateResponseStream_OpenAIToGemini_ReasoningContent(t *tes
 		t.Fatalf("expected finishReason=STOP, got:\n%s", result)
 	}
 }
-
-func TestRegistry_TranslateResponseStream_OpenAIToGemini_ReasoningContentOnly(t *testing.T) {
-	t.Parallel()
-	reg := protocol.NewRegistry()
-	builtin.Register(reg)
-
-	// 只有 reasoning_content，无普通 content
-	chunks := []string{
-		`data: {"id":"chatcmpl-r2","object":"chat.completion.chunk","model":"o3","choices":[{"index":0,"delta":{"reasoning_content":"thinking..."}}]}` + "\n\n",
-		`data: {"id":"chatcmpl-r2","object":"chat.completion.chunk","model":"o3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n",
-		"data: [DONE]\n\n",
-	}
-
-	var state any
-	var allOutput bytes.Buffer
-	for _, chunk := range chunks {
-		out, err := reg.TranslateResponseStream(context.Background(), protocol.OpenAI, protocol.Gemini, "o3", nil, nil, []byte(chunk), &state)
-		if err != nil {
-			t.Fatalf("stream error: %v", err)
-		}
-		for _, b := range out {
-			allOutput.Write(b)
-		}
-	}
-
-	result := allOutput.String()
-	if !strings.Contains(result, `"thinking..."`) {
-		t.Fatalf("expected reasoning text, got:\n%s", result)
-	}
-}

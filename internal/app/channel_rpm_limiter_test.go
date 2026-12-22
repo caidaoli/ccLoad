@@ -37,31 +37,6 @@ func TestChannelRPMLimiterZeroLimitIsUnlimited(t *testing.T) {
 	}
 }
 
-func TestChannelRPMLimiterRejectsAfterLimitWithinRollingMinute(t *testing.T) {
-	clock := &channelRPMFakeClock{now: time.Unix(1000, 0)}
-	limiter := newRPMLimiter(clock.Now)
-
-	if !limiter.reserve(7, 2).allowed {
-		t.Fatal("first request rejected")
-	}
-	if !limiter.reserve(7, 2).allowed {
-		t.Fatal("second request rejected")
-	}
-	if limiter.reserve(7, 2).allowed {
-		t.Fatal("third request allowed within the same minute")
-	}
-
-	clock.Advance(59 * time.Second)
-	if limiter.reserve(7, 2).allowed {
-		t.Fatal("request allowed before the rolling minute expired")
-	}
-
-	clock.Advance(time.Second)
-	if !limiter.reserve(7, 2).allowed {
-		t.Fatal("request rejected after the rolling minute expired")
-	}
-}
-
 func TestChannelRPMLimiterReportsRetryAfter(t *testing.T) {
 	clock := &channelRPMFakeClock{now: time.Unix(1000, 0)}
 	limiter := newRPMLimiter(clock.Now)
@@ -88,6 +63,11 @@ func TestChannelRPMLimiterReportsRetryAfter(t *testing.T) {
 	}
 	if result.retryAfter != time.Second {
 		t.Fatalf("retryAfter=%v, want %v", result.retryAfter, time.Second)
+	}
+
+	clock.Advance(time.Second)
+	if !limiter.reserve(7, 2).allowed {
+		t.Fatal("request rejected after the rolling minute expired")
 	}
 }
 

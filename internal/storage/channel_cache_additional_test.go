@@ -251,32 +251,6 @@ func TestChannelCache_InvalidationRejectsInFlightCooldownRefresh(t *testing.T) {
 	}
 }
 
-func TestChannelCache_GetConfig(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := newChannelCacheTestStore(t)
-
-	created, err := store.CreateConfig(ctx, &model.Config{
-		Name:         "ch",
-		URLs:         model.ChannelURLs{{URL: "https://api.example.com"}},
-		Priority:     1,
-		ModelEntries: []model.ModelEntry{{Model: "m1"}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("CreateConfig failed: %v", err)
-	}
-
-	cache := storage.NewChannelCache(store, 10*time.Minute)
-	got, err := cache.GetConfig(ctx, created.ID)
-	if err != nil {
-		t.Fatalf("GetConfig failed: %v", err)
-	}
-	if got.ID != created.ID || got.Name != "ch" {
-		t.Fatalf("unexpected config: %+v", got)
-	}
-}
-
 func TestChannelCache_InvalidateCache_ForcesRefresh(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

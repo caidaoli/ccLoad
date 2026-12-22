@@ -1631,6 +1631,7 @@ func TestClassifySSEErrorStatus_RateLimits(t *testing.T) {
 		body []byte
 	}{
 		{name: "turn_capacity_code_only", body: []byte(`{"type":"error","error":{"code":"turn_rate_limit_exceeded"}}`)},
+		{name: "websocket_connection_limit", body: []byte(`{"type":"error","error":{"code":"websocket_connection_limit_reached"}}`)},
 		{name: "model_capacity_nested", body: []byte(`{"type":"response.failed","response":{"error":{"code":"model_at_capacity"}}}`)},
 		{name: "capacity_message", body: []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"Service is at capacity"}}`)},
 		{

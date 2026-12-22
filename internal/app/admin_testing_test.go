@@ -4708,93 +4708,54 @@ func TestHandleChannelTest_AllowsDisabledConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestHandleChannelTest_RejectsMissingClientProtocol(t *testing.T) {
+/**
+ * @brief 验证客户端协议缺失或未知时渠道检测返回 400 且不请求上游
+ * @param t 测试上下文
+ */
+func TestHandleChannelTest_RejectsInvalidClientProtocol(t *testing.T) {
 	t.Parallel()
-	var gotPath string
+	for name, payload := range map[string]map[string]any{
+		"missing": {"model": "gpt-4.1"},
+		"unknown": {"model": "gpt-4.1", "client_protocol": "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var upstreamCalls atomic.Int32
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				upstreamCalls.Add(1)
+				_, _ = w.Write([]byte(`{"id":"chatcmpl-test","choices":[{"message":{"content":"ok"}}]}`))
+			}))
 
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"chatcmpl-test","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
-	}))
-	defer upstream.Close()
+			srv := newInMemoryServer(t)
+			srv.client = upstream.Client()
+			ctx := context.Background()
 
-	srv := newInMemoryServer(t)
-	srv.client = upstream.Client()
-	ctx := context.Background()
+			created, err := srv.store.CreateConfig(ctx, &model.Config{
+				Name:         "invalid-client-protocol",
+				URLs:         model.ChannelURLs{{URL: upstream.URL}},
+				Priority:     1,
+				ModelEntries: []model.ModelEntry{{Model: "gpt-4.1"}},
+				Enabled:      true,
+			})
+			if err != nil {
+				t.Fatalf("CreateConfig failed: %v", err)
+			}
+			if err := srv.store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: created.ID, KeyIndex: 0, APIKey: "sk-test-key"}}); err != nil {
+				t.Fatalf("CreateAPIKeysBatch failed: %v", err)
+			}
 
-	created, err := srv.store.CreateConfig(ctx, &model.Config{
-		Name:                  "default-protocol-transform-openai",
-		URLs:                  model.ChannelURLs{{URL: upstream.URL}},
-		Priority:              1,
-		ProtocolTransformMode: model.ProtocolTransformModeUpstream,
-		ModelEntries:          []model.ModelEntry{{Model: "gpt-4.1"}},
-		Enabled:               true,
-	})
-	if err != nil {
-		t.Fatalf("CreateConfig failed: %v", err)
-	}
-	if err := srv.store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: created.ID, KeyIndex: 0, APIKey: "sk-test-key"}}); err != nil {
-		t.Fatalf("CreateAPIKeysBatch failed: %v", err)
-	}
+			c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/test", created.ID), payload))
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", created.ID)}}
 
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/test", created.ID), map[string]any{
-		"model": "gpt-4.1",
-	}))
-	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", created.ID)}}
+			srv.HandleChannelTest(c)
 
-	srv.HandleChannelTest(c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
-	}
-	if gotPath != "" {
-		t.Fatalf("missing client protocol must not reach upstream, path=%q", gotPath)
-	}
-}
-
-func TestHandleChannelTest_RejectsUnknownClientProtocol(t *testing.T) {
-	t.Parallel()
-	failCalls := 0
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		failCalls++
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":"chatcmpl-test","choices":[{"message":{"content":"ok"}}]}`))
-	}))
-	defer upstream.Close()
-
-	srv := newInMemoryServer(t)
-	srv.client = upstream.Client()
-	ctx := context.Background()
-
-	created, err := srv.store.CreateConfig(ctx, &model.Config{
-		Name:         "unsupported-protocol-transform-openai",
-		URLs:         model.ChannelURLs{{URL: upstream.URL}},
-		Priority:     1,
-		ModelEntries: []model.ModelEntry{{Model: "gpt-4.1"}},
-		Enabled:      true,
-	})
-	if err != nil {
-		t.Fatalf("CreateConfig failed: %v", err)
-	}
-	if err := srv.store.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: created.ID, KeyIndex: 0, APIKey: "sk-test-key"}}); err != nil {
-		t.Fatalf("CreateAPIKeysBatch failed: %v", err)
-	}
-
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, fmt.Sprintf("/admin/channels/%d/test", created.ID), map[string]any{
-		"model":           "gpt-4.1",
-		"client_protocol": "unknown",
-	}))
-	c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", created.ID)}}
-
-	srv.HandleChannelTest(c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
-	}
-	if failCalls != 0 {
-		t.Fatalf("expected no upstream request, failCalls=%d", failCalls)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d, want %d, body=%s", w.Code, http.StatusBadRequest, w.Body.String())
+			}
+			if got := upstreamCalls.Load(); got != 0 {
+				t.Fatalf("invalid client protocol must not reach upstream, calls=%d", got)
+			}
+		})
 	}
 }
 

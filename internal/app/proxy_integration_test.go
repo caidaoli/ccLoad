@@ -19453,133 +19453,51 @@ func TestProxy_StructuredCodexFunctionFamilyTransformHitsUpstream(t *testing.T) 
 	}
 }
 
+/**
+ * @brief 验证各客户端协议的未知结构化内容返回 400 且不请求上游
+ * @param t 测试上下文
+ */
 func TestProxy_UnsupportedStructuredTransformRequestReturns400(t *testing.T) {
 	t.Parallel()
 
-	var called bool
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "gemini-ch", upstreamProtocol: "gemini", models: "gemini-2.5-pro", apiKey: "sk-gem"},
-	}, map[int]string{0: "https://gemini-upstream.example.com"})
+	content := []map[string]any{{"type": "mystery", "value": true}}
+	messages := []map[string]any{{"role": "user", "content": content}}
+	for _, tt := range []struct {
+		name    string
+		path    string
+		payload map[string]any
+		headers map[string]string
+	}{
+		{"openai", "/v1/chat/completions", map[string]any{"model": "gemini-2.5-pro", "messages": messages}, nil},
+		{"anthropic", "/v1/messages", map[string]any{"model": "gemini-2.5-pro", "messages": messages}, map[string]string{"anthropic-version": "2023-06-01"}},
+		{"codex", "/v1/responses", map[string]any{
+			"model": "gemini-2.5-pro",
+			"input": []map[string]any{{"type": "message", "role": "user", "content": content}},
+		}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	env.server.client = &http.Client{
-		Transport: automaticFallbackToPath("/v1beta/models/gemini-2.5-pro:generateContent", roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			called = true
-			return nil, fmt.Errorf("should not hit upstream")
-		})),
-	}
+			var called atomic.Bool
+			env := setupProxyTestEnv(t, []testChannel{
+				{name: "gemini-ch", upstreamProtocol: "gemini", models: "gemini-2.5-pro", apiKey: "sk-gem"},
+			}, map[int]string{0: "https://gemini-upstream.example.com"})
+			env.server.client = &http.Client{
+				Transport: automaticFallbackToPath("/v1beta/models/gemini-2.5-pro:generateContent", roundTripperFunc(func(*http.Request) (*http.Response, error) {
+					called.Store(true)
+					return nil, fmt.Errorf("should not hit upstream")
+				})),
+			}
 
-	configs, err := env.store.ListConfigs(context.Background())
-	if err != nil {
-		t.Fatalf("ListConfigs failed: %v", err)
-	}
-	cfg := configs[0]
-	if _, err := env.store.UpdateConfig(context.Background(), cfg.ID, cfg); err != nil {
-		t.Fatalf("UpdateConfig failed: %v", err)
-	}
-	env.server.InvalidateChannelListCache()
+			w := doProxyRequest(t, env.engine, tt.path, tt.payload, tt.headers)
 
-	w := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
-		"model": "gemini-2.5-pro",
-		"messages": []map[string]any{{
-			"role": "user",
-			"content": []map[string]any{{
-				"type":  "mystery",
-				"value": true,
-			}},
-		}},
-	}, nil)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
-	}
-	if called {
-		t.Fatal("upstream should not be called for unsupported structured transform request")
-	}
-}
-
-func TestProxy_UnsupportedStructuredAnthropicTransformRequestReturns400(t *testing.T) {
-	t.Parallel()
-
-	var called bool
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "gemini-ch", upstreamProtocol: "gemini", models: "gemini-2.5-pro", apiKey: "sk-gem"},
-	}, map[int]string{0: "https://gemini-upstream.example.com"})
-
-	env.server.client = &http.Client{
-		Transport: automaticFallbackToPath("/v1beta/models/gemini-2.5-pro:generateContent", roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			called = true
-			return nil, fmt.Errorf("should not hit upstream")
-		})),
-	}
-
-	configs, err := env.store.ListConfigs(context.Background())
-	if err != nil {
-		t.Fatalf("ListConfigs failed: %v", err)
-	}
-	cfg := configs[0]
-	if _, err := env.store.UpdateConfig(context.Background(), cfg.ID, cfg); err != nil {
-		t.Fatalf("UpdateConfig failed: %v", err)
-	}
-	env.server.InvalidateChannelListCache()
-
-	w := doProxyRequest(t, env.engine, "/v1/messages", map[string]any{
-		"model": "gemini-2.5-pro",
-		"messages": []map[string]any{{
-			"role": "user",
-			"content": []map[string]any{{
-				"type":  "mystery",
-				"value": true,
-			}},
-		}},
-	}, map[string]string{"anthropic-version": "2023-06-01"})
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
-	}
-	if called {
-		t.Fatal("upstream should not be called for unsupported anthropic structured transform request")
-	}
-}
-
-func TestProxy_UnsupportedStructuredCodexTransformRequestReturns400(t *testing.T) {
-	t.Parallel()
-
-	var called bool
-	env := setupProxyTestEnv(t, []testChannel{
-		{name: "gemini-ch", upstreamProtocol: "gemini", models: "gemini-2.5-pro", apiKey: "sk-gem"},
-	}, map[int]string{0: "https://gemini-upstream.example.com"})
-
-	env.server.client = &http.Client{
-		Transport: automaticFallbackToPath("/v1beta/models/gemini-2.5-pro:generateContent", roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			called = true
-			return nil, fmt.Errorf("should not hit upstream")
-		})),
-	}
-
-	configs, err := env.store.ListConfigs(context.Background())
-	if err != nil {
-		t.Fatalf("ListConfigs failed: %v", err)
-	}
-	cfg := configs[0]
-	if _, err := env.store.UpdateConfig(context.Background(), cfg.ID, cfg); err != nil {
-		t.Fatalf("UpdateConfig failed: %v", err)
-	}
-	env.server.InvalidateChannelListCache()
-
-	w := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
-		"model": "gemini-2.5-pro",
-		"input": []map[string]any{{
-			"type":    "message",
-			"role":    "user",
-			"content": []map[string]any{{"type": "mystery", "value": true}},
-		}},
-	}, nil)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
-	}
-	if called {
-		t.Fatal("upstream should not be called for unsupported codex structured transform request")
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+			}
+			if called.Load() {
+				t.Fatal("upstream should not be called for unsupported structured transform request")
+			}
+		})
 	}
 }
 

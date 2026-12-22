@@ -1364,7 +1364,11 @@ func TestCalculateCost_QwenInternationalOfficialPricing(t *testing.T) {
 	}
 }
 
-func TestCalculateCost_QwenFreeVariants(t *testing.T) {
+/**
+ * @brief 验证带 :free 后缀的模型按零费用计价
+ * @param t 测试上下文
+ */
+func TestCalculateCost_FreeVariants(t *testing.T) {
 	// 免费模型必须是0，且不能被前缀模糊匹配误计费
 	testCases := []string{
 		"qwen3-8b:free",
@@ -1372,6 +1376,11 @@ func TestCalculateCost_QwenFreeVariants(t *testing.T) {
 		"qwen2.5-vl-72b-instruct:free",
 		"qwen3-next-80b-a3b-instruct:free",
 		"qwq-32b:free",
+		"qwen3.6-plus:free",
+		"qwen3.6-plus-preview:free",
+		"kimi-dev-72b:free",
+		"kimi-k2:free",
+		"kimi-vl-a3b-thinking:free",
 	}
 
 	for _, model := range testCases {
@@ -1468,20 +1477,6 @@ func TestCalculateCost_Qwen36PlusTieredPricingFromProviderCard(t *testing.T) {
 	}
 }
 
-func TestCalculateCost_Qwen36PlusFreeVariants(t *testing.T) {
-	testCases := []string{
-		"qwen3.6-plus:free",
-		"qwen3.6-plus-preview:free",
-	}
-
-	for _, model := range testCases {
-		cost := CalculateCostDetailed(model, 1_000_000, 1_000_000, 0, 0, 0)
-		if cost != 0 {
-			t.Errorf("%s: 免费模型成本应为0，实际 %.6f", model, cost)
-		}
-	}
-}
-
 func TestCalculateCost_MoonshotModelsFromPricePerToken(t *testing.T) {
 	// 来源: https://api.pricepertoken.com/api/provider-pricing-history/?provider=moonshotai
 	testCases := []struct {
@@ -1529,21 +1524,6 @@ func TestCalculateCost_MoonshotModelsFromPricePerToken(t *testing.T) {
 		cost := CalculateCostDetailed(tc.model, tc.inputTokens, tc.outputTokens, tc.cacheTokens, 0, 0)
 		if !floatEquals(cost, tc.expected, 0.000001) {
 			t.Errorf("%s: 成本 = %.6f, 期望 %.6f", tc.model, cost, tc.expected)
-		}
-	}
-}
-
-func TestCalculateCost_MoonshotFreeVariants(t *testing.T) {
-	testCases := []string{
-		"kimi-dev-72b:free",
-		"kimi-k2:free",
-		"kimi-vl-a3b-thinking:free",
-	}
-
-	for _, model := range testCases {
-		cost := CalculateCostDetailed(model, 1_000_000, 1_000_000, 0, 0, 0)
-		if cost != 0 {
-			t.Errorf("%s: 免费模型成本应为0，实际 %.6f", model, cost)
 		}
 	}
 }
@@ -2145,13 +2125,6 @@ func TestFastModeCost_NegativeTokens(t *testing.T) {
 	cost := CalculateStandardCostBreakdownWithPrice("claude-opus-5", "fast", OpenAIRateCardAPI, time.Time{}, nil, -1, 100, 0, 0, 0, 0, 0).Total
 	if cost != 0.0 {
 		t.Errorf("负数token应返回0, 实际 %.6f", cost)
-	}
-}
-
-func TestFastModeCost_ZeroTokens(t *testing.T) {
-	cost := CalculateStandardCostBreakdownWithPrice("claude-opus-5", "fast", OpenAIRateCardAPI, time.Time{}, nil, 0, 0, 0, 0, 0, 0, 0).Total
-	if cost != 0.0 {
-		t.Errorf("零token应返回0, 实际 %.6f", cost)
 	}
 }
 

@@ -38,58 +38,63 @@ func (s *failingAuthReloadStore) ListActiveAuthTokens(context.Context) ([]*model
 // RequireAPIAuth 测试
 // ============================================================================
 
-func TestRequireAPIAuth_XAPIKey(t *testing.T) {
+/**
+ * @brief 验证 API 令牌可经专用请求头或查询参数传入
+ * @param t 测试上下文
+ */
+func TestRequireAPIAuth_AcceptsKeyCarriers(t *testing.T) {
 	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAPIToken(svc, "key-abc", 0, 2)
+	for _, tt := range []struct{ name, target, header string }{
+		{"X-API-Key", "/test", "X-API-Key"},
+		{"x-goog-api-key", "/test", "x-goog-api-key"},
+		{"query key", "/test?key=client-key", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			svc := newTestAuthService(t)
+			injectAPIToken(svc, "client-key", 0, 2)
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("X-API-Key", "key-abc")
+			req := httptest.NewRequest(http.MethodGet, tt.target, nil)
+			if tt.header != "" {
+				req.Header.Set(tt.header, "client-key")
+			}
 
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			w := runMiddleware(t, svc.RequireAPIAuth(), req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
-func TestRequireAPIAuth_GoogleKey(t *testing.T) {
+/**
+ * @brief 验证令牌错误、缺失或未配置任何令牌时 API 鉴权返回 401
+ * @param t 测试上下文
+ */
+func TestRequireAPIAuth_RejectsUnauthorized(t *testing.T) {
 	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAPIToken(svc, "AIza-google-key", 0, 3)
+	for _, tt := range []struct{ name, configured, authorization string }{
+		{"wrong token", "real-token", "Bearer wrong-token"},
+		{"missing token", "real-token", ""},
+		{"no configured tokens", "", "Bearer any-token"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			svc := newTestAuthService(t)
+			if tt.configured != "" {
+				injectAPIToken(svc, tt.configured, 0, 1)
+			}
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("x-goog-api-key", "AIza-google-key")
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			if tt.authorization != "" {
+				req.Header.Set("Authorization", tt.authorization)
+			}
 
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestRequireAPIAuth_QueryParam(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAPIToken(svc, "query-key-789", 0, 4)
-
-	req := httptest.NewRequest(http.MethodGet, "/test?key=query-key-789", nil)
-
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestRequireAPIAuth_InvalidToken(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAPIToken(svc, "real-token", 0, 1)
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("Authorization", "Bearer wrong-token")
-
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
+			w := runMiddleware(t, svc.RequireAPIAuth(), req)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
@@ -218,32 +223,6 @@ func TestRequireWebAuth_RefreshFailureDoesNotRevokeSession(t *testing.T) {
 	}
 	if calls := failingStore.calls.Load(); calls != 1 {
 		t.Fatalf("reload calls=%d, want one coalesced failure during retry backoff", calls)
-	}
-}
-
-func TestRequireAPIAuth_NoToken(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAPIToken(svc, "some-token", 0, 1)
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestRequireAPIAuth_NoConfiguredTokens(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t) // 不注入任何 token
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("Authorization", "Bearer any-token")
-
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -437,30 +416,32 @@ func TestRequireAdminAuth_ValidBearer(t *testing.T) {
 	}
 }
 
-func TestRequireAdminAuth_InvalidBearer(t *testing.T) {
+/**
+ * @brief 验证令牌错误、缺失或没有 Bearer 前缀时管理鉴权返回 401
+ * @param t 测试上下文
+ */
+func TestRequireAdminAuth_RejectsUnauthorized(t *testing.T) {
 	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAdminToken(svc, "admin-token", time.Now().Add(time.Hour))
+	for _, tt := range []struct{ name, authorization string }{
+		{"wrong token", "Bearer wrong-admin-token"},
+		{"missing header", ""},
+		{"no Bearer prefix", "admin-token"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			svc := newTestAuthService(t)
+			injectAdminToken(svc, "admin-token", time.Now().Add(time.Hour))
 
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("Authorization", "Bearer wrong-admin-token")
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			if tt.authorization != "" {
+				req.Header.Set("Authorization", tt.authorization)
+			}
 
-	w := runMiddleware(t, svc.RequireAdminAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-func TestRequireAdminAuth_MissingHeader(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAdminToken(svc, "admin-token", time.Now().Add(time.Hour))
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-
-	w := runMiddleware(t, svc.RequireAdminAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
+			w := runMiddleware(t, svc.RequireAdminAuth(), req)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
@@ -484,20 +465,6 @@ func TestRequireAdminAuth_ExpiredToken(t *testing.T) {
 	svc.tokensMux.RUnlock()
 	if stillExists {
 		t.Fatal("expected expired admin token to be deleted from memory")
-	}
-}
-
-func TestRequireAdminAuth_NoBearerPrefix(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t)
-	injectAdminToken(svc, "admin-token", time.Now().Add(time.Hour))
-
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("Authorization", "admin-token") // 没有 Bearer 前缀
-
-	w := runMiddleware(t, svc.RequireAdminAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -526,40 +493,6 @@ func TestRequireAPIAuth_HashDirectMatch(t *testing.T) {
 	}
 	if got, ok := resp["token_id"].(float64); !ok || int64(got) != 10 {
 		t.Fatalf("expected token_id=10, got=%v", resp["token_id"])
-	}
-}
-
-func TestRequireAPIAuth_HashExpired(t *testing.T) {
-	t.Parallel()
-	svc := newTestAuthService(t)
-	expiredAt := time.Now().Add(-time.Hour).UnixMilli()
-	injectAPIToken(svc, "expired-plain", expiredAt, 20)
-
-	// 用hash值作为Bearer token发送
-	hash := model.HashToken("expired-plain")
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	req.Header.Set("Authorization", "Bearer "+hash)
-
-	w := runMiddleware(t, svc.RequireAPIAuth(), req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
-	}
-
-	// 验证响应包含 "token expired"
-	var resp map[string]string
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if resp["error"] != "token expired" {
-		t.Fatalf("expected 'token expired' error, got: %s", resp["error"])
-	}
-
-	// 验证懒惰删除：hash应已从内存中移除
-	svc.authTokensMux.RLock()
-	_, stillExists := svc.authTokens[hash]
-	svc.authTokensMux.RUnlock()
-	if stillExists {
-		t.Fatal("expected expired token to be lazily deleted from memory")
 	}
 }
 

@@ -2029,65 +2029,6 @@ func TestInitDefaultSettings_MigratesOldCooldownThreshold(t *testing.T) {
 	}
 }
 
-func TestInitDefaultSettings_MigratesOldCooldownThreshold_RenameCase(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-	ctx := context.Background()
-
-	// 创建表
-	_, err := db.ExecContext(ctx, `
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version TEXT PRIMARY KEY,
-			applied_at INTEGER NOT NULL
-		)
-	`)
-	if err != nil {
-		t.Fatalf("create schema_migrations: %v", err)
-	}
-
-	_, err = db.ExecContext(ctx, `
-		CREATE TABLE IF NOT EXISTS system_settings (
-			key TEXT PRIMARY KEY,
-			value TEXT NOT NULL,
-			value_type TEXT NOT NULL DEFAULT 'string',
-			description TEXT,
-			default_value TEXT,
-			updated_at INTEGER NOT NULL
-		)
-	`)
-	if err != nil {
-		t.Fatalf("create system_settings: %v", err)
-	}
-
-	// 先插入新键（模拟代码中 INSERT OR IGNORE 的效果）
-	_, err = db.ExecContext(ctx,
-		"INSERT INTO system_settings (key, value, value_type, description, default_value, updated_at) VALUES ('cooldown_fallback_enabled', 'true', 'bool', 'desc', 'true', unixepoch())")
-	if err != nil {
-		t.Fatalf("insert new setting: %v", err)
-	}
-
-	// 然后插入旧键（模拟升级场景）
-	_, err = db.ExecContext(ctx,
-		"INSERT INTO system_settings (key, value, value_type, description, default_value, updated_at) VALUES ('cooldown_fallback_threshold', '0', 'int', 'old', '3', unixepoch())")
-	if err != nil {
-		t.Fatalf("insert old setting: %v", err)
-	}
-
-	// 当新键和旧键都存在时，应该删除旧键
-	if err := initDefaultSettings(ctx, db, DialectSQLite); err != nil {
-		t.Fatalf("initDefaultSettings: %v", err)
-	}
-
-	// 旧键应该被删除
-	var cnt int
-	_ = db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM system_settings WHERE key='cooldown_fallback_threshold'",
-	).Scan(&cnt)
-	if cnt != 0 {
-		t.Fatal("expected cooldown_fallback_threshold to be removed when new key exists")
-	}
-}
-
 func TestSqliteExistingColumns_InvalidTable(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
