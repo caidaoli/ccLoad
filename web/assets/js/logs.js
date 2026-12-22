@@ -2883,7 +2883,7 @@ function updateDebugPanePreserveScroll(targetId, text, mode) {
   const prevScrollTop = pre.scrollTop;
 
   if (mode === 'markdown') {
-    window.MarkdownRenderer.renderResponse(targetId, text || { reasoning: '', content: '' });
+    window.MergedRequestView.renderResponse(pre, text);
   } else {
     window.setHighlightedCodeContent(targetId, text || '', mode);
   }
@@ -3012,12 +3012,8 @@ function resetDebugMergedViews() {
     if (raw) raw.hidden = false;
     if (!merged) continue;
     merged.hidden = true;
-    if (view.isRequest) {
-      merged.replaceChildren();
-      merged._rawText = '';
-    } else {
-      window.MarkdownRenderer.renderResponse(view.mergedId, { reasoning: '', content: '' });
-    }
+    merged.replaceChildren();
+    merged._rawText = '';
   }
   updateDebugActionButtons();
 }
@@ -3044,21 +3040,19 @@ async function refreshDebugMergedView(data, tab) {
     return;
   }
   state.loading = true;
-  window.MarkdownRenderer.renderResponse(view.mergedId, {
-    reasoning: '',
-    content: (typeof t === 'function' ? t('common.loading') : '加载中...') || '加载中...',
-  });
+  const mergedEl = document.getElementById(view.mergedId);
+  // 只在首次加载时占位；运行中请求的后续刷新直接替换内容，避免闪烁和丢失滚动位置
+  const firstLoad = state.sourceBody === null;
+  if (firstLoad) window.MergedRequestView.renderResponse(mergedEl, { content: t('common.loading') });
   try {
     const merged = await window.MergedResponseClient.mergeDebugLogResponse(
       currentDebugLogUrl, tab === 'translated-response', sourceBody
     );
     state.sourceBody = sourceBody;
     updateDebugPanePreserveScroll(view.mergedId, merged, 'markdown');
+    if (firstLoad) mergedEl.scrollTop = 0;
   } catch (e) {
-    window.MarkdownRenderer.renderResponse(view.mergedId, {
-      reasoning: '',
-      content: e?.message || t('logs.debugMergeFailed'),
-    });
+    window.MergedRequestView.renderResponse(mergedEl, { content: e?.message || t('logs.debugMergeFailed') });
   } finally {
     state.loading = false;
   }

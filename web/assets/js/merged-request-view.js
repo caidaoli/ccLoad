@@ -1,5 +1,5 @@
 /**
- * Debug 请求合并视图：把 Claude Messages、OpenAI Chat/Responses、Gemini、System One 请求体
+ * Debug 日志合并视图。响应由后端合并后按同一版式渲染；请求在前端把 Claude Messages、OpenAI Chat/Responses、Gemini、System One 请求体
  * 解析为按角色排列的对话，省略工具 schema、客户端元数据等调试时很少关心的字段。
  */
 (function () {
@@ -19,8 +19,9 @@
   const CONVERSATION_KEYS = new Set(['input', 'messages', 'contents']);
   const INLINE_IMAGE_URL = /^data:image\/(png|jpeg|gif|webp);base64,/;
   const CODEX_IMAGE_OPEN = /^<image name=(.+?)(?: path="([^"]*)")?>$/;
+  const SYSTEM_REMINDER = /^<system-reminder>\s*([\s\S]*?)\s*<\/system-reminder>[ \t]*$/gm;
   const NOTE_MAX_LENGTH = 300;
-  const PREVIEW_MAX_LENGTH = 160;
+  const PREVIEW_MAX_LENGTH = 300;
   const CLAMP_MIN_LINES = 15;
 
   /**
@@ -480,23 +481,6 @@
   }
 
   /**
-   * @brief 创建默认折叠的思考/工具区块，复用聊天气泡的折叠样式
-   * @param kind thinking 使用思考样式，其余使用工具调用样式
-   * @param summaryText 折叠标题
-   * @param contentText 展开后的纯文本内容
-   * @return details 元素
-   */
-  function createDetails(kind, summaryText, contentText) {
-    const prefix = kind === 'thinking' ? 'chat-thinking' : 'chat-tool-calls';
-    const details = createElement('details', prefix);
-    details.append(
-      createElement('summary', `${prefix}-summary`, summaryText),
-      createElement('div', `${prefix}-content`, contentText)
-    );
-    return details;
-  }
-
-  /**
    * @brief 提取工具参数或输出的单行摘要，显示在折叠标题上
    * @param text 参数或输出文本
    * @return 首个非空行；JSON 对象参数取第一个字符串字段（通常是命令或路径）
@@ -515,20 +499,21 @@
   }
 
   /**
-   * @brief 创建单个工具调用行：标题显示工具名与单行摘要，展开后显示参数与结果
-   * @param name 工具名；未配对的孤立结果为"工具结果"
-   * @param text 参数文本或孤立结果文本
-   * @param result 已配对的结果 {text, error}，可为空
-   * @param error 孤立结果自身是否为错误
+   * @brief 创建默认折叠的单行条目：标题显示名称与单行摘要，展开后显示全文
+   * @param name 工具名或条目名称
+   * @param text 参数、结果或正文文本
+   * @param options.tool 是否为工具条目，名称用等宽字体
+   * @param options.result 已配对的工具结果 {text, error}，可为空
+   * @param options.error 条目自身是否为错误结果
    * @return details 元素
    */
-  function toolRow(name, text, result, error) {
-    const summary = createElement('summary', 'debug-request-tool__summary');
-    summary.append(createElement('span', 'debug-request-tool__name', name));
+  function foldRow(name, text, { tool = false, result, error = false } = {}) {
+    const summary = createElement('summary', 'debug-request-row__summary');
+    summary.append(createElement('span', `debug-request-row__name${tool ? ' debug-request-row__name--tool' : ''}`, name));
+    if (error || result?.error) summary.append(createElement('span', 'debug-request-row__error', 'error'));
     const preview = previewLine(text);
-    if (preview) summary.append(createElement('span', 'debug-request-preview', preview));
-    if (error || result?.error) summary.append(createElement('span', 'debug-request-tool__error', 'error'));
-    const body = createElement('div', 'debug-request-tool__body');
+    if (preview) summary.append(createElement('span', 'debug-request-row__preview', preview));
+    const body = createElement('div', 'debug-request-row__body');
     body.append(createElement('pre', 'debug-request-code', text));
     if (result) {
       body.append(
@@ -536,9 +521,40 @@
         createElement('pre', 'debug-request-code', result.text)
       );
     }
-    const details = createElement('details', 'debug-request-tool');
+    const details = createElement('details', 'debug-request-row');
     details.append(summary, body);
     return details;
+  }
+
+  /**
+   * @brief 创建一轮记录：左侧为角色，右侧为内容
+   * @param role 协议中的角色名，或请求参数区的标题
+   * @param nodes 内容元素
+   * @return 一轮记录元素；内容沿用聊天消息类名以复用 Markdown 与代码块样式
+   */
+  function turnElement(role, nodes) {
+    const turn = createElement('section', `debug-request-turn debug-request-turn--${role}`);
+    const body = createElement('div', 'chat-message chat-message--assistant debug-request-turn__body');
+    body.append(...nodes);
+    turn.append(createElement('div', 'debug-request-turn__role', role), body);
+    return turn;
+  }
+
+  /**
+   * @brief 把用户文本中客户端注入的 <system-reminder> 块拆成独立片段，突出用户真正输入的内容
+   * @param part 用户消息的文本片段
+   * @return 按原顺序排列的 text 与 reminder 片段，已剔除空白文本
+   */
+  function splitReminders(part) {
+    const parts = [];
+    let last = 0;
+    for (const match of part.text.matchAll(SYSTEM_REMINDER)) {
+      parts.push({ kind: 'text', text: part.text.slice(last, match.index).trim() }, { kind: 'reminder', text: match[1] });
+      last = match.index + match[0].length;
+    }
+    if (last === 0) return [part];
+    parts.push({ kind: 'text', text: part.text.slice(last).trim() });
+    return parts.filter(p => p.text);
   }
 
   /**
@@ -564,28 +580,17 @@
    * @brief 渲染一条消息的全部片段
    * @param role 消息角色
    * @param parts 消息片段
-   * @return 元素列表：相邻的文本/图片/媒体合成一个正文气泡，相邻的工具调用合成一个工具列表，
-   *         system/developer 文本与思考折叠显示
+   * @return 元素列表：相邻的文本/图片/媒体合成一段正文，其余片段各占一个折叠行；
+   *         较短的 system/developer 文本直接显示
    */
   function messageElements(role, parts) {
     const nodes = [];
+    const isSystem = role === 'system' || role === 'developer';
     let content = null;
-    let tools = null;
-    for (const part of parts) {
-      const isTool = part.kind === 'tool_call' || part.kind === 'tool_result';
+    for (const part of role === 'user' ? parts.flatMap(p => (p.kind === 'text' ? splitReminders(p) : [p])) : parts) {
       const inline = part.kind === 'image' || part.kind === 'media' ||
-        (part.kind === 'text' && role !== 'system' && role !== 'developer');
-      if (!isTool) tools = null;
-      if (!inline) content = null;
-      if (isTool) {
-        if (!tools) {
-          tools = createElement('div', 'chat-tool-calls debug-request-tools');
-          nodes.push(tools);
-        }
-        tools.append(part.kind === 'tool_call'
-          ? toolRow(part.name, part.text, part.result, false)
-          : toolRow(label('logs.debugToolResult', '工具结果'), part.text, null, part.error));
-      } else if (inline) {
+        (part.kind === 'text' && !(isSystem && part.text.length > NOTE_MAX_LENGTH));
+      if (inline) {
         if (!content) {
           content = createElement('div', 'chat-message-content');
           content._lines = 0;
@@ -593,26 +598,44 @@
         }
         content.append(inlineElement(role, part));
         content._lines += part.text.split('\n').length;
-      } else {
-        const title = part.kind === 'thinking'
-          ? label('modelTest.chat.thinking', '思考')
-          : label('logs.debugSystemPrompt', '系统提示词');
-        nodes.push(createDetails('thinking', title, part.text));
+        continue;
       }
+      content = null;
+      nodes.push(rowElement(part));
     }
     return nodes.flatMap(node => (node.classList.contains('chat-message-content') ? clampLongContent(node) : [node]));
   }
 
   /**
-   * @brief 渲染正文气泡内的单个片段
-   * @param role 消息角色；助手文本按 Markdown 渲染，用户文本保留原样换行
+   * @brief 渲染需要折叠的片段
+   * @param part 工具调用、孤立工具结果、思考、system-reminder 或较长的系统提示词
+   * @return details 元素
+   */
+  function rowElement(part) {
+    switch (part.kind) {
+      case 'tool_call':
+        return foldRow(part.name, part.text, { tool: true, result: part.result });
+      case 'tool_result':
+        return foldRow(label('logs.debugToolResult', '工具结果'), part.text, { error: part.error });
+      case 'thinking':
+        return foldRow(label('modelTest.chat.thinking', '思考'), part.text);
+      case 'reminder':
+        return foldRow('system-reminder', part.text);
+      default:
+        return foldRow(label('logs.debugSystemPrompt', '系统提示词'), part.text);
+    }
+  }
+
+  /**
+   * @brief 渲染正文内的单个片段
+   * @param role 消息角色；助手文本按 Markdown 渲染，其余保留原样换行
    * @param part 文本、图片或媒体占位片段
    * @return 片段元素
    */
   function inlineElement(role, part) {
     if (part.kind === 'image') return imageElement(part);
     const el = createElement('div', 'debug-request-text');
-    if (part.kind === 'text' && role !== 'user' && window.MarkdownRenderer) {
+    if (part.kind === 'text' && role === 'assistant' && window.MarkdownRenderer) {
       el.classList.add('debug-request-text--markdown');
       window.MarkdownRenderer.render(el, part.text);
     } else {
@@ -623,8 +646,8 @@
 
   /**
    * @brief 长正文默认收起，避免一条长消息占满屏幕、看不出问答节奏
-   * @param content 正文气泡元素，_lines 为其源文本行数
-   * @return 正文气泡；超过 CLAMP_MIN_LINES 行时追加展开/收起按钮
+   * @param content 正文元素，_lines 为其源文本行数
+   * @return 正文元素；超过 CLAMP_MIN_LINES 行时追加展开/收起按钮
    */
   function clampLongContent(content) {
     if (content._lines <= CLAMP_MIN_LINES) return [content];
@@ -650,7 +673,7 @@
     const el = typeof target === 'string' ? document.getElementById(target) : target;
     const conversation = parseRequestConversation(bodyText);
     if (!conversation) {
-      el.replaceChildren(createElement('div', 'debug-request-meta', label('logs.debugMergeRequestUnsupported', '请求体不是可识别的对话 JSON')));
+      el.replaceChildren(createElement('div', 'debug-request-notice', label('logs.debugMergeRequestUnsupported', '请求体不是可识别的对话 JSON')));
       el._rawText = '';
       return;
     }
@@ -663,40 +686,56 @@
         : `请求体已截断，仅显示前 ${count} 条`;
       nodes.push(createElement('div', 'debug-request-notice', notice));
     }
-    if (conversation.meta.length || conversation.tools.length) {
-      const meta = createElement('div', 'debug-request-meta');
+    const setup = [];
+    if (conversation.meta.length) {
+      const meta = createElement('dl', 'debug-request-meta');
       for (const item of conversation.meta) {
-        meta.append(createElement('span', 'debug-request-meta__item', `${item.key}: ${item.value}`));
+        const pair = createElement('div');
+        pair.append(createElement('dt', '', item.key), createElement('dd', '', item.value));
+        meta.append(pair);
       }
-      nodes.push(meta);
-      if (conversation.tools.length) {
-        nodes.push(createDetails('tool_call', `${label('logs.debugToolDefinitions', '工具定义')} (${conversation.tools.length})`,
-          conversation.tools.join(', ')));
-      }
+      setup.push(meta);
+    }
+    if (conversation.tools.length) {
+      setup.push(foldRow(`${label('logs.debugToolDefinitions', '工具定义')} (${conversation.tools.length})`, conversation.tools.join(', ')));
     }
     for (const question of conversation.questions) {
-      nodes.push(createDetails('tool_call', `${label('logs.debugDecisionQuestion', '决策题目')} · ${question.name}`, question.text));
+      setup.push(foldRow(`${label('logs.debugDecisionQuestion', '决策题目')} · ${question.name}`, question.text));
     }
+    if (setup.length) nodes.push(turnElement('request', setup));
     for (const message of conversation.messages) {
-      const note = (message.role === 'system' || message.role === 'developer') && message.parts.every(part => part.kind === 'text')
-        ? message.parts.map(part => part.text.trim()).join('\n')
-        : '';
-      if (note && note.length <= NOTE_MAX_LENGTH) {
-        nodes.push(createElement('div', 'debug-request-note', `${message.role} · ${note}`));
-        continue;
-      }
-      const side = message.role === 'user' ? 'user' : 'assistant';
-      const bubble = createElement('div', `chat-message chat-message--${side}`);
-      bubble.append(...messageElements(message.role, message.parts));
-      nodes.push(bubble);
+      nodes.push(turnElement(message.role, messageElements(message.role, message.parts)));
     }
     el.replaceChildren(...nodes);
     window.highlightPrivacyPlaceholders?.(el);
     el._rawText = requestTranscript(conversation);
   }
 
+  /**
+   * @brief 在容器中渲染响应合并视图：思考折叠成一行，正文与工具调用直接显示
+   * @param el 容器元素
+   * @param response 后端合并结果 {reasoning, content, tools}，正文与工具调用为 Markdown；各字段可缺省
+   * @note 覆盖容器内容并设置 _rawText 供复制；重绘时保留思考的展开状态
+   */
+  function renderResponse(el, { reasoning = '', content = '', tools = '' }) {
+    const nodes = [];
+    if (reasoning) {
+      const thinking = foldRow(label('modelTest.chat.thinking', '思考'), reasoning);
+      thinking.open = el.querySelector('.debug-request-row')?.open === true;
+      nodes.push(thinking);
+    }
+    const sections = [[content, 'chat-message-content'], [tools, 'chat-message-content debug-response-tools']]
+      .filter(([markdown]) => markdown)
+      .map(([markdown, className]) => ({ markdown, node: createElement('div', className) }));
+    nodes.push(...sections.map(section => section.node));
+    el.replaceChildren(...(nodes.length ? [turnElement('assistant', nodes)] : []));
+    for (const { node, markdown } of sections) window.MarkdownRenderer.render(node, markdown);
+    window.highlightPrivacyPlaceholders?.(el);
+    el._rawText = [reasoning, content, tools].filter(Boolean).join('\n\n');
+  }
+
   if (typeof window !== 'undefined') {
-    window.MergedRequestView = { render };
+    window.MergedRequestView = { render, renderResponse };
   }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { parseRequestConversation, requestTranscript };
