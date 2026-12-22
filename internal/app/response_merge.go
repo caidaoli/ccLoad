@@ -37,7 +37,6 @@ type mergedResponseBuilder struct {
 }
 
 type mergedToolCall struct {
-	key   string
 	name  string
 	value string
 }
@@ -510,7 +509,6 @@ func (b *mergedResponseBuilder) storeToolCall(key string, name string, value str
 		b.toolCallIndexes[key] = len(b.toolCalls)
 	}
 	b.toolCalls = append(b.toolCalls, mergedToolCall{
-		key:   key,
 		name:  name,
 		value: value,
 	})

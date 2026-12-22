@@ -3681,7 +3681,7 @@ func TestAnthropicOAuthFinalizerBuildsClaudeCodeWireContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer attacker")
-	injectAnthropicOAuthHeadersWithFingerprint(request, cfg, "oauth-access", body, false, nil)
+	injectAnthropicOAuthHeadersWithFingerprint(request, "oauth-access", body, false, nil)
 	if headerValueFold(request.Header, "authorization") != "Bearer oauth-access" || headerValueFold(request.Header, "x-api-key") != "" ||
 		headerValueFold(request.Header, "anthropic-version") != "2023-06-01" ||
 		!strings.Contains(headerValueFold(request.Header, "anthropic-beta"), "oauth-2025-04-20") ||
@@ -3824,7 +3824,7 @@ func TestAnthropicClaudeCodeMimicHeadersOmitStreamHelper(t *testing.T) {
 			injectAnthropicAPIKeyHeaders(req, &model.Config{Name: "anthropic-api-key"}, "sk-ant-key", body, false)
 		}},
 		{name: "oauth", inject: func(req *http.Request) {
-			injectAnthropicOAuthHeadersWithFingerprint(req, &model.Config{AuthType: model.AuthTypeAnthropicOAuth}, "oauth-access", body, false, nil)
+			injectAnthropicOAuthHeadersWithFingerprint(req, "oauth-access", body, false, nil)
 		}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -3882,7 +3882,7 @@ func TestAnthropicOAuthPreservesNativeClaudeCodeBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	injectAnthropicOAuthHeadersWithFingerprint(req, cfg, "oauth-access", finalized, true, nil, nativeHeaders)
+	injectAnthropicOAuthHeadersWithFingerprint(req, "oauth-access", finalized, true, nil, nativeHeaders)
 	if got := headerValueFold(req.Header, "x-stainless-helper-method"); got != "stream" {
 		t.Fatalf("native helper header=%q, want stream", got)
 	}
@@ -4111,7 +4111,7 @@ func TestAnthropicOAuthPreservesMarkerlessHaikuHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	injectAnthropicOAuthHeadersWithFingerprint(req, cfg, "oauth-access", finalized, true, nil, headers)
+	injectAnthropicOAuthHeadersWithFingerprint(req, "oauth-access", finalized, true, nil, headers)
 	if got := req.Header.Get("Anthropic-Beta"); got != betas {
 		t.Fatalf("helper beta profile = %q, want exact %q", got, betas)
 	}
@@ -4788,7 +4788,7 @@ func TestAnthropicMimicBillingOmitsCCH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	injectAnthropicOAuthHeadersWithFingerprint(oauthRequest, oauthCfg, "oauth-access", oauthBody, false, nil, callerHeaders)
+	injectAnthropicOAuthHeadersWithFingerprint(oauthRequest, "oauth-access", oauthBody, false, nil, callerHeaders)
 	injectAnthropicAPIKeyHeaders(apiKeyRequest, apiKeyCfg, "sk-ant-key", apiKeyBody, false, callerHeaders)
 
 	if headerValueFold(apiKeyRequest.Header, "x-api-key") != "sk-ant-key" ||
@@ -5389,8 +5389,7 @@ func TestAnthropicNativeOAuthHeadersRecoverMissingClientIdentity(t *testing.T) {
 			if !isNativeAnthropicClaudeCodeRequest([]byte(requestBody), testCase.headers) {
 				t.Fatal("caller wire was not recognized")
 			}
-			injectAnthropicOAuthHeadersWithFingerprint(req, &model.Config{AuthType: model.AuthTypeAnthropicOAuth},
-				"oauth-access", []byte(requestBody), true, nil, testCase.headers)
+			injectAnthropicOAuthHeadersWithFingerprint(req, "oauth-access", []byte(requestBody), true, nil, testCase.headers)
 			if got := headerValueFold(req.Header, "User-Agent"); got != cliUserAgent {
 				t.Fatalf("User-Agent=%q, want %q", got, cliUserAgent)
 			}

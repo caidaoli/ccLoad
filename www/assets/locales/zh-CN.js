@@ -265,5 +265,4 @@ window.I18N_LOCALES['zh-CN'] = Object.assign(window.I18N_LOCALES['zh-CN'] || {},
 
   // 通用
   'www.common.copy': '复制',
-  'www.common.copied': '已复制！',
 });

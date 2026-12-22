@@ -453,8 +453,12 @@ func configuredCooldownDecision(in ErrorInput, now time.Time) (cooldownDecision,
 	}
 }
 
-// DecideAction 仅做错误分类和动作决策，不写入任何冷却状态。
-func (m *Manager) DecideAction(ctx context.Context, in ErrorInput) Action {
+/**
+ * @brief 仅做错误分类和动作决策，不写入任何冷却状态。
+ * @param in 待分类的上游错误。
+ * @return 应执行的重试或返回动作。
+ */
+func (m *Manager) DecideAction(in ErrorInput) Action {
 	return m.classifyDecision(in).action
 }
 

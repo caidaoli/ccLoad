@@ -24,10 +24,8 @@ import (
  * @brief Gemini 客户端未使用蛇形字段时的默认思考配置路径。
  */
 const (
-	geminiThinkingLevelKey   = "thinkingLevel"                                              ///< 与 thinking_level 对应的枚举字段。
-	geminiThinkingBudgetKey  = "thinkingBudget"                                             ///< 与 thinking_budget 对应的整数字段。
-	geminiThinkingLevelPath  = "generationConfig.thinkingConfig." + geminiThinkingLevelKey  ///< 默认等级路径。
-	geminiThinkingBudgetPath = "generationConfig.thinkingConfig." + geminiThinkingBudgetKey ///< 默认预算路径。
+	geminiThinkingLevelKey  = "thinkingLevel"  ///< 与 thinking_level 对应的枚举字段。
+	geminiThinkingBudgetKey = "thinkingBudget" ///< 与 thinking_budget 对应的整数字段。
 )
 
 /**

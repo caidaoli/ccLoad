@@ -408,7 +408,7 @@ func TestHandleError_ReusesConfiguredDetection(t *testing.T) {
 		ErrorBody: body, CooldownDetectionRules: rules, ConfiguredDetection: &evaluation,
 	}
 	manager := NewManager(store)
-	if got := manager.DecideAction(ctx, in); got != ActionRetryKey {
+	if got := manager.DecideAction(in); got != ActionRetryKey {
 		t.Fatalf("DecideAction() = %v, want ActionRetryKey", got)
 	}
 	if got := manager.HandleError(ctx, in); got != ActionRetryKey {
@@ -429,7 +429,7 @@ func TestHandleError_ReusesConfiguredDetection(t *testing.T) {
 		t.Fatalf("channel cooldown = %v, want no channel cooldown", updated.CooldownUntil)
 	}
 	in.ModelScoped = true
-	if got := manager.DecideAction(ctx, in); got != ActionRetryModel {
+	if got := manager.DecideAction(in); got != ActionRetryModel {
 		t.Fatalf("model-scoped DecideAction() = %v, want ActionRetryModel", got)
 	}
 }

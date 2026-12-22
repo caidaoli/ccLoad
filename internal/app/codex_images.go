@@ -67,12 +67,18 @@ func (s *Server) codexDirectImagesModel(cfg *model.Config, reqCtx *proxyRequestC
 	}
 }
 
-// Codex channel URLs normally point at the exact Responses endpoint.
-func codexImagesURL(baseURL, imagePath, rawQuery string) string {
+/**
+ * @brief 由 Codex 渠道 URL 推导图片接口地址。
+ * @details 渠道 URL 通常直接指向 Responses 端点，因此先去掉已有的端点后缀再拼接。
+ * @param baseURL 渠道 URL，可带精确上游标记。
+ * @param imagePath 以 / 开头的图片接口路径。
+ * @return 图片接口的完整 URL，不含精确上游标记。
+ */
+func codexImagesURL(baseURL, imagePath string) string {
 	baseURL = strings.TrimRight(model.StripExactUpstreamURLMarker(baseURL), "/")
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return buildUpstreamURL(baseURL, imagePath, rawQuery)
+		return buildUpstreamURL(baseURL, imagePath, "")
 	}
 	for _, suffix := range []string{"/responses", "/images/generations", "/images/edits"} {
 		if before, ok := strings.CutSuffix(parsed.Path, suffix); ok {
@@ -82,12 +88,6 @@ func codexImagesURL(baseURL, imagePath, rawQuery string) string {
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + imagePath
 	parsed.RawPath = ""
-	if rawQuery != "" {
-		if parsed.RawQuery != "" {
-			parsed.RawQuery += "&"
-		}
-		parsed.RawQuery += rawQuery
-	}
 	return parsed.String()
 }
 

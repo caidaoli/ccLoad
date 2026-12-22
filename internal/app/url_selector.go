@@ -92,12 +92,14 @@ func NewURLSelector() *URLSelector {
 	}
 }
 
-func (s *URLSelector) gcLocked(now time.Time, maxAge time.Duration) {
-	if maxAge <= 0 {
-		maxAge = s.latencyMaxAge
-	}
-	if maxAge > 0 {
-		cutoff := now.Add(-maxAge)
+/**
+ * @brief 清除过期的 URL 延迟样本（连同请求计数）和已结束的冷却。
+ * @param now 判定过期所用的当前时刻。
+ * @note 调用方须持有写锁；latencyMaxAge 不大于 0 时不清理延迟样本。
+ */
+func (s *URLSelector) gcLocked(now time.Time) {
+	if s.latencyMaxAge > 0 {
+		cutoff := now.Add(-s.latencyMaxAge)
 		for key, ewma := range s.latencies {
 			if ewma == nil || ewma.lastSeen.IsZero() || ewma.lastSeen.Before(cutoff) {
 				delete(s.latencies, key)
@@ -120,16 +122,8 @@ func (s *URLSelector) maybeCleanupLocked(now time.Time) {
 	if !s.nextCleanup.IsZero() && now.Before(s.nextCleanup) {
 		return
 	}
-	s.gcLocked(now, s.latencyMaxAge)
+	s.gcLocked(now)
 	s.nextCleanup = now.Add(s.cleanupInterval)
-}
-
-// GC 手动触发状态清理（用于测试或运维兜底）。
-// maxAge 控制 latency 条目的保留时长，cooldown 条目始终按 until 过期清理。
-func (s *URLSelector) GC(maxAge time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.gcLocked(time.Now(), maxAge)
 }
 
 // PruneChannel 清理指定渠道中不再存在的 URL 状态。

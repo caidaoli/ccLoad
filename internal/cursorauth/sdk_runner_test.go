@@ -2042,8 +2042,8 @@ func TestClassifyBridgeErrorPreservesDetailsAndRejectsOnlyUnauthorized(t *testin
 		t.Fatalf("classified error = %T", classified)
 	}
 	if bridgeErr.RequestID != requestID || bridgeErr.Provider != provider || bridgeErr.HelpURL != helpURL ||
-		bridgeErr.RetryAfter != 1500*time.Millisecond || bridgeErr.RateLimit.Remaining == nil ||
-		*bridgeErr.RateLimit.Remaining != 0 || !IsCredentialRejected(classified) {
+		bridgeErr.RetryAfter != 1500*time.Millisecond || bridgeErr.RateLimit.ResetEpochSeconds == nil ||
+		*bridgeErr.RateLimit.ResetEpochSeconds != reset || !IsCredentialRejected(classified) {
 		t.Fatalf("BridgeError = %+v", bridgeErr)
 	}
 	bare := classifyBridgeError(connect.NewError(connect.CodeUnauthenticated, errors.New("Unauthorized")))

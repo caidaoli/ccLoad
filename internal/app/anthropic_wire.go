@@ -2491,7 +2491,6 @@ func applyAnthropicOAuthFingerprint(req *http.Request, fingerprint *anthropicOAu
 
 func injectAnthropicOAuthHeadersWithFingerprint(
 	req *http.Request,
-	cfg *model.Config,
 	accessToken string,
 	body []byte,
 	callerOwnsWire bool,

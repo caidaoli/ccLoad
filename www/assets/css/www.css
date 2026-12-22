@@ -7,7 +7,6 @@
   --font-family-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'Roboto Mono', Consolas, monospace;
   --primary-500: #3b82f6;
   --success-500: #10b981;
-  --info-500: #06b6d4;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -44,8 +43,6 @@
   --color-primary: #2162ed;
   --color-primary-dark: #1956d6;
   --color-primary-bg: #eaf2ff;
-  --color-info: var(--info-500);
-  --color-info-bg: #eef5ff;
   --color-warning-bg: #fff8e6;
   --color-warning-dark: #b45309;
   --color-success: var(--success-500);
@@ -77,7 +74,6 @@ html[data-resolved-theme="dark"] {
   --color-primary: #4cc2ff;
   --color-primary-dark: #7fd4ff;
   --color-primary-bg: rgba(76, 194, 255, 0.12);
-  --color-info-bg: rgba(76, 194, 255, 0.1);
   --color-warning-bg: rgba(245, 158, 11, 0.1);
   --color-warning-dark: #fbbf24;
   --www-section-alt-bg: #0c1320;

@@ -356,7 +356,7 @@ func TestTokenExpiryFormats(t *testing.T) {
 				fresh, err = service.ExchangePAT(t.Context(), "global", "pat-secret")
 			case "login":
 				var session *LoginSession
-				session, err = service.StartLogin("global")
+				session, err = StartLogin("global")
 				if err == nil {
 					fresh, err = service.PollLogin(t.Context(), session)
 				}

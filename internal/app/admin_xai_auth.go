@@ -341,7 +341,7 @@ func acquireXAICredential(
 ) (*xaiauth.Credential, error) {
 	switch method {
 	case "refresh_token":
-		return service.RefreshToken(ctx, value, "")
+		return service.RefreshToken(ctx, value)
 	case "sso":
 		return ssoService.ConvertSSO(ctx, value)
 	default:

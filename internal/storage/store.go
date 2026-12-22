@@ -118,9 +118,6 @@ type Store interface {
 	GetAPIKey(ctx context.Context, channelID int64, keyIndex int) (*model.APIKey, error)
 	GetAllAPIKeys(ctx context.Context) (map[int64][]*model.APIKey, error)
 	CreateAPIKeysBatch(ctx context.Context, keys []*model.APIKey) error
-	UpdateAPIKeysStrategy(ctx context.Context, channelID int64, strategy string) error
-	UpdateAPIKeyPriorities(ctx context.Context, channelID int64, prioritiesByIndex map[int]int) error
-	UpdateAPIKeyCostMultipliers(ctx context.Context, channelID int64, multipliersByIndex map[int]float64) error
 	UpdateAPIKeyModelScopes(ctx context.Context, channelID int64, scopesByIndex map[int]model.APIKeyModelScope) error
 	SetAPIKeyDisabled(ctx context.Context, channelID int64, keyIndex int, disabled bool) error
 	DeleteAPIKey(ctx context.Context, channelID int64, keyIndex int) error

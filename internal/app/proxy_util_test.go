@@ -16,6 +16,14 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+/**
+ * @brief Gemini 原生请求中思考控制字段的完整路径。
+ */
+const (
+	geminiThinkingLevelPath  = "generationConfig.thinkingConfig." + geminiThinkingLevelKey  ///< 等级路径。
+	geminiThinkingBudgetPath = "generationConfig.thinkingConfig." + geminiThinkingBudgetKey ///< 预算路径。
+)
+
 func TestWriteResponseWithHeaders_PreservesContentType(t *testing.T) {
 	t.Parallel()
 
@@ -691,7 +699,7 @@ func TestBuildUpstreamURL_RewritesExactCodexResponsesForAlphaSearch(t *testing.T
 			name:        "official oauth responses",
 			baseURL:     codexUpstreamURL + "#",
 			requestPath: "/v1/alpha/search",
-			want:        codexAlphaSearchURL,
+			want:        "https://chatgpt.com/backend-api/codex/alpha/search",
 		},
 		{
 			name:        "v1 responses",

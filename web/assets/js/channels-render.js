@@ -1535,7 +1535,6 @@ function buildOAuthUsageStatusHtml(channel) {
   const rows = isXAI ? buildXAIUsageRows(state.data, refresh) : (isCodeBuddy || isQoder || isAccio) ? [] : displayedWindows.map((windowInfo, windowIndex) => {
     const remaining = Math.min(100, Math.max(0, Number(windowInfo?.remaining_percent) || 0));
     const percent = formatOAuthUsagePercent(remaining);
-    const percentWithSymbol = `${percent}%`;
     const duration = isCursor ? '' : formatOAuthUsageWindowDuration(windowInfo?.limit_window_seconds);
     const limitName = formatOAuthUsageLimitName(windowInfo?.limit_name);
     // 名称与时长的连接方式交给语言包：中文直接相连，英文才需要空格。

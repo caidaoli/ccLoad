@@ -563,11 +563,6 @@ type Login struct {
 	client  *http.Client
 }
 
-// Start creates an isolated browser authorization session.
-func (s *Service) Start(ctx context.Context) (*Login, error) {
-	return s.StartAt(ctx, s.BaseURL)
-}
-
 // StartAt creates an isolated browser authorization session for a public edition.
 func (s *Service) StartAt(ctx context.Context, baseURL string) (*Login, error) {
 	if strings.TrimSpace(baseURL) == "" {

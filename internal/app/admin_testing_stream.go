@@ -56,7 +56,7 @@ func (s *Server) HandleChannelChat(c *gin.Context) {
 	}
 
 	persistedCfg := cfg
-	cfg, err = s.selectChannelTestModel(cfg, &testReq, false)
+	cfg, err = s.selectChannelTestModel(cfg, &testReq)
 	if err != nil {
 		writeChatErrorEvent(c, err.Error())
 		return

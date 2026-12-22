@@ -115,7 +115,7 @@ func (s *Server) applyRouteCooldown(ctx, writeCtx context.Context, cfg *model.Co
 	// 换 Key 回退本身就是重试手段，照常冷却当前 Key。
 	if pending := pendingSameChannelCooldownsFrom(ctx); pending != nil &&
 		(!cfg.RetryOtherKeysOnFailure || !s.cooldownManager.CanFallbackToOtherKey(in)) {
-		if action := s.cooldownManager.DecideAction(ctx, in); sameChannelRetryableFailure(action, in) {
+		if action := s.cooldownManager.DecideAction(in); sameChannelRetryableFailure(action, in) {
 			pending.inputs = append(pending.inputs, in)
 			return action
 		}
@@ -148,31 +148,28 @@ func (s *Server) persistChannelCooldown(ctx context.Context, cfg *model.Config, 
 
 /**
  * @brief 无副作用地选择错误后的动作，体验故障使用独立套餐分类。
- * @param ctx 当前请求上下文。
  * @param cfg 当前渠道配置与错误处理规则。
  * @param in 已附加渠道检测规则和实际模型范围的错误。
  * @return 换 Key、模型、渠道或返回客户端的后续动作。
  */
 func (s *Server) decideCooldownAction(
-	ctx context.Context,
 	cfg *model.Config,
 	in cooldown.ErrorInput,
 ) cooldown.Action {
 	if cfg.UsesZAIOAuth() && isZAITrialModel(in.Model) {
 		return s.evaluateZAITrialCooldown(cfg, in).Action
 	}
-	return s.cooldownManager.DecideAction(ctx, in)
+	return s.cooldownManager.DecideAction(in)
 }
 
 /**
  * @brief 判断已有备用 URL 时是否可以用同一 Key 换 URL，并暂缓写入渠道冷却。
- * @param ctx 当前请求上下文。
  * @param cfg 当前渠道配置，包含优先换 Key 策略。
  * @param in 已附加渠道检测规则和实际模型范围的错误。
  * @return 渠道级错误且不应优先换 Key 时为 true。
  */
-func (s *Server) canTryAnotherURL(ctx context.Context, cfg *model.Config, in cooldown.ErrorInput) bool {
-	return s.decideCooldownAction(ctx, cfg, in) == cooldown.ActionRetryChannel &&
+func (s *Server) canTryAnotherURL(cfg *model.Config, in cooldown.ErrorInput) bool {
+	return s.decideCooldownAction(cfg, in) == cooldown.ActionRetryChannel &&
 		(!cfg.RetryOtherKeysOnFailure || !s.cooldownManager.CanFallbackToOtherKey(in))
 }
 
@@ -686,7 +683,7 @@ func (s *Server) handleNetworkError(
 		failure.zaiTrial = true
 	}
 	input.ModelScoped = util.IsModelScopedNetworkError(err)
-	if deferChannelCooldown && s.canTryAnotherURL(ctx, cfg, s.completeCooldownInput(cfg, input)) {
+	if deferChannelCooldown && s.canTryAnotherURL(cfg, s.completeCooldownInput(cfg, input)) {
 		failure.nextAction = cooldown.ActionRetryChannel
 		return failure, cooldown.ActionRetryChannel
 	}
@@ -1212,7 +1209,7 @@ func (s *Server) handleProxyErrorResponse(
 		// The original 503 already installed the model cooldown before URL retry.
 		// Only decide where to continue; applying this converted 429 again would
 		// double the same failure and change the initial two-minute cooldown.
-		action := s.decideCooldownAction(ctx, cfg, s.completeCooldownInput(cfg, input))
+		action := s.decideCooldownAction(cfg, s.completeCooldownInput(cfg, input))
 		failure.nextAction = action
 		return failure, action
 	}
@@ -1227,12 +1224,12 @@ func (s *Server) handleProxyErrorResponse(
 	if deferChannelCooldown {
 		completed := s.completeCooldownInput(cfg, input)
 		if cfg.UsesAntigravityOAuth() && shouldFallbackAntigravityBaseURL(res.Status, res.Body) {
-			action := s.decideCooldownAction(ctx, cfg, completed)
+			action := s.decideCooldownAction(cfg, completed)
 			failure.nextAction = action
 			failure.deferredCooldown = &input
 			return failure, action
 		}
-		if s.canTryAnotherURL(ctx, cfg, completed) {
+		if s.canTryAnotherURL(cfg, completed) {
 			failure.nextAction = cooldown.ActionRetryChannel
 			failure.deferredCooldown = &input
 			return failure, cooldown.ActionRetryChannel
@@ -1243,7 +1240,7 @@ func (s *Server) handleProxyErrorResponse(
 	failure.nextAction = action
 	if action == cooldown.ActionRetryChannel && input.StatusCode == http.StatusTooManyRequests && keyIndex != cooldown.NoKeyIndex {
 		completed := s.completeCooldownInput(cfg, input)
-		failure.keyCooldownPromoted = s.decideCooldownAction(ctx, cfg, completed) == cooldown.ActionRetryKey ||
+		failure.keyCooldownPromoted = s.decideCooldownAction(cfg, completed) == cooldown.ActionRetryKey ||
 			cfg.RetryOtherKeysOnFailure && s.cooldownManager.CanFallbackToOtherKey(completed)
 	}
 	return failure, action

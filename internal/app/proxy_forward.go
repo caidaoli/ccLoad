@@ -514,7 +514,7 @@ func (s *Server) buildProxyRequest(
 		injectAnthropicCountTokensHeadersWithFingerprint(req, cfg, apiKey, body, callerOwnsAnthropicWire, oauthFingerprint, hdr)
 		wireRebuilt = true
 	} else if isAnthropicOAuthMessagesRequest(cfg, upstreamProtocol, requestPath) {
-		injectAnthropicOAuthHeadersWithFingerprint(req, cfg, apiKey, body, callerOwnsAnthropicWire, oauthFingerprint, hdr)
+		injectAnthropicOAuthHeadersWithFingerprint(req, apiKey, body, callerOwnsAnthropicWire, oauthFingerprint, hdr)
 		applyAnthropicFirstPartyMessagesProfile(req, body, hdr, callerWire)
 		wireRebuilt = true
 	} else if isZAICodingPlanRequest(cfg, upstreamProtocol, requestPath) {
@@ -4034,7 +4034,7 @@ func (s *Server) forwardAttempt(
 		}
 		actualModel = directModel
 		requestPath = strings.TrimPrefix(strings.TrimRight(reqCtx.requestPath, "/"), "/v1")
-		baseURL = codexImagesURL(baseURL, requestPath, "") + model.ExactUpstreamURLMarker
+		baseURL = codexImagesURL(baseURL, requestPath) + model.ExactUpstreamURLMarker
 		// Codex authentication serves the native OpenAI Images wire protocol.
 		upstreamProtocol = protocol.OpenAI
 		reqCtx.upstreamProtocol = upstreamProtocol

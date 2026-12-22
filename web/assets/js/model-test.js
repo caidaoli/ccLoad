@@ -2296,13 +2296,6 @@ function selectAllModels() {
   syncSelectAllCheckbox();
 }
 
-function deselectAllModels() {
-  getVisibleRowCheckboxes().forEach(cb => {
-    cb.checked = false;
-  });
-  syncSelectAllCheckbox();
-}
-
 function toggleAllModels(checked) {
   getVisibleRowCheckboxes().forEach(cb => {
     cb.checked = checked;
@@ -3466,7 +3459,6 @@ function setTestMode(mode) {
 
 window.setTestMode = setTestMode;
 window.selectAllModels = selectAllModels;
-window.deselectAllModels = deselectAllModels;
 window.toggleAllModels = toggleAllModels;
 window.runModelTests = runModelTests;
 window.fetchAndAddModels = fetchAndAddModels;

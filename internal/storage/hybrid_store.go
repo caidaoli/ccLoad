@@ -518,33 +518,6 @@ func (h *HybridStore) CreateAPIKeysBatch(ctx context.Context, keys []*model.APIK
 	return nil
 }
 
-func (h *HybridStore) UpdateAPIKeysStrategy(ctx context.Context, channelID int64, strategy string) error {
-	if err := h.sqlite.UpdateAPIKeysStrategy(ctx, channelID, strategy); err != nil {
-		return err
-	}
-
-	h.markChannelDirty(channelID, false)
-	return nil
-}
-
-func (h *HybridStore) UpdateAPIKeyCostMultipliers(ctx context.Context, channelID int64, multipliersByIndex map[int]float64) error {
-	if err := h.sqlite.UpdateAPIKeyCostMultipliers(ctx, channelID, multipliersByIndex); err != nil {
-		return err
-	}
-
-	h.markChannelDirty(channelID, false)
-	return nil
-}
-
-func (h *HybridStore) UpdateAPIKeyPriorities(ctx context.Context, channelID int64, prioritiesByIndex map[int]int) error {
-	if err := h.sqlite.UpdateAPIKeyPriorities(ctx, channelID, prioritiesByIndex); err != nil {
-		return err
-	}
-
-	h.markChannelDirty(channelID, false)
-	return nil
-}
-
 func (h *HybridStore) UpdateAPIKeyModelScopes(
 	ctx context.Context,
 	channelID int64,

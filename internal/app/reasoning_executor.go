@@ -452,7 +452,7 @@ func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Conf
 		in.ConfiguredDetection = result.configuredDetection
 	}
 	in = s.completeCooldownInput(cfg, cooldownInputForModel(in, result.actualModel))
-	if multiURL && (in.IsNetworkError || !util.IsModelScopedHTTPStatus(in.StatusCode)) && s.canTryAnotherURL(ctx, cfg, in) {
+	if multiURL && (in.IsNetworkError || !util.IsModelScopedHTTPStatus(in.StatusCode)) && s.canTryAnotherURL(cfg, in) {
 		s.urlSelector.CooldownURL(cfg.ID, result.baseURL)
 		if hasNextURL {
 			return cooldown.ActionRetryChannel, true

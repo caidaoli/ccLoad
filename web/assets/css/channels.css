@@ -1170,7 +1170,6 @@
     }
 
     .channel-editor-body {
-      --channel-editor-section-header-height: 36px;
       --channel-editor-table-border-height: 2px;
       --channel-editor-table-row-height: 36px;
       --channel-editor-table-header-height: 38px;
@@ -2605,16 +2604,6 @@
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
-    }
-
-    .ch-priority-base-value {
-      color: var(--neutral-600);
-    }
-
-    .ch-priority-stale {
-      color: var(--neutral-500);
-      text-decoration: line-through;
-      text-decoration-thickness: 1px;
     }
 
     .ch-priority-health-good {

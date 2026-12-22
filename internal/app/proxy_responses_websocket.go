@@ -1387,7 +1387,6 @@ type responsesWebsocketBridgeWriter struct {
 	interrupt              *responsesWebsocketInterrupt
 	conn                   *websocket.Conn
 	header                 http.Header
-	status                 int
 	pending                bytes.Buffer
 	completed              bool
 	completedOutput        []byte
@@ -1414,9 +1413,10 @@ func (w *responsesWebsocketBridgeWriter) Header() http.Header {
 	return w.header
 }
 
-func (w *responsesWebsocketBridgeWriter) WriteHeader(statusCode int) {
-	w.status = statusCode
-}
+/**
+ * @brief 满足 http.ResponseWriter；WebSocket 帧不携带 HTTP 状态码，因此忽略。
+ */
+func (w *responsesWebsocketBridgeWriter) WriteHeader(int) {}
 
 /**
  * @brief 将上游 SSE 字节写入下游 WebSocket，并收集跨轮续接数据。

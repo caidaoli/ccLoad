@@ -946,9 +946,6 @@ func TestPostgres(t *testing.T) {
 			if _, err := store.GetAllAPIKeys(ctx); err != nil {
 				t.Fatalf("GetAllAPIKeys: %v", err)
 			}
-			if err := store.UpdateAPIKeysStrategy(ctx, ch.ID, model.KeyStrategyRoundRobin); err != nil {
-				t.Fatalf("UpdateAPIKeysStrategy: %v", err)
-			}
 			if err := store.SetAPIKeyDisabled(ctx, ch.ID, 0, true); err != nil {
 				t.Fatalf("SetAPIKeyDisabled true: %v", err)
 			}

@@ -5363,9 +5363,7 @@ func TestNativeCodexWebsocketPinsChannelKeyAndURLAcrossTurns(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("create second pinned key: %v", err)
 	}
-	if err := env.store.UpdateAPIKeysStrategy(context.Background(), configs[0].ID, model.KeyStrategyRoundRobin); err != nil {
-		t.Fatalf("enable pinned key round robin: %v", err)
-	}
+	env.editAPIKeys(t, configs[0].ID, func(key *model.APIKey) { key.KeyStrategy = model.KeyStrategyRoundRobin })
 	env.server.InvalidateAPIKeysCache(configs[0].ID)
 
 	downstream := dialResponsesWebsocket(t, env.engine)
@@ -5444,11 +5442,7 @@ func TestNativeCodexWebsocketRetainsAffinityAfterPhysicalDisconnect(t *testing.T
 	}}); err != nil {
 		t.Fatalf("create affinity key: %v", err)
 	}
-	if err := env.store.UpdateAPIKeysStrategy(
-		context.Background(), configs[0].ID, model.KeyStrategyRoundRobin,
-	); err != nil {
-		t.Fatalf("enable affinity round robin: %v", err)
-	}
+	env.editAPIKeys(t, configs[0].ID, func(key *model.APIKey) { key.KeyStrategy = model.KeyStrategyRoundRobin })
 	env.server.InvalidateAPIKeysCache(configs[0].ID)
 
 	downstream := dialResponsesWebsocketWithSessionID(t, env.engine, "disconnect-affinity")
@@ -5464,9 +5458,7 @@ func TestNativeCodexWebsocketRetainsAffinityAfterPhysicalDisconnect(t *testing.T
 	readWebsocketUntilType(t, downstream, "response.completed")
 
 	// A higher-priority alternative must not override the established session.
-	if err := env.store.UpdateAPIKeyPriorities(context.Background(), configs[0].ID, map[int]int{0: 100, 1: -100}); err != nil {
-		t.Fatal(err)
-	}
+	env.editAPIKeys(t, configs[0].ID, func(key *model.APIKey) { key.Priority = 100 - 200*key.KeyIndex })
 	env.server.InvalidateAPIKeysCache(configs[0].ID)
 
 	deadline := time.Now().Add(time.Second)

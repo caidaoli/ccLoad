@@ -142,17 +142,17 @@ func TestRefreshTokenUsesTrustedEndpointAndPreservesInputToken(t *testing.T) {
 		}
 		body, _ := io.ReadAll(req.Body)
 		values, _ := url.ParseQuery(string(body))
-		if values.Get("client_id") != "custom-client" || values.Get("refresh_token") != secret {
+		if values.Get("client_id") != xaiauth.ClientID || values.Get("refresh_token") != secret {
 			t.Fatalf("unexpected refresh form")
 		}
 		return response(200, `{"access_token":"new-access","expires_in":3600}`), nil
 	})}
 
-	got, err := xaiauth.NewService(client).RefreshToken(context.Background(), secret, "custom-client")
+	got, err := xaiauth.NewService(client).RefreshToken(context.Background(), secret)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AccessToken != "new-access" || got.RefreshToken != secret || got.ClientID != "custom-client" || got.TokenEndpoint != xaiauth.TokenURL {
+	if got.AccessToken != "new-access" || got.RefreshToken != secret || got.ClientID != xaiauth.ClientID || got.TokenEndpoint != xaiauth.TokenURL {
 		t.Fatalf("unexpected credential: %s", got)
 	}
 }

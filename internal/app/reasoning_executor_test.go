@@ -1068,9 +1068,7 @@ func TestReasoningDecisionSystemOneRedirectAndCustomPrice(t *testing.T) {
 	if _, err = env.store.UpdateConfig(context.Background(), 2, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err = env.store.UpdateAPIKeyCostMultipliers(context.Background(), 2, map[int]float64{0: 1}); err != nil {
-		t.Fatal(err)
-	}
+	env.editAPIKeys(t, 2, func(key *model.APIKey) { key.CostMultiplier = 1 })
 	result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
 	if err != nil || result.effort != "high" || result.actualModel != "jev-latest" || result.costUnknown || calls.Load() != 1 {
 		t.Fatalf("decision=%+v error=%v calls=%d", result, err, calls.Load())

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -41,12 +40,11 @@ type SDKRunner struct {
 	catalogs       map[[sha256.Size]byte]cursorModelCatalog ///< API Key 指纹 → 模型目录；受 mu 保护
 	parked         map[string]*parkedAgent                  ///< 停放键 → 已完成普通轮、可续发的 Agent；受 mu 保护
 
-	callbackMu       sync.Mutex
-	callbackServer   *http.Server
-	callbackListener net.Listener
-	callbackURL      string
-	callbackToken    string
-	callbackClient   *bridgeClient
+	callbackMu     sync.Mutex
+	callbackServer *http.Server
+	callbackURL    string
+	callbackToken  string
+	callbackClient *bridgeClient
 }
 
 /**
@@ -2078,7 +2076,6 @@ func (r *SDKRunner) closeToolCallbackServer(ctx context.Context) {
 	r.callbackMu.Lock()
 	server := r.callbackServer
 	r.callbackServer = nil
-	r.callbackListener = nil
 	r.callbackClient = nil
 	r.callbackMu.Unlock()
 	if server != nil {

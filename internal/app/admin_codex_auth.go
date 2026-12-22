@@ -29,7 +29,6 @@ const (
 	codexOAuthTimeout            = 5 * time.Minute
 	codexOAuthStatusTTL          = 10 * time.Minute
 	codexUpstreamURL             = "https://chatgpt.com/backend-api/codex/responses"
-	codexAlphaSearchURL          = "https://chatgpt.com/backend-api/codex/alpha/search"
 )
 
 /**
@@ -97,7 +96,6 @@ type codexOAuthSession struct {
 	status           string
 	errorMsg         string
 	channelID        int64
-	createdAt        time.Time
 	finished         time.Time
 	callbackReceived bool
 	result           chan codexOAuthResult
@@ -221,7 +219,6 @@ type codexOAuthManager struct {
 	redirectURI          string
 	prepare              func(string, oauthLoginOptions) (string, string, func(context.Context, string) (any, error), func(context.Context, any) (int64, error), error)
 	parseCallbackRequest func(*http.Request, string) (codexOAuthResult, error)
-	parseSubmittedURL    func(string, string) (codexOAuthResult, error)
 	listenAddr           string
 	timeout              time.Duration
 	now                  func() time.Time
@@ -373,7 +370,7 @@ func (m *codexOAuthManager) start(options oauthLoginOptions) (string, string, er
 
 	sessionCtx, cancelSession := context.WithCancel(context.Background())
 	session := &codexOAuthSession{
-		state: state, exchange: exchange, commit: commit, status: "pending", createdAt: m.now(),
+		state: state, exchange: exchange, commit: commit, status: "pending",
 		ctx: sessionCtx, cancelContext: cancelSession, result: make(chan codexOAuthResult, 1),
 	}
 	if listener != nil {
@@ -460,23 +457,6 @@ func (m *codexOAuthManager) deliverCallback(session *codexOAuthSession, result c
 }
 
 func (m *codexOAuthManager) submitCallbackURL(rawURL string) (string, error) {
-	if m.parseSubmittedURL != nil {
-		m.mu.Lock()
-		m.pruneLocked()
-		session := m.active
-		m.mu.Unlock()
-		if session == nil {
-			return "", fmt.Errorf("%s OAuth session not found", m.provider)
-		}
-		result, err := m.parseSubmittedURL(rawURL, session.state)
-		if err != nil {
-			return "", err
-		}
-		if err := m.deliverCallback(session, result); err != nil {
-			return "", err
-		}
-		return result.state, nil
-	}
 	result, err := parseOAuthCallbackURL(rawURL, m.callbackPath, m.provider)
 	if err != nil {
 		return "", err

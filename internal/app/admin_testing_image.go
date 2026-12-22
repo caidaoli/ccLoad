@@ -174,7 +174,7 @@ func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 		cfg.ProtocolTransformMode = model.ProtocolTransformModeUpstream
 	}
 	modelLookup, _ := imageGenerationModelLookup(cfg, imageReq.Model)
-	selectedCfg, selectErr := s.selectChannelTestModel(cfg, &testutil.TestChannelRequest{Model: modelLookup, TargetModel: imageReq.TargetModel}, false)
+	selectedCfg, selectErr := s.selectChannelTestModel(cfg, &testutil.TestChannelRequest{Model: modelLookup, TargetModel: imageReq.TargetModel})
 	if selectErr == nil {
 		cfg = selectedCfg
 	}
@@ -546,7 +546,7 @@ func withCodexImageGenerationRuntime(cfg *model.Config) *model.Config {
 	}
 	runtimeCfg := cfg.Clone()
 	runtimeCfg.URLs = model.ChannelURLs{{
-		URL:       codexImagesURL(responsesURL, directImageGenerationPath, ""),
+		URL:       codexImagesURL(responsesURL, directImageGenerationPath),
 		Exact:     true,
 		Protocols: []string{util.ProtocolOpenAI},
 	}}

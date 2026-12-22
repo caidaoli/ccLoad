@@ -16,11 +16,11 @@ import (
 	sdkv1 "ccLoad/internal/cursorauth/sdkgen/sdk/v1"
 )
 
-// RateLimit preserves optional Cursor rate-limit fields, including zero values.
+/**
+ * @brief Cursor 上报的限流解除信息。
+ */
 type RateLimit struct {
-	Limit             *uint64
-	Remaining         *uint64
-	ResetEpochSeconds *uint64
+	ResetEpochSeconds *uint64 ///< 限流解除时刻（Unix 秒）；上游未提供时为 nil
 }
 
 // BridgeError preserves Cursor's structured error contract without exposing
@@ -233,11 +233,7 @@ func classifyBridgeError(err error) error {
 			}
 		}
 		if limit := sdkDetail.GetRateLimit(); limit != nil {
-			bridgeErr.RateLimit = &RateLimit{
-				Limit:             limit.Limit,
-				Remaining:         limit.Remaining,
-				ResetEpochSeconds: limit.ResetEpochSeconds,
-			}
+			bridgeErr.RateLimit = &RateLimit{ResetEpochSeconds: limit.ResetEpochSeconds}
 		}
 		break
 	}

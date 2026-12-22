@@ -308,7 +308,7 @@ func dialCodexUTLS(
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("build Codex uTLS ClientHello: %w", err)
 	}
-	return dialCustomUTLS(ctx, rawConn, addr, base, alpn, spec, "codex")
+	return dialCustomUTLSWithSessionCache(ctx, rawConn, addr, base, alpn, spec, "codex", nil)
 }
 
 func dialAnthropicClaudeCodeUTLS(
@@ -408,18 +408,6 @@ func anthropicClaudeCodeHeaderOrder(_, requestTarget string) []string {
 		return anthropicClaudeCodeMessagesHeaderOrder
 	}
 	return nil
-}
-
-func dialCustomUTLS(
-	ctx context.Context,
-	rawConn net.Conn,
-	addr string,
-	base *http.Transport,
-	alpn []string,
-	spec utls.ClientHelloSpec,
-	provider string,
-) (net.Conn, error) {
-	return dialCustomUTLSWithSessionCache(ctx, rawConn, addr, base, alpn, spec, provider, nil)
 }
 
 func dialCustomUTLSWithSessionCache(

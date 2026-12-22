@@ -64,9 +64,6 @@ func StartLogin(region string) (*LoginSession, error) {
 	return &LoginSession{AuthURL: origin + "/device/selectAccounts?" + query.Encode(), region: region, nonce: nonce, verifier: verifier, machineID: machineID, expiresAt: time.Now().Add(LoginTTL)}, nil
 }
 
-// StartLogin prepares a device login for callers that already own a Service.
-func (s *Service) StartLogin(region string) (*LoginSession, error) { return StartLogin(region) }
-
 /**
  * @brief Polls for device credentials and verifies their owner before returning them.
  * @param ctx Request context, including the caller's deadline and cancellation.

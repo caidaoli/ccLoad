@@ -299,7 +299,8 @@ func TestURLSelector_GC_RemovesExpiredState(t *testing.T) {
 	sel.cooldowns[expiredCooldownKey] = urlCooldownState{until: now.Add(-time.Minute), consecutiveFails: 2}
 	sel.cooldowns[activeCooldownKey] = urlCooldownState{until: now.Add(2 * time.Minute), consecutiveFails: 1}
 
-	sel.GC(24 * time.Hour)
+	sel.latencyMaxAge = 24 * time.Hour
+	sel.gcLocked(now)
 
 	if _, ok := sel.latencies[oldLatencyKey]; ok {
 		t.Fatalf("expected expired latency to be removed")

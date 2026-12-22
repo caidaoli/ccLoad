@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"golang.org/x/mod/semver"
 )
 
 const (
@@ -28,11 +26,12 @@ const (
 	releaseListMaxBodyBytes     = 2 << 20
 )
 
-// GitHubRelease describes a resolved GitHub release.
+/**
+ * @brief 已解析的 GitHub Release。
+ */
 type GitHubRelease struct {
-	TagName    string
-	HTMLURL    string
-	Prerelease bool
+	TagName string ///< Release 的 Git tag
+	HTMLURL string ///< Release 页面地址
 }
 
 // ReleaseChannel controls which published versions are eligible for updates.
@@ -217,15 +216,13 @@ func fetchPreviewRelease(ctx context.Context, client *http.Client, releasesURL s
 		if err != nil {
 			continue
 		}
-		normalized, ok := normalizeSemanticVersion(tag)
-		if !ok {
+		if _, ok := normalizeSemanticVersion(tag); !ok {
 			continue
 		}
 		if selected.TagName == "" || compareSemanticVersions(tag, selected.TagName) > 0 {
 			selected = GitHubRelease{
-				TagName:    tag,
-				HTMLURL:    releaseURL,
-				Prerelease: semver.Prerelease(normalized) != "",
+				TagName: tag,
+				HTMLURL: releaseURL,
 			}
 		}
 	}

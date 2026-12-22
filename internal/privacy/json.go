@@ -170,10 +170,10 @@ func (s *Session) MaskJSON(body []byte) ([]byte, error) {
 		if !bytes.Contains(body, []byte(ReasoningSignaturePrefix)) && (!bytes.Contains(body, []byte(`\u`)) || !escapedSignaturePrefix.Match(body)) {
 			return body, nil
 		}
-		return (*Session)(nil).transformJSON(body, false)
+		return (*Session)(nil).transformJSONWithFields(body, false, nil)
 	}
 	defer s.addMaskTime(time.Now())
-	return s.transformJSON(body, false)
+	return s.transformJSONWithFields(body, false, nil)
 }
 
 // RestoreJSON restores string values with JSON-safe escaping, including the
@@ -190,10 +190,6 @@ func (s *Session) RestoreJSONWithFields(body []byte, replacements map[int]string
 		return body, nil
 	}
 	return s.transformJSONWithFields(body, true, replacements)
-}
-
-func (s *Session) transformJSON(body []byte, restore bool) ([]byte, error) {
-	return s.transformJSONWithFields(body, restore, nil)
 }
 
 /**

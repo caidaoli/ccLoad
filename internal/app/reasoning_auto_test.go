@@ -2768,9 +2768,7 @@ func TestReasoningAutoDecisionLogDoesNotChargeClient(t *testing.T) {
 	}}, []string{business.server.URL})
 	ctx := context.Background()
 	for _, channelID := range []int64{1, 2} {
-		if err := env.store.UpdateAPIKeyCostMultipliers(ctx, channelID, map[int]float64{0: 1}); err != nil {
-			t.Fatal(err)
-		}
+		env.editAPIKeys(t, channelID, func(key *model.APIKey) { key.CostMultiplier = 1 })
 	}
 	channel, err := env.store.GetConfig(ctx, 1)
 	if err != nil {

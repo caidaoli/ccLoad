@@ -178,7 +178,6 @@ func (r *SDKRunner) ensureToolCallback(ctx context.Context, client *bridgeClient
 		r.callbackToken = token
 		r.callbackURL = "http://" + listener.Addr().String()
 		r.callbackServer = server
-		r.callbackListener = listener
 		go func() {
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				r.failAllSessions(fmt.Errorf("cursor custom-tool callback server: %w", err))

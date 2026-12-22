@@ -22,7 +22,6 @@ var ErrSessionRejected = errors.New("cursor rejected the session token")
 type Service struct {
 	Client     *http.Client
 	APIBaseURL string
-	Now        func() time.Time
 }
 
 // NewService returns the production Cursor service.
@@ -31,7 +30,7 @@ func NewService(client *http.Client) *Service {
 		client = http.DefaultClient
 	}
 	return &Service{
-		Client: client, APIBaseURL: APIBaseURL, Now: time.Now,
+		Client: client, APIBaseURL: APIBaseURL,
 	}
 }
 

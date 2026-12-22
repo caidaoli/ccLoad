@@ -107,7 +107,7 @@ func TestHandleErrorCallerConfirmedModelScopedHTTP(t *testing.T) {
 	defer cleanup()
 	manager := NewManager(store)
 	cfg := createTestChannel(t, store, "test-provider-model-scope")
-	action := manager.DecideAction(context.Background(), ErrorInput{
+	action := manager.DecideAction(ErrorInput{
 		ChannelID: cfg.ID, KeyIndex: NoKeyIndex, Model: "test-model",
 		StatusCode: 403, ErrorBody: []byte(`{"error":"model is not in plan"}`), ModelScoped: true,
 		CooldownDetectionRules: &model.CooldownDetectionRules{Rules: []model.CooldownDetectionRule{{

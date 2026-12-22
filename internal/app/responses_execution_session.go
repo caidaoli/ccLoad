@@ -423,7 +423,7 @@ func (s *responsesExecutionSessionStore) acquire(subject, sessionID string) (*re
 	}
 	if session == nil {
 		if limit := s.maxSessionsLimit(); limit > 0 && len(s.sessions) >= limit {
-			victim := s.evictIdleLocked(true)
+			victim := s.evictIdleLocked()
 			if victim == nil {
 				s.capacityRejected++
 				limitErr := &responsesExecutionLimitError{
@@ -574,12 +574,16 @@ func (s *responsesExecutionSessionStore) stats() responsesExecutionSessionStoreS
 	return stats
 }
 
-// evictIdleLocked removes and returns the least-recently-used eligible idle
-// session. skipStable protects TTL-bound protocol state from resource pressure.
-func (s *responsesExecutionSessionStore) evictIdleLocked(skipStable bool) *responsesExecutionSession {
+/**
+ * @brief 移除最久未使用的空闲临时会话。
+ * @details 稳定会话持有受 TTL 约束的协议状态，资源紧张时也不淘汰。
+ * @return 被移除的会话；没有可淘汰的会话时为 nil。
+ * @note 调用方须持有会话存储锁。
+ */
+func (s *responsesExecutionSessionStore) evictIdleLocked() *responsesExecutionSession {
 	var victim *responsesExecutionSession
 	for _, session := range s.sessions {
-		if session.active != 0 || (skipStable && !session.transient) {
+		if session.active != 0 || !session.transient {
 			continue
 		}
 		if victim == nil || session.lastAccess.Before(victim.lastAccess) {
@@ -598,7 +602,7 @@ func (s *responsesExecutionSessionStore) trimTranscriptBudgetLocked() ([]*respon
 	used := s.transcriptBytesLocked()
 	var evicted []*responsesExecutionSession
 	for used > limit {
-		victim := s.evictIdleLocked(true)
+		victim := s.evictIdleLocked()
 		if victim == nil {
 			return evicted, true
 		}

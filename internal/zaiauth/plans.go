@@ -15,11 +15,6 @@ import (
 )
 
 /**
- * @brief 体验套餐的独立 Anthropic 入口，不能用付费 Key 鉴权。
- */
-const StartPlanBaseURL = OAuthAPIBaseURL + "/zcode-plan/anthropic"
-
-/**
  * @brief 体验余额接收序号；进程内严格递增，避免系统时钟精度不足或回拨导致采样乱序。
  */
 var giftObservationSequence atomic.Uint64

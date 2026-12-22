@@ -351,9 +351,7 @@ func (p *sseUsageParser) Feed(data []byte) error {
 		p.bufferSize += n
 		data = data[n:]
 
-		if err := p.parseBuffer(); err != nil {
-			return err
-		}
+		p.parseBuffer()
 
 		if p.bufferSize >= maxSSEEventSize && len(data) > 0 {
 			p.enterOversizedEventMode()
@@ -592,10 +590,9 @@ func isLargeJSONStringField(key string) bool {
 
 /**
  * @brief 增量处理缓冲区中的完整 SSE 行。
- * @return 已处理的事件错误由解析状态保留。
- * @details 保留尚未接收完整的行；Gemini 也接收 SSE 中的裸 Google RPC JSON 错误。
+ * @details 保留尚未接收完整的行；事件错误由解析状态保留；Gemini 也接收 SSE 中的裸 Google RPC JSON 错误。
  */
-func (p *sseUsageParser) parseBuffer() error {
+func (p *sseUsageParser) parseBuffer() {
 	bufData := p.buffer.Bytes()
 	offset := 0
 
@@ -647,8 +644,6 @@ func (p *sseUsageParser) parseBuffer() error {
 		p.buffer.Write(remaining)
 		p.bufferSize = len(remaining)
 	}
-
-	return nil
 }
 
 /**

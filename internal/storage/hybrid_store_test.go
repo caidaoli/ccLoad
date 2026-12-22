@@ -367,11 +367,9 @@ func TestHybridStore_ChannelFinalStateConvergesToPrimary(t *testing.T) {
 		ChannelID: created.ID,
 		KeyIndex:  0,
 		APIKey:    "secret",
+		Priority:  -9,
 	}}); err != nil {
 		t.Fatalf("CreateAPIKeysBatch: %v", err)
-	}
-	if err := hybrid.UpdateAPIKeyPriorities(ctx, created.ID, map[int]int{0: -9}); err != nil {
-		t.Fatal(err)
 	}
 	if err := hybrid.SetAPIKeyDisabled(ctx, created.ID, 0, true); err != nil {
 		t.Fatalf("SetAPIKeyDisabled: %v", err)

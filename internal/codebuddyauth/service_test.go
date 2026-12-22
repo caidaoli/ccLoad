@@ -555,11 +555,11 @@ func TestLoginRefreshAndCredentialRoundTrip(t *testing.T) {
 	s := NewService(upstream.Client())
 	s.BaseURL = upstream.URL
 	s.Now = func() time.Time { return time.Unix(1000, 0) }
-	a, err := s.Start(context.Background())
+	a, err := s.StartAt(context.Background(), s.BaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Start(context.Background())
+	b, err := s.StartAt(context.Background(), s.BaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestCredentialImportAndFailureContracts(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = s.Start(ctx)
+	_, err = s.StartAt(ctx, s.BaseURL)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}

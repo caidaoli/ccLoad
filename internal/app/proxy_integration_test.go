@@ -86,6 +86,26 @@ type proxyTestEnv struct {
 }
 
 /**
+ * @brief 经渠道编辑的写入路径修改渠道的全部 Key。
+ * @param t 测试上下文。
+ * @param channelID 渠道 ID。
+ * @param edit 逐个修改 Key 快照。
+ */
+func (env *proxyTestEnv) editAPIKeys(t testing.TB, channelID int64, edit func(*model.APIKey)) {
+	t.Helper()
+	cfg, keys, version, err := env.store.GetChannelEditSnapshot(context.Background(), channelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		edit(key)
+	}
+	if _, err := env.store.UpdateChannelIfEditVersion(context.Background(), channelID, cfg, keys, false, version, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+/**
  * @brief 验证 Loomy 聊天协议转换、会话失效处理及调试认证信息脱敏。
  * @param t 当前测试上下文。
  */
@@ -15217,9 +15237,7 @@ func TestProxy_AutomaticProtocolFallback_Sub2APIMessagesGroupPermission(t *testi
 	}}); err != nil {
 		t.Fatalf("create native key: %v", err)
 	}
-	if err := env.store.UpdateAPIKeysStrategy(ctx, 1, model.KeyStrategyRoundRobin); err != nil {
-		t.Fatalf("set round robin: %v", err)
-	}
+	env.editAPIKeys(t, 1, func(key *model.APIKey) { key.KeyStrategy = model.KeyStrategyRoundRobin })
 
 	var converted, native int
 	for range 4 {

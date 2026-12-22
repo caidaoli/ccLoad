@@ -116,37 +116,6 @@ func TestAPIKey_UpdateAllowedModelsPreservesRuntimeState(t *testing.T) {
 	}
 }
 
-func TestAPIKey_UpdateStrategy(t *testing.T) {
-	t.Parallel()
-
-	store := newTestStore(t)
-
-	ctx := context.Background()
-	channelID := createTestChannel(t, ctx, store, "strategy-test-channel")
-
-	// 创建 API Key
-	keys := []*model.APIKey{
-		{ChannelID: channelID, KeyIndex: 0, APIKey: "sk-key", KeyStrategy: model.KeyStrategySequential},
-	}
-	if err := store.CreateAPIKeysBatch(ctx, keys); err != nil {
-		t.Fatalf("create api keys batch: %v", err)
-	}
-
-	// 更新策略
-	if err := store.UpdateAPIKeysStrategy(ctx, channelID, model.KeyStrategyRoundRobin); err != nil {
-		t.Fatalf("update api keys strategy: %v", err)
-	}
-
-	// 验证更新
-	key, err := store.GetAPIKey(ctx, channelID, 0)
-	if err != nil {
-		t.Fatalf("get api key: %v", err)
-	}
-	if key.KeyStrategy != model.KeyStrategyRoundRobin {
-		t.Errorf("strategy: got %q, want %q", key.KeyStrategy, model.KeyStrategyRoundRobin)
-	}
-}
-
 func TestAPIKey_CompactIndices(t *testing.T) {
 	t.Parallel()
 
@@ -687,7 +656,12 @@ func TestAPIKey_UpdatePrioritiesPreservesRuntimeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, priority := range []int{-3, 0} {
-		if err := store.UpdateAPIKeyPriorities(ctx, channelID, map[int]int{7: priority}); err != nil {
+		cfg, edited, version, err := store.GetChannelEditSnapshot(ctx, channelID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited[0].Priority = priority
+		if _, err := store.UpdateChannelIfEditVersion(ctx, channelID, cfg, edited, false, version, nil); err != nil {
 			t.Fatal(err)
 		}
 		allKeys, err := store.GetAllAPIKeys(ctx)

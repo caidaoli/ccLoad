@@ -843,7 +843,7 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 		}
 		testReq.BaseURL = normalizedBaseURL
 	}
-	testCfg, selectErr := s.selectChannelTestModel(cfg, &testReq, false)
+	testCfg, selectErr := s.selectChannelTestModel(cfg, &testReq)
 	if selectErr != nil {
 		if strings.TrimSpace(testReq.TargetModel) != "" {
 			RespondErrorMsg(c, http.StatusBadRequest, selectErr.Error())
@@ -922,10 +922,16 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 	RespondJSON(c, http.StatusOK, testResult)
 }
 
-// selectChannelTestModel binds one configured row on a request-private config.
-// Manual tests ignore model cooldown; scheduled checks call this only for enabled groups.
-func (s *Server) selectChannelTestModel(cfg *model.Config, req *testutil.TestChannelRequest, requireEnabled bool) (*model.Config, error) {
-	return s.selectChannelTestModelWithAvailability(cfg, req, requireEnabled, nil)
+/**
+ * @brief 为手动测试选定一行模型配置，并绑定到仅供本次请求使用的渠道配置副本。
+ * @details 手动测试不受模型冷却限制，也允许选中已停用的模型行。
+ * @param cfg 当前渠道配置。
+ * @param req 测试请求，提供待测模型与目标模型。
+ * @return 已绑定所选模型行的渠道配置。
+ * @return 参数为空或没有匹配的模型行时返回错误。
+ */
+func (s *Server) selectChannelTestModel(cfg *model.Config, req *testutil.TestChannelRequest) (*model.Config, error) {
+	return s.selectChannelTestModelWithAvailability(cfg, req, false, nil)
 }
 
 func (s *Server) selectChannelTestModelWithAvailability(cfg *model.Config, req *testutil.TestChannelRequest, requireEnabled bool, rowAvailable func(modelRoutingSelection) bool) (*model.Config, error) {
@@ -2842,7 +2848,7 @@ func (s *Server) buildTestUpstreamHTTPRequest(ctx context.Context, cfgForBuild *
 			requestPlan.requestBody, callerOwnsAnthropicWire, oauthFingerprint, sourceHeaders)
 		wireRebuilt = true
 	} else if isAnthropicOAuthMessagesRequest(cfgForBuild, requestProtocol, requestPlan.endpointPath) {
-		injectAnthropicOAuthHeadersWithFingerprint(req, cfgForBuild, requestPlan.apiKey, requestPlan.requestBody,
+		injectAnthropicOAuthHeadersWithFingerprint(req, requestPlan.apiKey, requestPlan.requestBody,
 			callerOwnsAnthropicWire, oauthFingerprint, sourceHeaders)
 		if len(requestPlan.anthropicTestBody) == 0 {
 			applyAnthropicFirstPartyMessagesProfile(req, requestPlan.requestBody, sourceHeaders, callerWire)

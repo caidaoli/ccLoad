@@ -63,7 +63,6 @@ var (
 // failure interface: a metadata 401 must never classify as a revoked refresh token.
 type MetadataError struct {
 	HTTPStatus int
-	Code       string
 	body       string
 	retryAfter time.Time
 }
@@ -895,19 +894,17 @@ func (s *Service) doJSON(ctx context.Context, method, endpoint, accessToken stri
  * @return 带原始错误详情的失败，成功时为空。
  */
 func metadataRPCFailure(status int, headers http.Header, raw []byte) *MetadataError {
-	rpcStatus := ""
 	for failure := range RPCErrorObjects(raw) {
-		rpcStatus = failure.Get("status").Str
 		if status >= http.StatusOK && status < http.StatusMultipleChoices {
 			rpcCode, _ := strconv.Atoi(failure.Get("code").Raw)
-			status = googleRPCErrorStatus(rpcCode, rpcStatus)
+			status = googleRPCErrorStatus(rpcCode, failure.Get("status").Str)
 		}
 		break
 	}
 	if status >= http.StatusOK && status < http.StatusMultipleChoices {
 		return nil
 	}
-	return &MetadataError{HTTPStatus: status, Code: rpcStatus, body: string(raw), retryAfter: antigravityRetryAfter(headers, time.Now())}
+	return &MetadataError{HTTPStatus: status, body: string(raw), retryAfter: antigravityRetryAfter(headers, time.Now())}
 }
 
 /**

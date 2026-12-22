@@ -165,7 +165,7 @@ func (s *Service) ExchangeCode(ctx context.Context, code, verifier string) (*Cre
 	if verifier == "" {
 		return nil, errors.New("xAI PKCE verifier is required")
 	}
-	credential, _, err := s.requestToken(ctx, TokenURL, url.Values{
+	credential, err := s.requestToken(ctx, TokenURL, url.Values{
 		"grant_type": {"authorization_code"}, "client_id": {ClientID},
 		"code": {code}, "redirect_uri": {RedirectURI}, "code_verifier": {verifier},
 	})
@@ -196,7 +196,7 @@ func (s *Service) Refresh(ctx context.Context, old *Credential) (*Credential, er
 			return nil, fmt.Errorf("xAI token endpoint origin: %w", err)
 		}
 	}
-	credential, _, err := s.requestToken(ctx, endpoint, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {strings.TrimSpace(old.RefreshToken)}})
+	credential, err := s.requestToken(ctx, endpoint, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {strings.TrimSpace(old.RefreshToken)}})
 	if err != nil {
 		return nil, err
 	}
@@ -205,21 +205,22 @@ func (s *Service) Refresh(ctx context.Context, old *Credential) (*Credential, er
 	return old.MergeRefresh(credential)
 }
 
-// RefreshToken exchanges an imported refresh token at xAI's fixed token
-// endpoint. It is intentionally separate from Refresh because an import has no
-// complete previous credential to merge yet.
-func (s *Service) RefreshToken(ctx context.Context, refreshToken, clientID string) (*Credential, error) {
+/**
+ * @brief 用导入的 refresh token 在 xAI 固定端点换取凭据。
+ * @details 导入时还没有可合并的完整旧凭据，因此与 Refresh 分开。
+ * @param ctx 请求上下文。
+ * @param refreshToken 导入的 refresh token。
+ * @return 规范化后的凭据；上游未轮换 refresh token 时沿用传入值。
+ * @return refresh token 为空、请求失败、上游拒绝或响应不完整时返回错误。
+ */
+func (s *Service) RefreshToken(ctx context.Context, refreshToken string) (*Credential, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return nil, errors.New("xAI refresh token is required")
 	}
-	clientID = strings.TrimSpace(clientID)
-	if clientID == "" {
-		clientID = ClientID
-	}
-	credential, _, err := s.requestToken(ctx, TokenURL, url.Values{
+	credential, err := s.requestToken(ctx, TokenURL, url.Values{
 		"grant_type":    {"refresh_token"},
-		"client_id":     {clientID},
+		"client_id":     {ClientID},
 		"refresh_token": {refreshToken},
 	})
 	if err != nil {
@@ -228,7 +229,6 @@ func (s *Service) RefreshToken(ctx context.Context, refreshToken, clientID strin
 	if strings.TrimSpace(credential.RefreshToken) == "" {
 		credential.RefreshToken = refreshToken
 	}
-	credential.ClientID = clientID
 	credential.TokenEndpoint = TokenURL
 	if err := credential.Normalize(); err != nil {
 		return nil, err
@@ -236,10 +236,18 @@ func (s *Service) RefreshToken(ctx context.Context, refreshToken, clientID strin
 	return credential, nil
 }
 
-func (s *Service) requestToken(ctx context.Context, endpoint string, form url.Values) (*Credential, string, error) {
+/**
+ * @brief 请求 xAI token 端点并解析出凭据。
+ * @param ctx 请求上下文。
+ * @param endpoint token 端点地址。
+ * @param form 授权表单。
+ * @return 由响应构造的凭据，尚未设置 TokenEndpoint。
+ * @return 上游拒绝时为 *tokenEndpointError；请求失败或响应无效时为其他错误。
+ */
+func (s *Service) requestToken(ctx context.Context, endpoint string, form url.Values) (*Credential, error) {
 	body, status, retryAfter, err := s.request(ctx, http.MethodPost, endpoint, form, maxOAuthResponseBytes)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	var token struct {
 		AccessToken  string `json:"access_token"`
@@ -259,19 +267,19 @@ func (s *Service) requestToken(ctx context.Context, endpoint string, form url.Va
 		if code == "" {
 			code = "http_error"
 		}
-		return nil, code, &tokenEndpointError{statusCode: status, code: code, responseBody: string(body), retryAfter: retryAfter}
+		return nil, &tokenEndpointError{statusCode: status, code: code, responseBody: string(body), retryAfter: retryAfter}
 	}
 	if decodeErr != nil {
-		return nil, "", errors.New("decode xAI token response")
+		return nil, errors.New("decode xAI token response")
 	}
 	if strings.TrimSpace(token.AccessToken) == "" || token.ExpiresIn <= 0 {
-		return nil, "", errors.New("xAI token response is incomplete")
+		return nil, errors.New("xAI token response is incomplete")
 	}
 	now := time.Now().UTC()
 	credential := &Credential{Type: ChannelType, AuthKind: "oauth", AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, IDToken: token.IDToken, TokenType: token.TokenType, ExpiresIn: token.ExpiresIn, LastRefresh: now.Format(time.RFC3339), Expired: now.Add(time.Duration(token.ExpiresIn) * time.Second).Format(time.RFC3339), ClientID: ClientID, Scope: token.Scope}
 	identity := credential.Identity()
 	credential.Email, credential.Subject = identity.Email, identity.Subject
-	return credential, "", nil
+	return credential, nil
 }
 
 func safeOAuthErrorCode(code string) string {
