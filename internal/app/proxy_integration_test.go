@@ -18866,6 +18866,35 @@ func TestProxy_TranslatedStreamUpstreamErrorAfterOutputEndsWithClientError(t *te
 	}
 }
 
+/**
+ * @brief 上游已给出 finish_reason 与 [DONE]、但工具参数仍是半截 JSON 时，转换器不会输出终态，
+ * 客户端必须收到 response.failed，而不是一条没有结尾的成功流。
+ * @param t 测试上下文
+ */
+func TestProxy_TranslatedStreamUnfinishedToolArgumentsEndWithResponsesFailure(t *testing.T) {
+	t.Parallel()
+	const sse = `data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "unfinished-tool-arguments", upstreamProtocol: util.ProtocolOpenAI, models: "gpt-4o", apiKey: "sk-oai",
+	}}, map[int]string{0: "https://unfinished-tool-arguments.example.com"})
+	env.server.client = &http.Client{Transport: automaticFallbackToPath("/v1/chat/completions", roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, nil
+	}))}
+	response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+		"model": "gpt-4o", "stream": true, "input": "hi",
+		"tools": []any{map[string]any{"type": "function", "name": "lookup", "parameters": map[string]any{"type": "object"}}},
+	}, nil)
+	body := response.Body.String()
+	if strings.Contains(body, "event: response.completed") || strings.Count(body, "event: response.failed") != 1 {
+		t.Fatalf("unfinished tool arguments must end with exactly one response.failed: %s", body)
+	}
+}
+
 func TestProxy_Success_NonStreaming_CodexToOpenAITransform(t *testing.T) {
 	t.Parallel()
 

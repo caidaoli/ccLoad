@@ -391,6 +391,7 @@ func cliproxyOpenAIResponseToCodexStream(ctx context.Context, model string, orig
 func cliproxyOpenAIResponseToCodexNonStream(ctx context.Context, model string, original, translated, raw []byte) ([]byte, error) {
 	raw = cliproxyNormalizeOpenAIChatCacheUsage(raw)
 	var state any
+	ctx = context.WithValue(ctx, translatorcommon.ChatApplyPatchKey{}, bareApplyPatchHandler{})
 	translatedResponse, err := openairesponses.ConvertOpenAIChatCompletionsResponseToOpenAIResponsesNonStreamWithError(ctx, model, original, translated, raw, &state)
 	if err != nil {
 		return nil, err
@@ -891,6 +892,7 @@ func cliproxyTranslateOpenAIToCodexStream(ctx context.Context, model string, ori
 	if state.response {
 		return nil, nil
 	}
+	ctx = context.WithValue(ctx, translatorcommon.ChatApplyPatchKey{}, bareApplyPatchHandler{})
 	chunks, err := openairesponses.ConvertOpenAIChatCompletionsResponseToOpenAIResponsesWithError(ctx, model, original, translated, data, &state.chat)
 	if state.cacheCreation != "" {
 		// The snapshot emits terminal events as one event line and one JSON data line.

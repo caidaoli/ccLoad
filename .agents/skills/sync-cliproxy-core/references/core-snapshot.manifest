@@ -24,8 +24,8 @@ local|source|internal/protocol/cliproxy/common/anthropic_response.go|ccload-nati
 local|source|internal/protocol/cliproxy/registry/models.go|static-catalog-loader|c54db4532e77630b9f3974d95f8ffc8cf13a95d8
 local|test|internal/protocol/cliproxy/registry/models_test.go|static-catalog-loader-test|89863eb5469da5507505b168d7efcd19f070c9e9
 local|source|internal/protocol/cliproxy/util/function_name.go|ccload-function-name-normalization|a08a75d94b772b9fe3b79a9cd3b2e9288196f39b
-local|test|internal/protocol/cliproxy/openai/openai/responses/openai_openai-responses_tool_search_test.go|ccload-native-tool-search-test|f232f87aaea2b185e9c1d9f390a35a0df54141df
-local|source|internal/protocol/cliproxy/openai/openai/responses/openai_openai-responses_tool_search.go|ccload-native-tool-search-adapter|6e3cc68d075f90a2c62f30184869c838672f6dcd
+local|test|internal/protocol/cliproxy/openai/openai/responses/openai_openai-responses_tool_search_test.go|ccload-native-tool-search-test|ea6db6058c5ef57f1269b866143e3a05489ee68b
+local|source|internal/protocol/cliproxy/openai/openai/responses/openai_openai-responses_tool_search.go|ccload-native-tool-search-adapter|db3e0b5d9e0ba9700aa3dbeeb08c1392e21094b7
 
 # Targeted post-snapshot helpers; immutable upstream provenance is in UPSTREAM.md.
 local|source|internal/protocol/cliproxy/common/gemini_output.go|gemini-structured-output-conversion|dd6fa71df97d56b9891984870b4a1b293b741b89
@@ -124,12 +124,12 @@ exclude|internal/util/json_schema_refs_test.go|interactions-only
 # Newly added upstream tests reviewed and intentionally not ported for this delta.
 
 
-# Reviewed atomic delta: 4bcc50d0f164888104a1b64a79bb95dd3a459965 -> bdfbde680ea9ab11d8d8565cf4dc451234caea05.
-review|source|internal/registry/models/models.json|bd11edbf8a07672a8e606971554ab844fa175ed2|511a98910d2e7513287ad1a56bc039c5f4bd3285
-review|source|internal/translator/codex/openai/responses/codex_openai-responses_request.go|87a8f5768c8ab4709991871e078893ebd55c1a01|409d21fc2becb804089007e331c228f495af5865
-review|source|internal/translator/common/responses.go|3619c30ca5fa53afd6d5e489ed82a4c0415e5e92|134caf2f6997be60ac0e669bdb39132cbd961ecd
-review|source|internal/translator/gemini/openai/responses/gemini_openai-responses_request.go|59330057f944da7f80d69540cb9adf64051e55db|095d2c6c5f4c3f3d17e89692796860fe0eb928e4
-review|source|internal/util/gemini_schema.go|fafa9190533f443afdb1cba963343539ccc1960b|9a849101118f02abbee718af7faf46b89cfbd464
+# Reviewed atomic delta: bdfbde680ea9ab11d8d8565cf4dc451234caea05 -> fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d.
+review|source|internal/translator/codex/openai/responses/codex_openai-responses_request.go|65e508ee783bdcbbe1e2c4080b6d3a95faf4bce3|409d21fc2becb804089007e331c228f495af5865
+review|source|internal/translator/common/apply_patch_events.go|ddf417e28cfce4a58f11eac52ec3e20ab1a38da8|63982354cf78747b3d258c847700d8b16a14f90a
+review|source|internal/translator/common/responses.go|bdd8cc680dc08837311d44006ef469ef76b6b99c|134caf2f6997be60ac0e669bdb39132cbd961ecd
+review|source|internal/translator/openai/openai/responses/openai_openai-responses_response.go|dbbc04fb3a975ccdae32179ae94e3001184e2732|0957efe53b819ca30e9c194d8ae36d1e76b100dd
+review|test|internal/translator/openai/openai/responses/openai_openai-responses_response_test.go|04e136f0bc2ec07f2be4f45254ac10524e3edb5d|acbe74d27ccd6413a2ea03f1b5d7eb5f11174598
 
 # Core tests coupled to excluded runtime state (logging, thinking summary policy).
 file|test|internal/util/gemini_schema_ref_test.go|internal/protocol/cliproxy/util/gemini_schema_test.go|53d1c24ba6efdfe075fb5a4c22b50469f1e16f63|22cae42ef8fa8a0688e8b78e2288eee81fb2a97d

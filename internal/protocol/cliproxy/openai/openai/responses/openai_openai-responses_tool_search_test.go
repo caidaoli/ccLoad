@@ -174,14 +174,19 @@ func TestToolSearchResponseStreamRejectsInvalidArgumentsWithoutTerminalEvents(t 
 	done := []byte(`data: [DONE]`)
 	var state any
 	chunks, err := ConvertOpenAIChatCompletionsResponseToOpenAIResponsesWithError(context.Background(), "gpt-5.4", request, request, first, &state)
-	if err == nil || !strings.Contains(err.Error(), "tool_search_call") {
-		t.Fatalf("expected invalid streamed search arguments error, got chunks=%q err=%v", chunks, err)
+	if err != nil {
+		t.Fatalf("arguments may still continue after finish_reason, got %v", err)
 	}
-	if len(chunks) != 0 {
-		t.Fatalf("invalid streamed search call emitted terminal chunks: %q", chunks)
+	for _, chunk := range chunks {
+		if event, _ := parseOpenAIResponsesSSEEvent(t, chunk); event == "response.output_item.done" || event == "response.completed" {
+			t.Fatalf("incomplete search call emitted a terminal event: %q", chunk)
+		}
 	}
-	if _, err = ConvertOpenAIChatCompletionsResponseToOpenAIResponsesWithError(context.Background(), "gpt-5.4", request, request, done, &state); err == nil {
-		t.Fatal("expected the failed stream state to reject subsequent [DONE]")
+	for range 2 {
+		chunks, err = ConvertOpenAIChatCompletionsResponseToOpenAIResponsesWithError(context.Background(), "gpt-5.4", request, request, done, &state)
+		if err == nil || !strings.Contains(err.Error(), "tool_search_call") || len(chunks) != 0 {
+			t.Fatalf("expected [DONE] to reject invalid search arguments without events, got chunks=%q err=%v", chunks, err)
+		}
 	}
 }
 
@@ -197,42 +202,52 @@ func TestToolSearchResponsePreservesOrdinaryFunctionCallArguments(t *testing.T) 
 
 func TestToolSearchResponseStreamRestoresSearchCall(t *testing.T) {
 	request := []byte(`{"model":"gpt-5.4","tools":[{"type":"tool_search","execution":"client","parameters":{"type":"object"}}]}`)
-	chunks := [][]byte{
-		[]byte(`{"id":"chat_1","object":"chat.completion.chunk","created":1710000000,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"ts_1","type":"function","function":{"arguments":"{\"goal\":\"shipping\"}"}}]},"finish_reason":null}]}`),
-		[]byte(`{"id":"chat_1","object":"chat.completion.chunk","created":1710000000,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"tool_search"}}]},"finish_reason":"tool_calls"}]}`),
-		[]byte(`[DONE]`),
-	}
-	var state any
-	var events []ojson.Result
-	for _, chunk := range chunks {
-		for _, event := range ConvertOpenAIChatCompletionsResponseToOpenAIResponses(context.Background(), "gpt-5.4", request, request, chunk, &state) {
-			_, data := parseOpenAIResponsesSSEEvent(t, event)
-			events = append(events, data)
-		}
-	}
-	var added, done, completed bool
-	for _, event := range events {
-		switch event.Get("type").String() {
-		case "response.output_item.added":
-			if event.Get("item.type").String() == "tool_search_call" {
-				added = true
-			}
-		case "response.output_item.done":
-			if event.Get("item.type").String() == "tool_search_call" {
-				done = true
-				if got := event.Get("item.arguments.goal").String(); got != "shipping" {
-					t.Fatalf("unexpected streamed arguments %s", event.Get("item.arguments").Raw)
+	for name, chunks := range map[string][]string{
+		"name after arguments": {
+			`{"id":"chat_1","object":"chat.completion.chunk","created":1710000000,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"ts_1","type":"function","function":{"arguments":"{\"goal\":\"shipping\"}"}}]},"finish_reason":null}]}`,
+			`{"id":"chat_1","object":"chat.completion.chunk","created":1710000000,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"tool_search"}}]},"finish_reason":"tool_calls"}]}`,
+			`[DONE]`,
+		},
+		"finish_reason repeated before arguments end": {
+			`{"id":"chat_1","object":"chat.completion.chunk","created":1710000000,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"ts_1","type":"function","function":{"name":"tool_search","arguments":"{\"goal\":"}}]},"finish_reason":"tool_calls"}]}`,
+			`{"id":"chat_1","object":"chat.completion.chunk","created":1710000000,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"shipping\"}"}}]},"finish_reason":"tool_calls"}]}`,
+			`[DONE]`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var state any
+			var events []ojson.Result
+			for _, chunk := range chunks {
+				for _, event := range ConvertOpenAIChatCompletionsResponseToOpenAIResponses(context.Background(), "gpt-5.4", request, request, []byte(chunk), &state) {
+					_, data := parseOpenAIResponsesSSEEvent(t, event)
+					events = append(events, data)
 				}
 			}
-		case "response.completed":
-			completed = true
-			if got := event.Get("response.output.0.type").String(); got != "tool_search_call" {
-				t.Fatalf("unexpected completed item %q", got)
+			var added, done, completed bool
+			for _, event := range events {
+				switch event.Get("type").String() {
+				case "response.output_item.added":
+					if event.Get("item.type").String() == "tool_search_call" {
+						added = true
+					}
+				case "response.output_item.done":
+					if event.Get("item.type").String() == "tool_search_call" {
+						done = true
+						if got := event.Get("item.arguments.goal").String(); got != "shipping" {
+							t.Fatalf("unexpected streamed arguments %s", event.Get("item.arguments").Raw)
+						}
+					}
+				case "response.completed":
+					completed = true
+					if got := event.Get("response.output.0.type").String(); got != "tool_search_call" {
+						t.Fatalf("unexpected completed item %q", got)
+					}
+				}
 			}
-		}
-	}
-	if !added || !done || !completed {
-		t.Fatalf("missing search stream lifecycle events: added=%v done=%v completed=%v", added, done, completed)
+			if !added || !done || !completed {
+				t.Fatalf("missing search stream lifecycle events: added=%v done=%v completed=%v", added, done, completed)
+			}
+		})
 	}
 }
 

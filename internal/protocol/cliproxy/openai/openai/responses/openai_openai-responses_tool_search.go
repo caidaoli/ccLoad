@@ -384,9 +384,9 @@ func validateOpenAIChatCompletionsToolSearchArguments(requestForNamespace, respo
 
 // validateOpenAIChatCompletionsToolSearchState checks an aggregated streaming
 // call after the provider has declared a terminal finish reason or sent
-// [DONE]. A partial argument buffer is therefore treated as invalid rather
-// than being exposed as a completed executable search call.
-func validateOpenAIChatCompletionsToolSearchState(st *oaiToResponsesState) error {
+// [DONE]. Some providers repeat finish_reason while arguments are still
+// arriving, so incomplete JSON is only treated as invalid at [DONE].
+func validateOpenAIChatCompletionsToolSearchState(st *oaiToResponsesState, isDone bool) error {
 	if st == nil {
 		return nil
 	}
@@ -397,6 +397,9 @@ func validateOpenAIChatCompletionsToolSearchState(st *oaiToResponsesState) error
 		arguments := ""
 		if buffer := st.FuncArgsBuf[key]; buffer != nil {
 			arguments = buffer.String()
+		}
+		if !isDone && arguments != "" && !ojson.Valid(arguments) {
+			continue
 		}
 		if _, err := normalizeResponsesToolSearchArguments(ojson.Parse(arguments)); err != nil {
 			callID := strings.TrimSpace(st.FuncCallIDs[key])
@@ -409,20 +412,19 @@ func validateOpenAIChatCompletionsToolSearchState(st *oaiToResponsesState) error
 	return nil
 }
 
-func openAIChatCompletionChunkIsTerminal(rawJSON []byte) bool {
+func openAIChatCompletionChunkIsTerminal(rawJSON []byte) (terminal, isDone bool) {
 	rawJSON = bytes.TrimSpace(rawJSON)
 	if bytes.HasPrefix(rawJSON, []byte("data:")) {
 		rawJSON = bytes.TrimSpace(rawJSON[5:])
 	}
 	if bytes.Equal(rawJSON, []byte("[DONE]")) {
-		return true
+		return true, true
 	}
 	root := ojson.ParseBytes(rawJSON)
 	choices := root.Get("choices")
 	if !choices.Exists() || !choices.IsArray() {
-		return false
+		return false, false
 	}
-	terminal := false
 	choices.ForEach(func(_, choice ojson.Result) bool {
 		if finishReason := choice.Get("finish_reason"); finishReason.Exists() && strings.TrimSpace(finishReason.String()) != "" {
 			terminal = true
@@ -430,5 +432,5 @@ func openAIChatCompletionChunkIsTerminal(rawJSON []byte) bool {
 		}
 		return true
 	})
-	return terminal
+	return terminal, false
 }

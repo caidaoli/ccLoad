@@ -1263,11 +1263,19 @@ func synthesizedStreamTerminator(upstream, client protocol.Protocol, upstreamCom
 	}
 }
 
-// translatedStreamTruncationDiagnostics 拦截转换流的干净 EOF 截断。
-// Claude 客户端靠 message_stop、Responses 客户端靠 response.completed、OpenAI Chat 客户端靠
-// finish_reason 或 [DONE] 判完成；上游与转换输出都没有终态就 EOF，客户端拿到的是半截回复
-// （Claude Code 与 OpenAI SDK 会当成完成）。转换器拿到上游终态就会输出客户端终态，
-// 两边都缺才判截断。Gemini 客户端只按传输错误判定，直通流由各协议分别处理。
+/**
+ * @brief 拦截转换流的干净 EOF 截断。
+ * @details Claude 客户端靠 message_stop、Responses 客户端靠 response.completed、OpenAI Chat 客户端靠
+ * finish_reason 或 [DONE] 判完成；上游与转换输出都没有终态就 EOF，客户端拿到的是半截回复
+ * （Claude Code 与 OpenAI SDK 会当成完成）。两边都缺才判截断；Responses 客户端例外，
+ * 上游已结束但转换器因工具参数残缺没发终态时也判截断。
+ * Gemini 客户端只按传输错误判定，直通流由各协议分别处理。
+ * @param client 客户端协议
+ * @param readStats 上游读取统计；nil 或未读到字节时不判截断
+ * @param upstreamProtocol 上游协议名，写入诊断文案
+ * @param contentType 上游响应的 Content-Type
+ * @return 截断诊断文案；不属于截断时为空串
+ */
 func translatedStreamTruncationDiagnostics(client protocol.Protocol, readStats *streamReadStats, upstreamProtocol, contentType string) string {
 	if readStats == nil || readStats.totalBytes == 0 || (client != protocol.Anthropic && client != protocol.Codex && client != protocol.OpenAI) {
 		return ""
@@ -2514,7 +2522,10 @@ func (s *Server) handleTranslatedStreamSuccessResponse(
 		result.ResponseCommitted && !translatedComplete && translatedError == nil {
 		result.UnterminatedStream = &responsesCursor
 	}
-	streamComplete := translationErr == nil && toolInputErr == nil && (parser.IsStreamComplete() || translatedComplete)
+	// Responses 客户端只认转换后的终态：上游已结束但工具参数残缺时转换器不发终态，仍算截断。
+	upstreamComplete := parser.IsStreamComplete() &&
+		(reqCtx.transformPlan.ClientProtocol != protocol.Codex || result.UnterminatedStream == nil)
+	streamComplete := translationErr == nil && toolInputErr == nil && (upstreamComplete || translatedComplete)
 	result.codeBuddyStreamComplete = reqCtx.codeBuddyOAuth && parser.IsStreamComplete()
 
 	contentType := resp.Header.Get("Content-Type")

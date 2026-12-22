@@ -1824,6 +1824,30 @@ func TestClassifyHTTPResponseWithMeta_UsageLimitReached(t *testing.T) {
 	})
 }
 
+/**
+ * @brief response.failed 把错误放在 response.error 时，冷却范围与重置时间同顶层 error 一致
+ * @param t 测试上下文
+ */
+func TestClassifyHTTPResponseWithMeta_ResponseFailedCarriesReset(t *testing.T) {
+	t.Parallel()
+
+	quota := ClassifyHTTPResponseWithMeta(StatusSSEError, nil, []byte(`{"type":"response.failed","response":{"status":"failed","error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":7260}}}`))
+	if quota.Level != ErrorLevelKey || !quota.HasKeyCooldownUntil || quota.KeyCooldownReason != UsageLimitReachedReason {
+		t.Fatalf("quota classification=%+v, want key cooldown", quota)
+	}
+	if duration := time.Until(quota.KeyCooldownUntil); duration < 7250*time.Second || duration > 7270*time.Second {
+		t.Fatalf("quota cooldown=%v, want about 7260s", duration)
+	}
+
+	cooling := ClassifyHTTPResponseWithMeta(StatusSSEError, nil, []byte(`{"type":"response.failed","response":{"status":"failed","error":{"code":"model_cooldown","message":"model is cooling down","model":"gpt-5.5","reset_seconds":600}}}`))
+	if !cooling.ModelScoped || cooling.Model != "gpt-5.5" || !cooling.HasModelCooldownUntil {
+		t.Fatalf("model cooldown classification=%+v, want gpt-5.5 model cooldown", cooling)
+	}
+	if duration := time.Until(cooling.ModelCooldownUntil); duration < 590*time.Second || duration > 610*time.Second {
+		t.Fatalf("model cooldown=%v, want about 600s", duration)
+	}
+}
+
 // 上游 WebSocket 连接寿命到期不是凭证或模型故障：必须切渠道，但不能让健康的 Key
 // 或整个模型背上指数退避冷却。
 func TestClassifyWebsocketConnectionLimitIsShortChannelCooldown(t *testing.T) {

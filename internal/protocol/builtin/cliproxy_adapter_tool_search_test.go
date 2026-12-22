@@ -70,7 +70,10 @@ func TestOpenAIToCodexToolSearchResponseRejectsMalformedArguments(t *testing.T) 
 
 	stream := []byte("data: {\"id\":\"chat_1\",\"object\":\"chat.completion.chunk\",\"created\":1710000000,\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"ts_1\",\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"arguments\":\"{bad\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n")
 	var state any
-	if _, err := cliproxyOpenAIResponseToCodexStream(context.Background(), "gpt-5.4", request, request, stream, &state); err == nil || !strings.Contains(err.Error(), "tool_search_call") {
+	if _, err := cliproxyOpenAIResponseToCodexStream(context.Background(), "gpt-5.4", request, request, stream, &state); err != nil {
+		t.Fatalf("arguments may still continue after finish_reason, got %v", err)
+	}
+	if _, err := cliproxyOpenAIResponseToCodexStream(context.Background(), "gpt-5.4", request, request, []byte("data: [DONE]\n\n"), &state); err == nil || !strings.Contains(err.Error(), "tool_search_call") {
 		t.Fatalf("expected stream translation error, got %v", err)
 	}
 }

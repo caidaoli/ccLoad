@@ -2,8 +2,8 @@
 
 - Repository: `https://github.com/router-for-me/CLIProxyAPI`
 - Module source path: `github.com/router-for-me/CLIProxyAPI/v8`
-- Last synchronized commit: `bdfbde680ea9ab11d8d8565cf4dc451234caea05` (official `v8.1.32`)
-- Synchronized at: `2026-12-20`
+- Last synchronized commit: `fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d` (official `v8.1.35`)
+- Synchronized at: `2026-12-22`
 
 This directory is maintained by one atomic synchronization operation. It currently
 contains the four-protocol conversion core. Allowlisted provider-specific pure
@@ -28,10 +28,13 @@ The four-protocol snapshot maps `internal/translator` to
 `internal/protocol/cliproxy`. Pure helpers from `internal/signature`,
 `internal/thinking`, `internal/util` and `internal/client/codex/apply-patch`
 live under `signature`, `thinking`, `util` and `applypatch` respectively.
-In this interval the embedded catalog enables configuration updates for the
-Codex team, Plus and Pro `gpt-6.3-astra` entries. The Codex Responses request
-path skips cache-breakpoint and empty-argument rebuilds when no item needs
-them. Orphan tool-output sanitizing returns early without tool outputs.
+In this interval Chat-to-Responses streaming tolerates `finish_reason` that
+arrives before the tool arguments end or repeats on every frame, and recovers a
+complete bare `apply_patch` body through the `ChatApplyPatchHandler` context
+hook. The edit callback added by `38bebf425`
+(`SanitizeOrphanResponsesToolOutputsInputDocWithCallback` and its Codex request
+caller) is not imported: it only avoids repeated serialization in the excluded
+executor and changes no wire output.
 Gemini image capability resolves shared model IDs within the Gemini, Vertex,
 AI Studio, Antigravity and Gemini CLI static catalogs through the local
 `registry.LookupStaticModelInfoByChannel`. It omits the dynamic-registry
@@ -112,6 +115,12 @@ paid-credit admission remain per channel and credential.
   body rules. Interrupted calls fail explicitly and late signatures retain
   their standalone carrier when the adjacent call cannot be identified.
 
+- `builtin/bare_apply_patch.go` implements the `ChatApplyPatchHandler` hook that
+  upstream's executor supplies, with the same patch grammar and no diagnostic
+  logging in `Reject`. The Registry supplies `[DONE]` after a semantic finish, so
+  a complete bare patch is still recovered when the source omits `[DONE]`;
+  upstream rejects it.
+
 ## Provider adapter snapshot
 
 The canonical synchronization operation audits the semantic boundary in
@@ -131,39 +140,43 @@ Antigravity is the first eligible provider adapter:
 
 ## Runtime review
 
-The official `v8.1.31..v8.1.32` interval contains 26 non-merge commits.
-Fifteen change only Interactions translators, which ccLoad does not register.
-Of 11 runtime commits, three were ported, seven were inapplicable and one
-only changed the embedded catalog. None were covered or rejected, and no
-ports are pending.
+The official `v8.1.32..v8.1.35` interval contains 23 non-merge commits. Three
+only change README sponsor content. Of 20 runtime commits, three were ported,
+14 were inapplicable and three are outstanding. None were covered or rejected.
 
 ### Ported
 
-- `ffbb016cb` removes assistant turns whose content held only empty text in
-  `internal/app/anthropic_wire.go:sanitizeAnthropicEmptyTextBlocks`. ccLoad
-  keeps its broader cleanup for every Anthropic upstream, trimmed-empty text
-  and nested tool results. User turns and system stay unchanged.
-- `04727dfc4` prepends the ML-DSA 65/87/44 signature algorithms to the
-  Claude Code 2.1.351 uTLS ClientHello in
-  `internal/app/codex_utls_transport.go`.
-- `f0c45db88` derives the Codex `prompt_cache_key` for Anthropic and OpenAI
-  clients from `X-Session-Id` or `X-Session-Affinity`, scoped to the caller
-  token, before the upstream-key fallback in
-  `internal/app/codex_session_cache.go`. Explicit body keys still win.
+- `eaa493953` recovers complete bare `apply_patch` bodies in
+  `internal/protocol/builtin/bare_apply_patch.go`.
+- `d65cad05e` keeps tool arguments open across early or repeated
+  `finish_reason`. When the source ends with incomplete arguments,
+  `internal/app/proxy_forward.go:handleTranslatedStreamSuccessResponse` reports
+  a truncated stream and the Responses client receives `response.failed`.
+- `d13d5ee17` reads quota resets and `model_cooldown` from `response.error` in
+  `internal/util/classifier.go:parseStructuredQuotaError`. Its duplex 1012
+  replay does not apply.
+
+### Outstanding
+
+- `811425bc4` ignores late results from attempts that started before a
+  recovery. ccLoad can still restore a cleared cooldown from such a result.
+- `0545bd09a` and `f43c96fd6` translate Responses SDK Persistent requests and
+  hosted `clock` tools for Codex OAuth. ccLoad has no such translation.
 
 ### Inapplicable
 
-- Configurable Codex OAuth user agent during cloaking (`b54209217`).
-  ccLoad has no such configuration and keeps its client identity contract.
-- SIWC dynamic client registration (`518b5cfe3`). ccLoad uses the fixed
-  Codex OAuth client ID.
-- Antigravity Claude tool replay identity (`af7123d2f`). The local replay
-  cache stores thinking signatures and encrypted content, not tool call IDs.
-- Per-provider image protocol selection (`7182d7a0b` runtime part). Gemini
-  channels never serve the Images family; the translator part is synchronized.
-- Executor allocation and logging changes for large Responses requests
-  (`bdfbde680` runtime part), with no wire change.
-- Interactions tool parameters and plugin TTFT (`bfcd4bdbb`, `dc2183628`).
+- Allocation and buffering changes without wire effects (`f7286dbea`,
+  `a5624fe75`, `96c567ee3`, `1d02cfde0`, `b50ad772f`, and the runtime part of
+  `38bebf425`).
+- Plugin hooks, plugin shutdown and the plugin model catalog (`9ba759c9d`,
+  `7b7df7a2f`, `04c87be99`).
+- Configuration file handling: per-key account IDs and `-check-config`
+  (`31461bdd1`, `8928acc3d`).
+- Windows standby refresh gate (`d5188c837`).
+- Collaboration namespace renaming (`04920b21a`). ccLoad passes native Codex
+  tool namespaces through unchanged.
+- Persistent state removal from compaction (`56eaf7974`). Local compaction runs
+  only for translated requests, which never carry Persistent state.
 
 ## Synchronized tests
 

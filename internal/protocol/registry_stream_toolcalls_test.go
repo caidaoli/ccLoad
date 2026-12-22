@@ -326,6 +326,186 @@ func TestRegistryApplyPatchEmptyEOFRejectsMissingSourceTerminator(t *testing.T) 
 	}
 }
 
+const (
+	registryBarePatch       = "*** Begin Patch\n*** Add File: a.txt\n+body\n*** End Patch"
+	registryBarePatchFinish = `{"id":"r1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`
+)
+
+/**
+ * @brief 构造一帧 Chat Completions 工具调用增量
+ * @param index 工具调用序号
+ * @param id 调用 ID；空表示该帧不携带
+ * @param name 函数名；空表示该帧不携带
+ * @param args 本帧参数片段
+ * @return 不含 SSE 前缀的 JSON
+ */
+func registryChatToolDelta(index int, id, name, args string) string {
+	return fmt.Sprintf(`{"id":"r1","choices":[{"index":0,"delta":{"tool_calls":[{"index":%d,"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]}}]}`, index, id, name, args)
+}
+
+/**
+ * @brief 把 Chat 流经 Registry 转为 Responses 事件并执行流末校验
+ * @param t 测试上下文
+ * @param request 客户端 Responses 请求
+ * @param frames 上游数据帧，不含 SSE 前缀
+ * @return 已输出的 Responses 事件
+ * @return 首个转换或流末校验错误；成功时为 nil
+ */
+func translateRegistryChatStream(t *testing.T, request []byte, frames []string) ([]gjson.Result, error) {
+	t.Helper()
+	reg := protocol.NewRegistry()
+	builtin.Register(reg)
+	var state any
+	var events []gjson.Result
+	for _, frame := range frames {
+		chunks, err := reg.TranslateResponseStream(t.Context(), protocol.OpenAI, protocol.Codex, "test", request, nil, []byte("data: "+frame+"\n\n"), &state)
+		events = append(events, registryToolInputEvents(t, chunks)...)
+		if err != nil {
+			return events, err
+		}
+	}
+	chunks, err := protocol.FinalizeResponseToolInput(state)
+	return append(events, registryToolInputEvents(t, chunks)...), err
+}
+
+/**
+ * @brief 上游直接以补丁文本作为参数时，流式与非流式都还原为完整的 apply_patch 调用
+ * @param t 测试上下文
+ */
+func TestRegistryApplyPatchRecoversBarePatch(t *testing.T) {
+	request := []byte(`{"model":"test","input":"edit","tools":[{"type":"custom","name":"apply_patch"},{"type":"function","name":"other"}]}`)
+	t.Run("stream", func(t *testing.T) {
+		events, err := translateRegistryChatStream(t, request, []string{
+			registryChatToolDelta(0, "c1", "", "  *** Beg"),
+			registryChatToolDelta(1, "c2", "other", `{"x":1}`),
+			registryChatToolDelta(0, "", "apply_patch", registryBarePatch[len("*** Beg"):]+"\n"),
+			registryBarePatchFinish, "[DONE]",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var delta, done string
+		var completed gjson.Result
+		for _, event := range events {
+			switch event.Get("type").String() {
+			case "response.custom_tool_call_input.delta":
+				delta += event.Get("delta").String()
+			case "response.custom_tool_call_input.done":
+				done += event.Get("input").String()
+			case "response.completed":
+				completed = event.Get("response.output")
+			}
+		}
+		if delta != registryBarePatch || done != registryBarePatch || completed.Get("0.input").String() != registryBarePatch ||
+			completed.Get("0.call_id").String() != "c1" || completed.Get("1.arguments").String() != `{"x":1}` {
+			t.Fatalf("unexpected recovered stream: delta=%q done=%q output=%s", delta, done, completed.Raw)
+		}
+	})
+	for name, patch := range map[string]string{
+		"add":         registryBarePatch,
+		"delete":      "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch",
+		"update":      "*** Begin Patch\n*** Environment ID: env\n*** Update File: a.txt\n*** Move to: b.txt\n@@ func a\n-old\n+new\n@@\n context\n*** End of File\n*** Delete File: c.txt\n*** End Patch",
+		"CRLF update": "*** Begin Patch\r\n*** Update File: a.txt\r\n+new\r\n*** End Patch",
+	} {
+		t.Run("nonstream "+name, func(t *testing.T) {
+			body, err := translateRegistryBarePatch(t, request, patch, "tool_calls")
+			if err != nil || gjson.GetBytes(body, "output.0.type").String() != "custom_tool_call" || gjson.GetBytes(body, "output.0.input").String() != patch {
+				t.Fatalf("error=%v response=%s", err, body)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 以裸补丁参数转换一条非流式 Chat 响应
+ * @param t 测试上下文
+ * @param request 客户端 Responses 请求
+ * @param args apply_patch 参数原文
+ * @param finishReason 上游结束原因
+ * @return Responses 响应
+ * @return 转换错误；成功时为 nil
+ */
+func translateRegistryBarePatch(t *testing.T, request []byte, args, finishReason string) ([]byte, error) {
+	t.Helper()
+	reg := protocol.NewRegistry()
+	builtin.Register(reg)
+	raw := fmt.Appendf(nil, `{"id":"r1","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"apply_patch","arguments":%q}}]},"finish_reason":%q}]}`, args, finishReason)
+	return reg.TranslateResponseNonStream(t.Context(), protocol.OpenAI, protocol.Codex, "test", request, nil, raw)
+}
+
+/**
+ * @brief 语法残缺或结束状态不明的裸补丁必须失败，不能交给客户端执行
+ * @param t 测试上下文
+ */
+func TestRegistryApplyPatchRejectsUnsafeBarePatch(t *testing.T) {
+	request := []byte(`{"model":"test","input":"edit","tools":[{"type":"custom","name":"apply_patch"}]}`)
+	for name, patch := range map[string]string{
+		"truncated":              "*** Begin Patch\n*** Add File: a.txt\n+body",
+		"no file operation":      "*** Begin Patch\n*** Environment ID: env\n*** End Patch",
+		"empty path":             "*** Begin Patch\n*** Delete File: \n*** End Patch",
+		"unknown directive":      "*** Begin Patch\n*** Rename File: a.txt\n*** End Patch",
+		"add line without plus":  "*** Begin Patch\n*** Add File: a.txt\nbody\n*** End Patch",
+		"empty add":              "*** Begin Patch\n*** Add File: a.txt\n*** End Patch",
+		"empty hunk":             "*** Begin Patch\n*** Update File: a.txt\n@@\n*** End Patch",
+		"empty trailing hunk":    "*** Begin Patch\n*** Update File: a.txt\n+new\n@@\n*** End Patch",
+		"move after body":        "*** Begin Patch\n*** Update File: a.txt\n+new\n*** Move to: b.txt\n*** End Patch",
+		"body after end of file": "*** Begin Patch\n*** Update File: a.txt\n+new\n*** End of File\n+more\n*** End Patch",
+		"content after delete":   "*** Begin Patch\n*** Delete File: a.txt\n+body\n*** End Patch",
+		"mixed with JSON":        registryBarePatch + `{"input":"x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if body, err := translateRegistryBarePatch(t, request, patch, "tool_calls"); err == nil {
+				t.Fatalf("nonstream accepted invalid patch: %s", body)
+			}
+			events, err := translateRegistryChatStream(t, request, []string{registryChatToolDelta(0, "c1", "apply_patch", patch), registryBarePatchFinish, "[DONE]"})
+			assertRegistryPatchFailure(t, events, err)
+		})
+	}
+
+	first := registryChatToolDelta(0, "c1", "apply_patch", registryBarePatch)
+	lengthFinish := strings.Replace(registryBarePatchFinish, "tool_calls", "length", 1)
+	for name, frames := range map[string][]string{
+		"EOF without finish":     {first},
+		"impossible prefix":      {registryChatToolDelta(0, "c1", "apply_patch", "*** Inv")},
+		"finish on other choice": {first, strings.Replace(registryBarePatchFinish, `"index":0`, `"index":1`, 1), "[DONE]"},
+		"length":                 {first, lengthFinish, "[DONE]"},
+		"duplicate call ID":      {first, registryChatToolDelta(1, "c1", "apply_patch", registryBarePatch), registryBarePatchFinish, "[DONE]"},
+		"identity conflict":      {first, registryChatToolDelta(0, "c2", "apply_patch", ""), registryBarePatchFinish, "[DONE]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events, err := translateRegistryChatStream(t, request, frames)
+			assertRegistryPatchFailure(t, events, err)
+		})
+	}
+	t.Run("nonstream content_filter", func(t *testing.T) {
+		if body, err := translateRegistryBarePatch(t, request, registryBarePatch, "content_filter"); err == nil {
+			t.Fatalf("accepted filtered patch: %s", body)
+		}
+	})
+}
+
+/**
+ * @brief 断言补丁流以唯一的 response.failed 结束且未交付任何可执行输入
+ * @param t 测试上下文
+ * @param events 已输出的 Responses 事件
+ * @param err 转换或流末校验错误
+ */
+func assertRegistryPatchFailure(t *testing.T, events []gjson.Result, err error) {
+	t.Helper()
+	failures := 0
+	for _, event := range events {
+		switch event.Get("type").String() {
+		case "response.failed":
+			failures++
+		case "response.completed", "response.incomplete", "response.custom_tool_call_input.done", "response.output_item.done":
+			t.Fatalf("unsafe patch was delivered: %s", event.Raw)
+		}
+	}
+	if err == nil || failures != 1 {
+		t.Fatalf("error=%v failures=%d events=%v", err, failures, events)
+	}
+}
+
 // TestRegistry_Stream_OpenAIToCodex_ToolCalls 验证 OpenAI stream tool_calls 增量
 // 经过多个 chunk 拼接 arguments 后，[DONE] 时输出 response.output_item.done（type=function_call）。
 func TestRegistry_Stream_OpenAIToCodex_ToolCalls(t *testing.T) {

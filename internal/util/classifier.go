@@ -673,7 +673,7 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 		}
 	}
 
-	if quotaErr, parsed := parseStructuredQuotaError(responseBody, false); parsed {
+	if quotaErr, parsed := parseStructuredQuotaError(responseBody); parsed {
 		if cooldownUntil, reason, level, ok := parseStructuredQuotaCooldown(quotaErr, now, true); ok {
 			classification := HTTPResponseClassification{
 				Level: level,
@@ -1058,7 +1058,7 @@ func apiKeyRateLimitHint(headers map[string][]string, body []byte, now time.Time
 	if until, ok := ParseResetTimeFrom1308Error(body); ok && until.After(now) {
 		return until
 	}
-	quotaErr, _ := parseStructuredQuotaError(body, true)
+	quotaErr, _ := parseStructuredQuotaError(body)
 	if until, ok := parseStructuredCooldownUntil(quotaErr, now); ok {
 		return until
 	}
@@ -1561,17 +1561,16 @@ func parseStructuredQuotaCooldown(quotaErr structuredQuotaError, now time.Time, 
 
 /**
  * @brief 读取配额错误的代码、文案与结构化重置字段。
- * @param responseBody 上游错误 JSON。
- * @param readResponseError 是否允许从 Responses 失败事件的 response.error 中读取错误字段。
+ * @param responseBody 上游错误 JSON；顶层无 error 时读取 Responses 失败事件的 response.error。
  * @return 解析出的配额错误字段，无有效 JSON 时为零值。
  * @return 包含错误码、文案或状态时为 true。
  */
-func parseStructuredQuotaError(responseBody []byte, readResponseError bool) (structuredQuotaError, bool) {
+func parseStructuredQuotaError(responseBody []byte) (structuredQuotaError, bool) {
 	var errResp structuredQuotaErrorResponse
 	if err := json.Unmarshal(responseBody, &errResp); err != nil {
 		return structuredQuotaError{}, false
 	}
-	if len(errResp.Error) == 0 && readResponseError && len(errResp.Response) != 0 {
+	if len(errResp.Error) == 0 && len(errResp.Response) != 0 {
 		var response struct {
 			Error json.RawMessage `json:"error"`
 		}
@@ -1686,7 +1685,7 @@ func googleRetryDelayField(camel, snake string) string {
 // configurable cooldown detection so configured rules and built-in handling see
 // the same normalized fields.
 func ExtractUpstreamErrorCodeAndMessage(responseBody []byte) (string, string) {
-	parsed, ok := parseStructuredQuotaError(responseBody, false)
+	parsed, ok := parseStructuredQuotaError(responseBody)
 	if !ok {
 		return "", ""
 	}
@@ -1806,7 +1805,7 @@ func parseCodexUsageFrequencyLimitCooldown(message string, now time.Time) (time.
  * @return 有明确计时提示时为 true，含显式零秒。
  */
 func GoogleRateLimitRetryAt(body []byte, now time.Time) (time.Time, bool) {
-	quota, _ := parseStructuredQuotaError(body, false)
+	quota, _ := parseStructuredQuotaError(body)
 	if until, ok := parseStructuredCooldownUntil(quota, now); ok {
 		return until, true
 	}
