@@ -22,11 +22,11 @@ pathspec 排除只剔除全部文件都在排除目录内的 commit；同时改�
 
 | 上游 | ccLoad 入口 | 专题 |
 | --- | --- | --- |
-| `executor/claude_*`、`auth/claude`、`client/claude`、`internal/misc/claude_code_instructions*` | `anthropic_wire.go`、`anthropic_credentials.go`、`anthropic_advisor.go`、`internal/anthropicauth/` | upstream.md#anthropic--claude-code |
-| `executor/codex_*`（含 websockets、images）、`auth/codex`、`client/codex`、`cmd/fetch_codex_models` | `codex_wire.go`、`codex_credentials.go`、`codex_images.go`、`proxy_responses_websocket.go`、`internal/codexauth/`、`proxy_codex_models.go` | upstream.md#codex、proxy.md |
-| `executor/antigravity_*`、`auth/antigravity`、`internal/antigravitycatalog`、`internal/misc/antigravity_version.go`、`cmd/fetch_antigravity_models` | `antigravity_wire.go`、`antigravity_credentials.go`、`internal/antigravityauth/`（Hub 版本与 changelist 表在 `service.go`） | upstream.md#antigravity |
-| `executor/gemini_executor.go`、`gemini_vertex_executor.go`、`aistudio_executor.go`、`auth/vertex` | `vertex_wire.go`、`vertex_credentials.go`、`internal/vertexauth/`；Gemini API Key 走通用转发 | upstream.md#vertex |
-| `executor/xai_*`、`auth/xai` | `xai_wire.go`、`xai_credentials.go`、`internal/xaiauth/` | upstream.md#xai |
+| `executor/claude_*`、`auth/claude`、`client/claude`、`internal/misc/claude_code_instructions*` | `anthropic_wire.go`、`anthropic_credentials.go`、`anthropic_advisor.go`、`internal/anthropicauth/` | upstream/anthropic.md |
+| `executor/codex_*`（含 websockets、images）、`auth/codex`、`client/codex`、`cmd/fetch_codex_models` | `codex_wire.go`、`codex_credentials.go`、`codex_images.go`、`proxy_responses_websocket.go`、`internal/codexauth/`、`proxy_codex_models.go` | upstream/codex.md、proxy.md |
+| `executor/antigravity_*`、`auth/antigravity`、`internal/antigravitycatalog`、`internal/misc/antigravity_version.go`、`cmd/fetch_antigravity_models` | `antigravity_wire.go`、`antigravity_credentials.go`、`internal/antigravityauth/`（Hub 版本与 changelist 表在 `service.go`） | upstream/antigravity.md |
+| `executor/gemini_executor.go`、`gemini_vertex_executor.go`、`aistudio_executor.go`、`auth/vertex` | `vertex_wire.go`、`vertex_credentials.go`、`internal/vertexauth/`；Gemini API Key 走通用转发 | upstream/vertex.md |
+| `executor/xai_*`、`auth/xai` | `xai_wire.go`、`xai_credentials.go`、`internal/xaiauth/` | upstream/xai.md |
 | `executor/openai_compat_executor.go` | `openai_wire.go` | proxy.md |
 | `executor/helps/`、`internal/misc/header_utils.go` | 按调用方归到上面各行；跨提供商的流终态与错误处理归代理 | proxy.md |
 | `internal/httpwire`、`internal/httpfetch`、`sdk/httptransport` | 各 `*_wire.go` 的 header 顺序与传输、`upstream_connection_age.go` | upstream.md、runtime-storage.md |
@@ -34,7 +34,7 @@ pathspec 排除只剔除全部文件都在排除目录内的 commit；同时改�
 | `sdk/api/handlers`、`internal/api`（handlers、请求体限制、压缩） | `proxy_handler.go`、`proxy_forward.go`、`proxy_stream.go` | proxy.md |
 | `internal/clienterror` | `internal/util/classifier.go`、`internal/cooldown/detection.go` | proxy.md#故障切换 |
 | `internal/thinking` 运行时部分（apply、validate、`provider/`） | `reasoning_*.go`、各 `*_wire.go` 的思考最终化 | routing.md、proxy.md#动态思考等级 |
-| `internal/registry`、`internal/client/*/models`、`internal/modelconfig`、`sdk/cliproxy/modelcatalog` | `model_catalog_sync.go`、`proxy_codex_models.go`、`codex_wire.go`、`internal/util/models_fetcher.go` | routing.md、upstream.md#codex |
+| `internal/registry`、`internal/client/*/models`、`internal/modelconfig`、`sdk/cliproxy/modelcatalog` | `model_catalog_sync.go`、`proxy_codex_models.go`、`codex_wire.go`、`internal/util/models_fetcher.go` | routing.md、upstream/codex.md |
 | `sdk/cliproxy/usage` | `internal/util/cost_calculator.go`、`internal/oauthcost/` | billing.md |
 | `internal/cache`、`sdk/cliproxy/session` | 签名回放和会话粘性：ccLoad 用纯 wire 载体和自己的会话缓存，先对照 protocol.md 再判断 | protocol.md |
 | `internal/config`、`sdk/config`、`config.example.yaml` | 只看默认值和行为开关的变化，对照 `config_service.go` 与 `.env.example`；纯配置加载、保存、迁移归不适用 | runtime-storage.md |

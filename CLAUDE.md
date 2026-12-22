@@ -64,13 +64,13 @@ type credential struct {
 
 ## 任务入口
 
-路径相对仓库根目录；下表省略目录的 Go 文件位于 `internal/app/`。只读取相关专题；上游文档按提供商分节。
+路径相对仓库根目录；下表省略目录的 Go 文件位于 `internal/app/`。只读取相关专题；上游文档按提供商分文件，`upstream.md` 是索引。
 
 | 任务 | 代码入口与契约 |
 | --- | --- |
 | 代理、SSE、重试、冷却、取消 | `proxy_handler.go:HandleProxyRequest` → `runProxyAttemptLoop` → `proxy_forward.go` / `proxy_stream.go`；[代理契约](.claude/agent-guide/proxy.md) |
 | 隐私脱敏与还原 | `internal/privacy/`、`privacy.go`、`privacy_output.go`；[代理契约](.claude/agent-guide/proxy.md#隐私脱敏) |
-| Responses WebSocket | `proxy_responses_websocket.go`、`responses_execution_session.go`；[代理契约](.claude/agent-guide/proxy.md)及 [Codex 契约](.claude/agent-guide/upstream.md#codex) |
+| Responses WebSocket | `proxy_responses_websocket.go`、`responses_execution_session.go`；[代理契约](.claude/agent-guide/proxy.md)及 [Codex 契约](.claude/agent-guide/upstream/codex.md) |
 | 渠道/Key/URL、模型后缀、动态思考等级、多模态回退 | `selector*.go`、`key_selector.go`、`url_selector.go`、`reasoning_*.go`；[路由契约](.claude/agent-guide/routing.md) |
 | 上游认证、请求指纹、provider wire | 各提供商 `*_wire.go` / `*_credentials.go` / `internal/*auth/`；[上游契约](.claude/agent-guide/upstream.md) |
 | Registry 与协议转换 | `internal/protocol/registry.go` → `builtin/register.go` → `builtin/cliproxy_adapter.go`；[转换边界](.claude/agent-guide/protocol.md)，快照来源见 `internal/protocol/cliproxy/UPSTREAM.md` |
