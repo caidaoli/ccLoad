@@ -817,16 +817,24 @@ func (item *entry) allowsHanBoundary() bool {
 }
 
 /**
+ * @brief 匹配由 `_-.` 连接的纯小写词组，如 application_password，这类值常与变量名或库名同形
+ */
+var lowercasePhrase = regexp.MustCompile(`^[a-z]+(?:[_.-][a-z]+)+$`)
+
+/**
  * @brief 判断原值脱离标签后是否仍可认定为同一凭据，而非恰好同形的普通词。
- * @return 个人信息、词表和自定义规则恒为 true；凭据短于 6 字节，或短于 16 字节且仅由字母、
- *         `_`、`-`、`.` 组成时返回 false。
+ * @return 个人信息、词表和自定义规则恒为 true；凭据短于 6 字节、短于 16 字节且仅由字母和
+ *         `_-.` 组成，或为任意长度的小写词组时返回 false。
  * @details 示例连接串的密码常是普通单词，全局替换会改写无关历史正文并使上游 prompt cache 失效。
  */
 func (item *entry) distinctive() bool {
-	if item.category != "" || len(item.value) >= 16 {
+	if item.category != "" {
 		return true
 	}
-	return len(item.value) >= 6 && strings.ContainsFunc(item.value, func(r rune) bool {
+	if lowercasePhrase.MatchString(item.value) {
+		return false
+	}
+	return len(item.value) >= 16 || len(item.value) >= 6 && strings.ContainsFunc(item.value, func(r rune) bool {
 		return !unicode.IsLetter(r) && r != '_' && r != '-' && r != '.'
 	})
 }

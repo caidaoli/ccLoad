@@ -389,6 +389,7 @@ func TestOrdinaryWordCredentialsStayContextual(t *testing.T) {
 		reused bool
 	}{
 		{"demo", false}, {"13306", false}, {"sample_config", false},
+		{"application_password", false}, {"production-database.primary", false}, {"admin123", true}, {"application_password1", true},
 		{"horse7battery", true}, {"p@ssphrase", true}, {"correcthorsebatterystaple", true},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
