@@ -3729,6 +3729,8 @@ func TestAnthropicOAuthMimicUsesFableSystemAndSamplingDefaults(t *testing.T) {
 		{name: "Sonnet 5 never sends temperature", model: "claude-sonnet-5", extra: `,"temperature":0.3`,
 			wantBlocks: 3, wantMaxTokens: 64000},
 		{name: "Opus 5.5 output ceiling", model: "claude-opus-5-5", wantBlocks: 3, wantMaxTokens: 128000},
+		{name: "Opus 5.6 output ceiling", model: "claude-opus-5-6", wantBlocks: 3, wantMaxTokens: 128000},
+		{name: "Sonnet 5.6 output ceiling", model: "claude-sonnet-5-6", wantBlocks: 3, wantMaxTokens: 128000},
 		{name: "caller max_tokens kept", model: "claude-opus-5-5", extra: `,"max_tokens":1024`, wantBlocks: 3, wantMaxTokens: 1024},
 	} {
 		t.Run(test.name, func(t *testing.T) {

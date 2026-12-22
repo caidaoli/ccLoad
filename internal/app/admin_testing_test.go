@@ -8007,12 +8007,12 @@ func TestBuildTestUpstreamRequestPlanUsesClaudeThinkingCapabilities(t *testing.T
 }
 
 /**
- * @brief 验证管理检测在跨协议转换后保留按实际 5.2 模型应用的 xhigh/max 后缀。
+ * @brief 验证管理检测在跨协议转换后保留按实际 5.2/5.6 模型应用的 xhigh/max 后缀。
  * @param t 当前测试上下文。
  */
-func TestBuildTestUpstreamRequestPlanClaude52PreservesThinkingSuffix(t *testing.T) {
+func TestBuildTestUpstreamRequestPlanAdaptiveOnlyPreservesThinkingSuffix(t *testing.T) {
 	srv := newTestServer(&Server{})
-	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2"} {
+	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, client := range []string{util.ProtocolOpenAI, util.ProtocolCodex} {
 			for _, effort := range []string{"xhigh", "max"} {
 				t.Run(modelName+"/"+client+"/"+effort, func(t *testing.T) {

@@ -286,7 +286,7 @@ func TestCalculateCost_FableMythos52(t *testing.T) {
 	}
 }
 
-func TestCalculateCost_Opus55(t *testing.T) {
+func TestCalculateCost_Opus55And56(t *testing.T) {
 	for _, test := range []struct {
 		name                  string
 		serviceTier           string
@@ -299,16 +299,18 @@ func TestCalculateCost_Opus55(t *testing.T) {
 		{name: "standard", wantInputPrice: 4, wantOutputPrice: 20, wantCacheReadPrice: 0.2, wantCacheWritePrice: 5},
 		{name: "fast", serviceTier: "fast", wantInputPrice: 8, wantOutputPrice: 40, wantCacheReadPrice: 0.4, wantCacheWritePrice: 10, wantServiceMultiplier: 2},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			breakdown := CalculateStandardCostBreakdownWithPrice("claude-opus-5-5", test.serviceTier, OpenAIRateCardAPI, time.Time{}, nil, 1_000, 1_000, 1_000, 1_000, 0, 0, 0)
-			if breakdown.Input.PricePerMillion != test.wantInputPrice ||
-				breakdown.Output.PricePerMillion != test.wantOutputPrice ||
-				breakdown.CacheRead.PricePerMillion != test.wantCacheReadPrice ||
-				breakdown.CacheWrite.PricePerMillion != test.wantCacheWritePrice ||
-				breakdown.ServiceTierMultiplier != test.wantServiceMultiplier {
-				t.Fatalf("breakdown=%#v", breakdown)
-			}
-		})
+		for _, modelName := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-6-20261221"} {
+			t.Run(modelName+"/"+test.name, func(t *testing.T) {
+				breakdown := CalculateStandardCostBreakdownWithPrice(modelName, test.serviceTier, OpenAIRateCardAPI, time.Time{}, nil, 1_000, 1_000, 1_000, 1_000, 0, 0, 0)
+				if breakdown.Input.PricePerMillion != test.wantInputPrice ||
+					breakdown.Output.PricePerMillion != test.wantOutputPrice ||
+					breakdown.CacheRead.PricePerMillion != test.wantCacheReadPrice ||
+					breakdown.CacheWrite.PricePerMillion != test.wantCacheWritePrice ||
+					breakdown.ServiceTierMultiplier != test.wantServiceMultiplier {
+					t.Fatalf("breakdown=%#v", breakdown)
+				}
+			})
+		}
 	}
 }
 
@@ -317,6 +319,8 @@ func TestCalculateCost_Sonnet5Pricing(t *testing.T) {
 		model          string
 		cacheReadPrice float64
 	}{
+		{model: "claude-sonnet-5-6", cacheReadPrice: 0.1},
+		{model: "claude-sonnet-5-6-20261221", cacheReadPrice: 0.1},
 		{model: "claude-sonnet-5-5", cacheReadPrice: 0.1},
 		{model: "claude-sonnet-5-5-20260928", cacheReadPrice: 0.1},
 		{model: "claude-sonnet-5", cacheReadPrice: 0.2},

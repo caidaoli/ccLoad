@@ -3564,6 +3564,7 @@ func TestProxy_ResponsesAnthropicInlineTools(t *testing.T) {
 		{name: "gateway", endpoint: "https://gateway.example.com", modelName: "claude-opus-5-5"},
 		{name: "legacy", endpoint: "https://api.anthropic.com", modelName: "claude-sonnet-4-5"},
 		{name: "Sonnet 5", endpoint: "https://api.anthropic.com", modelName: "claude-sonnet-5"},
+		{name: "Sonnet 5.6", endpoint: "https://api.anthropic.com", modelName: "claude-sonnet-5-6", inline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			channel := testChannel{name: "inline", upstreamProtocol: "anthropic", models: tc.modelName, apiKey: "sk-ant-test"}
@@ -5890,6 +5891,7 @@ func TestProxy_GeminiThinkingOnTranslatedRoutes(t *testing.T) {
 		{name: "Claude legacy default stays off", model: "claude-sonnet-4-6", upstream: "anthropic", config: `"include_thoughts":true`},
 		{name: "Claude unknown model default", model: "claude-opus-5-99", upstream: "anthropic", config: `"include_thoughts":true`},
 		{name: "Claude model defaults to adaptive", model: "claude-fable-5-2", upstream: "anthropic", config: `"include_thoughts":true`, mode: "adaptive", display: "summarized"},
+		{name: "Claude 5.6 defaults to adaptive", model: "claude-sonnet-5-6", upstream: "anthropic", config: `"include_thoughts":true`, mode: "adaptive", display: "summarized"},
 		{name: "Claude dotted model defaults to adaptive", model: "claude-fable-5.1", upstream: "anthropic", config: `"include_thoughts":true`, mode: "adaptive", display: "summarized"},
 		{name: "AnyRouter keeps default effort", channel: "anyrouter", model: "claude-sonnet-4-6", upstream: "anthropic", config: `"include_thoughts":false`, mode: "adaptive", effort: "high", display: "omitted"},
 		{name: "Claude forced tool removes thinking", model: "claude-sonnet-4-6", upstream: "anthropic", config: `"thinking_level":"high","include_thoughts":true`, forced: true},
@@ -19125,6 +19127,8 @@ func TestProxy_AnthropicThinkingSuffixUsesTargetCapabilities(t *testing.T) {
 		{model: "claude-sonnet-4", suffix: "high", mode: "enabled", maxTokens: 4096, budget: 4095, status: http.StatusOK},
 		{model: "claude-opus-4-7", suffix: "xhigh", mode: "adaptive", effort: "xhigh", maxTokens: 4096, status: http.StatusOK},
 		{model: "claude-fable-5.1", suffix: "xhigh", mode: "adaptive", effort: "xhigh", maxTokens: 4096, status: http.StatusOK},
+		{model: "claude-opus-5-6", suffix: "max", mode: "adaptive", effort: "max", maxTokens: 4096, status: http.StatusOK},
+		{model: "claude-sonnet-5-6", suffix: "none", maxTokens: 4096, status: http.StatusOK},
 		{model: "claude-opus-4-6", suffix: "8192", mode: "enabled", maxTokens: 16384, budget: 8192, status: http.StatusOK},
 		{model: "claude-sonnet-4-5", suffix: "high", maxTokens: 1024, status: http.StatusBadRequest, errText: "max_tokens must exceed 1024"},
 		{model: "claude-sonnet-4-5", wireModel: "claude-sonnet-4-5-20250929", suffix: "high", mode: "enabled", maxTokens: 1024, budget: 2047, status: http.StatusOK, overrideMax: 2048},

@@ -18,8 +18,8 @@ import (
  * @brief 验证模型重定向后的显式后缀与动态等级以实际转换输入为准。
  * @param t 当前测试上下文。
  */
-func TestProxy_AnthropicClaude52UsesCurrentEffort(t *testing.T) {
-	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2"} {
+func TestProxy_AnthropicAdaptiveOnlyUsesCurrentEffort(t *testing.T) {
+	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, client := range []protocol.Protocol{protocol.OpenAI, protocol.Codex} {
 			for _, mode := range []string{"max", "xhigh", "dynamic"} {
 				t.Run(modelName+"/"+string(client)+"/"+mode, func(t *testing.T) {
@@ -177,7 +177,7 @@ func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 	for _, scenario := range []string{
 		"cache_1h", "cache_5m", "cache_limit", "cache_native", "cache_global",
 		"binding", "binding_missing_thinking", "binding_disabled", "binding_rule_disabled", "binding_explicit", "binding_forced_tool",
-		"binding_foreign", "binding_native", "binding_mythos", "binding_mythos_native", "binding_third_party", "binding_removed",
+		"binding_foreign", "binding_native", "binding_mythos", "binding_mythos_native", "binding_opus56", "binding_sonnet56", "binding_third_party", "binding_removed",
 		"timing_thread", "timing_message", "timing_haiku", "timing_removed", "timing_native",
 		"ua_old", "ua_current", "ua_incomplete",
 	} {
@@ -192,6 +192,10 @@ func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 				modelName = "claude-fable-5-1"
 			case "binding_mythos", "binding_mythos_native":
 				modelName = "claude-mythos-5-2"
+			case "binding_opus56":
+				modelName = "claude-opus-5-6"
+			case "binding_sonnet56":
+				modelName = "claude-sonnet-5-6"
 			}
 			channel := testChannel{name: "anthropic-wire", upstreamProtocol: "anthropic", models: modelName,
 				authType: model.AuthTypeAnthropicOAuth, oauthCredential: anthropicProxyTestCredential(t, "wire-test-token")}
@@ -349,7 +353,7 @@ func TestProxy_AnthropicClaudeWireCompatibility(t *testing.T) {
 			case strings.HasPrefix(scenario, "binding"):
 				want := ""
 				switch scenario {
-				case "binding", "binding_missing_thinking", "binding_mythos":
+				case "binding", "binding_missing_thinking", "binding_mythos", "binding_opus56", "binding_sonnet56":
 					want = "drop_block"
 				case "binding_explicit":
 					want = "error"

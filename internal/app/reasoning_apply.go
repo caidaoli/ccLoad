@@ -168,7 +168,7 @@ func reasoningModelLevels(model string, upstream protocol.Protocol) ([]string, b
 /**
  * @brief 按模型名查询已知思考等级，不区分上游协议
  * @param model 模型名，可带供应商前缀（如 `Qwen/Qwen3.8-Max`），大小写无关
- * @return 依次取 CLIProxy 内置目录、models.dev 目录、尚未进入快照的 Anthropic 5.2 官方等级；都无档位时返回 nil
+ * @return 依次取 CLIProxy 内置目录、models.dev 目录、尚未进入快照的 Anthropic 5.2/5.6 官方等级；都无档位时返回 nil
  * @return 是否有明确的模型思考能力信息
  */
 func reasoningCatalogLevels(model string) ([]string, bool) {
@@ -180,7 +180,7 @@ func reasoningCatalogLevels(model string) ([]string, bool) {
 	if len(levels) > 0 {
 		return levels, true
 	}
-	if anthropicClaude52Family(name) != "" {
+	if anthropicAdaptiveOnlyFamily(name) != "" {
 		return []string{string(thinking.LevelLow), string(thinking.LevelMedium), string(thinking.LevelHigh),
 			string(thinking.LevelXHigh), string(thinking.LevelMax)}, true
 	}

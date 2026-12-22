@@ -179,6 +179,12 @@ var basePricing = map[string]ModelPricing{
 		CacheReadPrice: 0.10, HasCacheReadPrice: true,
 		CacheWritePrice: 2.50, HasCacheWritePrice: true,
 	},
+	// https://platform.claude.com/docs/en/about-claude/pricing （2026-12-22）
+	"claude-sonnet-5-6": {
+		InputPrice: 2.00, OutputPrice: 10.00,
+		CacheReadPrice: 0.10, HasCacheReadPrice: true,
+		CacheWritePrice: 2.50, HasCacheWritePrice: true,
+	},
 	"claude-sonnet-5":   {InputPrice: 2.00, OutputPrice: 10.00}, // 全1M窗口统一价格
 	"claude-sonnet-4-6": {InputPrice: 3.00, OutputPrice: 15.00}, // 全1M窗口统一价格
 	// 4/4.5 的 1M beta 已于 2026-04-30 退役，不再登记旧 >200K 加价。
@@ -207,6 +213,12 @@ var basePricing = map[string]ModelPricing{
 	"claude-opus-4-8":  {InputPrice: 5.00, OutputPrice: 25.00}, // 全1M窗口统一价格
 	"claude-opus-5":    {InputPrice: 5.00, OutputPrice: 25.00}, // 全1M窗口统一价格
 	"claude-opus-5-5": {
+		InputPrice: 4.00, OutputPrice: 20.00,
+		CacheReadPrice: 0.20, HasCacheReadPrice: true,
+		CacheWritePrice: 5.00, HasCacheWritePrice: true,
+	},
+	// https://platform.claude.com/docs/en/about-claude/pricing （2026-12-22）
+	"claude-opus-5-6": {
 		InputPrice: 4.00, OutputPrice: 20.00,
 		CacheReadPrice: 0.20, HasCacheReadPrice: true,
 		CacheWritePrice: 5.00, HasCacheWritePrice: true,

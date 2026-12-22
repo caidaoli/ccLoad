@@ -73,7 +73,7 @@ func anthropicTranslationFor(cfg *model.Config, target string, plan protocol.Tra
 		return anthropicTranslationPolicy{}
 	}
 	name := anthropicCanonicalModelName(plan.RequestModel())
-	sonnet5 := anthropicModelMatchesFamily(name, "claude-sonnet-5") && !anthropicModelMatchesFamily(name, "claude-sonnet-5-5")
+	sonnet5 := anthropicModelMatchesFamily(name, "claude-sonnet-5") && !anthropicModelMatchesFamily(name, "claude-sonnet-5-5", "claude-sonnet-5-6")
 	if sonnet5 || cliproxyutil.IsClaudeLegacySystemReminderModel(name) {
 		return anthropicTranslationPolicy{}
 	}

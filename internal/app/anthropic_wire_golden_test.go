@@ -380,11 +380,11 @@ func TestAnthropicWireBillingFingerprintUTF16(t *testing.T) {
 }
 
 /**
- * @brief 验证原生 Fable/Mythos 5.2 在正文改写前拒绝不支持的参数。
+ * @brief 验证原生 Fable/Mythos 5.2 与 Opus/Sonnet 5.6 在正文改写前拒绝不支持的参数。
  * @param t 当前测试上下文。
  */
-func TestAnthropicClaude52NativeRequestContract(t *testing.T) {
-	for _, modelName := range []string{"claude-fable-5-2", "anthropic/claude-mythos-5.2-20261101"} {
+func TestAnthropicAdaptiveOnlyNativeRequestContract(t *testing.T) {
+	for _, modelName := range []string{"claude-fable-5-2", "anthropic/claude-mythos-5.2-20261101", "claude-opus-5-6[1m]", "anthropic/claude-sonnet-5.6-20261221"} {
 		for _, testCase := range []struct {
 			name    string
 			fields  string
@@ -580,13 +580,13 @@ func TestAnthropicClaude55ConvertedThinkingContract(t *testing.T) {
 }
 
 /**
- * @brief 验证真实 Chat/Responses 转换后保留 5.2 的五档等级，并先于渠道规则调整不兼容参数。
+ * @brief 验证真实 Chat/Responses 转换后保留 5.2 与 5.6 的五档等级，并先于渠道规则调整不兼容参数。
  * @param t 当前测试上下文。
  */
-func TestAnthropicClaude52ConvertedRequestContract(t *testing.T) {
+func TestAnthropicAdaptiveOnlyConvertedRequestContract(t *testing.T) {
 	registry := protocol.NewRegistry()
 	builtin.Register(registry)
-	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2"} {
+	for _, modelName := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, client := range []protocol.Protocol{protocol.OpenAI, protocol.Codex} {
 			for _, effort := range []string{"", "none", "auto", "low", "medium", "high", "xhigh", "max"} {
 				t.Run(modelName+"/"+string(client)+"/"+effort, func(t *testing.T) {

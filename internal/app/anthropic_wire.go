@@ -35,7 +35,7 @@ import (
 
 const (
 	// anthropicCLIVersion 与下方 SDK/Node 常量由 scripts/claude_profile.py --apply 从同一份本机 Claude Code 成组提取。
-	anthropicCLIVersion  = "2.1.353"
+	anthropicCLIVersion  = "2.1.354"
 	anthropicBillingSalt = "59cf53e54c78"
 
 	// anthropicClaudeCodeIdentityPrompt 是 Claude Code CLI system 三段式的第二段。
@@ -167,17 +167,17 @@ func validateAnthropicLegacySystemRequestForUpstream(
 }
 
 /**
- * @brief 在模拟改写前拒绝原生调用方违反 Claude 5.5 与 Fable/Mythos 5.2 契约的参数。
+ * @brief 在模拟改写前拒绝原生调用方违反 Claude 5.5、5.6 与 Fable/Mythos 5.2 契约的参数。
  * @param body 原始 Anthropic 调用方正文，尚未应用渠道规则。
  * @param requestModel 实际路由后的上游模型，空字符串时采用正文 model。
  * @return 参数合法时返回 nil；不支持的思考、工具或采样参数返回 requestValidationError。
  */
 func validateAnthropicClaude55Request(body []byte, requestModel string) error {
 	modelName := anthropicRequestModelName(body, requestModel)
-	claude52Family := anthropicClaude52Family(modelName)
+	adaptiveOnlyFamily := anthropicAdaptiveOnlyFamily(modelName)
 	family := anthropicClaude55Family(modelName)
 	if family == "" {
-		family = claude52Family
+		family = adaptiveOnlyFamily
 	}
 	if family != "" {
 		thinkingType := strings.ToLower(strings.TrimSpace(jsonStringValue(gjson.GetBytes(body, "thinking.type"))))
@@ -209,7 +209,7 @@ func validateAnthropicClaude55Request(body []byte, requestModel string) error {
 			}
 		}
 	}
-	if claude52Family != "" || family == "claude-sonnet-5-5" || family == "claude-haiku-5-5" {
+	if adaptiveOnlyFamily != "" || family == "claude-sonnet-5-5" || family == "claude-haiku-5-5" {
 		temperature := gjson.GetBytes(body, "temperature")
 		if temperature.Exists() && (temperature.Type != gjson.Number || temperature.Float() != 1) {
 			return &requestValidationError{message: family + " does not support non-default temperature"}
@@ -245,12 +245,12 @@ func validateAnthropicClaude55Request(body []byte, requestModel string) error {
  * @brief 在渠道规则前将跨协议请求调整为模型支持的思考、采样和工具选择形态。
  * @param body 转换后的 Anthropic 请求正文。
  * @param requestModel 实际路由后的上游模型，空字符串时采用转换正文 model。
- * @return 兼容 Claude 5.5 或 Fable/Mythos 5.2 的正文；其他模型原样返回。
+ * @return 兼容 Claude 5.5、5.6 或 Fable/Mythos 5.2 的正文；其他模型原样返回。
  */
 func prepareAnthropicConvertedRequest(body []byte, requestModel string) []byte {
 	modelName := anthropicRequestModelName(body, requestModel)
 	family := anthropicClaude55Family(modelName)
-	if anthropicClaude52Family(modelName) != "" || family != "" {
+	if anthropicAdaptiveOnlyFamily(modelName) != "" || family != "" {
 		switch strings.ToLower(strings.TrimSpace(jsonStringValue(gjson.GetBytes(body, "thinking.type")))) {
 		case "disabled", "between_tools":
 			switch family {
@@ -311,7 +311,7 @@ func applyGeminiAnthropicThinkingDisplay(body []byte, requestModel string, inclu
 		case "claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-mythos-5", "claude-mythos-preview",
 			"claude-fable-5-1", "claude-fable-5.1", "claude-mythos-5-1", "claude-mythos-5.1":
 		default:
-			if anthropicClaude55Family(modelName) == "" && anthropicClaude52Family(modelName) == "" {
+			if anthropicClaude55Family(modelName) == "" && anthropicAdaptiveOnlyFamily(modelName) == "" {
 				return body
 			}
 		}
@@ -323,14 +323,14 @@ func applyGeminiAnthropicThinkingDisplay(body []byte, requestModel string, inclu
 }
 
 /**
- * @brief 恢复 Fable/Mythos 5.2 被旧转换目录折算为预算前的五档思考等级。
+ * @brief 恢复 Fable/Mythos 5.2 与 Opus/Sonnet 5.6 被旧转换目录折算为预算前的五档思考等级。
  * @param body 刚完成跨协议转换的 Anthropic 正文。
  * @param sourceBody 实际传入转换器的正文，包含按最终模型应用的后缀与动态决策。
  * @param requestModel 实际路由后的上游模型，空字符串时采用转换正文 model。
  * @return 明确等级恢复后的正文；缺省等级或其他模型保留转换结果。
  */
 func preserveAnthropicConvertedEffort(body, sourceBody []byte, requestModel string) []byte {
-	if anthropicClaude52Family(anthropicRequestModelName(body, requestModel)) != "" {
+	if anthropicAdaptiveOnlyFamily(anthropicRequestModelName(body, requestModel)) != "" {
 		switch effort := extractThinkingEffortFromJSON(sourceBody); effort {
 		case "low", "medium", "high", "xhigh", "max":
 			return setJSONValue(body, "output_config.effort", effort)
@@ -348,7 +348,7 @@ func anthropicForcedToolChoiceRejectingFamily(modelName string) string {
 	if family := anthropicClaude55Family(modelName); family != "" && family != "claude-haiku-5-5" {
 		return family
 	}
-	return anthropicClaude52Family(modelName)
+	return anthropicAdaptiveOnlyFamily(modelName)
 }
 
 /**
@@ -366,13 +366,13 @@ func anthropicClaude55Family(modelName string) string {
 }
 
 /**
- * @brief 识别共享自适应思考契约的 Fable/Mythos 5.2 模型族。
+ * @brief 识别只接受自适应思考、默认采样和非强制工具选择的 Fable/Mythos 5.2 与 Opus/Sonnet 5.6 模型族。
  * @param modelName 已规范化的 Anthropic 模型名。
- * @return 官方模型族前缀；不属于这两个 5.2 模型族时返回空字符串。
+ * @return 官方模型族前缀；不属于这些模型族时返回空字符串。
  */
-func anthropicClaude52Family(modelName string) string {
-	for _, family := range []string{"claude-fable-5-2", "claude-mythos-5-2"} {
-		if anthropicModelMatchesFamily(modelName, family, strings.ReplaceAll(family, "5-2", "5.2")) {
+func anthropicAdaptiveOnlyFamily(modelName string) string {
+	for _, family := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
+		if anthropicModelMatchesFamily(modelName, family, strings.ReplaceAll(family, "5-", "5.")) {
 			return family
 		}
 	}
@@ -3116,7 +3116,8 @@ func anthropicModelMatchesFamily(modelName string, families ...string) bool {
 func anthropicModelPreservesThinking(modelName string) bool {
 	return anthropicModelMatchesFamily(modelName, "claude-opus-5-5", "claude-sonnet-5-5",
 		"claude-haiku-5-5", "claude-haiku-5.5", "claude-fable-5-1", "claude-fable-5.1",
-		"claude-fable-5-2", "claude-fable-5.2", "claude-mythos-5-2", "claude-mythos-5.2")
+		"claude-fable-5-2", "claude-fable-5.2", "claude-mythos-5-2", "claude-mythos-5.2",
+		"claude-opus-5-6", "claude-opus-5.6", "claude-sonnet-5-6", "claude-sonnet-5.6")
 }
 
 /**
@@ -3246,7 +3247,7 @@ func anthropicClaudeCodeDefaultMaxTokens(modelName string) string {
 		return false
 	}
 	switch {
-	case hasPrefix("claude-opus-5-5", "claude-sonnet-5-5"):
+	case hasPrefix("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"):
 		return "128000"
 	case hasPrefix("claude-3-5-"):
 		return "8192"
