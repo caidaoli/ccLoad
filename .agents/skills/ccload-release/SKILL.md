@@ -45,7 +45,7 @@ Tag 形状固定：
 
    外层沙箱可能禁止嵌套执行 `sandbox-exec`。若出现 `sandbox-exec failed to start client`，按环境的审批流程在外层沙箱之外重跑对应脚本，保留脚本内的签名和网络隔离检查。探测警告也会返回退出码 0，核对输出中是否有 `Extracted`。
 
-   Claude 探针要求同一次请求使用 `js` 和 `node`，并读取 `X-Stainless-Package-Version` 和 `X-Stainless-Runtime-Version`。仅当拿到完整有效的 CLI / Stainless SDK / Node 版本，且 CLI 与内置基线同主版本并更高时，才原子更新 `internal/app/anthropic_wire.go` 的三个软件版本常量。宿主机 OS/Arch 不进入账号指纹。源码常量异常或写入失败属于错误，修复后再继续。
+   Claude 探针要求同一次请求使用 `js` 和 `node`，并读取 `X-Stainless-Package-Version` 和 `X-Stainless-Runtime-Version`。仅当拿到完整有效的 CLI / Stainless SDK / Node 版本，且 CLI 与内置基线同主版本并更高时，才原子更新 `internal/app/anthropic_wire.go` 的三个软件版本常量，并把 `anthropicNativeCLIMinVersion` 写为官方 stable 通道版本（不高于新 CLI 基线）；读取 stable 通道需要外网，失败时四个常量都保留。宿主机 OS/Arch 不进入账号指纹。源码常量异常或写入失败属于错误，修复后再继续。
 
    Codex 探针还校验请求的 `Version` 与 CLI 版本一致。只有探测得到同主版本且更高的无后缀正式版本时，才更新 `internal/codexauth/service.go` 的 `DefaultClientVersion`。UA 与 `Version` 由它派生，UA 中的宿主机 OS/终端保持内置值。
 

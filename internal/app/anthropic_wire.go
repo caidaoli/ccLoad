@@ -35,8 +35,10 @@ import (
 
 const (
 	// anthropicCLIVersion 与下方 SDK/Node 常量由 scripts/claude_profile.py --apply 从同一份本机 Claude Code 成组提取。
-	anthropicCLIVersion  = "2.1.354"
-	anthropicBillingSalt = "59cf53e54c78"
+	anthropicCLIVersion = "2.1.354"
+	// anthropicNativeCLIMinVersion 是原生请求保留自身软件组合的最低版本：同一脚本写入官方 stable 通道版本，不高于 anthropicCLIVersion。
+	anthropicNativeCLIMinVersion = "2.1.352"
+	anthropicBillingSalt         = "59cf53e54c78"
 
 	// anthropicClaudeCodeIdentityPrompt 是 Claude Code CLI system 三段式的第二段。
 	anthropicClaudeCodeIdentityPrompt = "You are Claude Code, Anthropic's official CLI for Claude."
@@ -2321,6 +2323,11 @@ func anthropicOAuthFingerprintKey(cfg *model.Config) string {
 	return strconv.FormatInt(cfg.ID, 10) + "\x00" + identity
 }
 
+/**
+ * @brief 判断原生 UA 的软件版本能否原样出站。
+ * @param userAgent 已确认原生调用方的 UA。
+ * @return 与内置基线同主版本且不低于官方 stable 通道版本时为 true；结构无效时为 false。
+ */
 func anthropicAcceptableFingerprintUserAgent(userAgent string) bool {
 	userAgent = strings.TrimSpace(userAgent)
 	if userAgent == "" || len(userAgent) > 256 {
@@ -2332,7 +2339,7 @@ func anthropicAcceptableFingerprintUserAgent(userAgent string) bool {
 	}
 	version, ok := parseAnthropicCLIVersion(matches[2])
 	baseline, _ := parseAnthropicCLIVersion(anthropicCLIVersion)
-	return ok && version[0] == baseline[0] && anthropicCLIVersionGTE(matches[2], anthropicCLIVersion)
+	return ok && version[0] == baseline[0] && anthropicCLIVersionGTE(matches[2], anthropicNativeCLIMinVersion)
 }
 
 // getAnthropicOAuthFingerprint combines this request's software tuple with the

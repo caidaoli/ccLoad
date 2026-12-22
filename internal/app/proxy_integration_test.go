@@ -2651,6 +2651,7 @@ func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t
 
 	// 软件组合只属于当前请求；允许远超 100 patch 和跨 minor 的有效同 major 客户端。
 	for _, profile := range []struct{ version, sdk, runtime string }{
+		{anthropicNativeCLIMinVersion, "0.127.0", "v26.12.0"},
 		{futureVersion, "0.140.0", "v28.1.0"},
 		{newerVersion, "0.129.0", "v26.13.0"},
 		{futureVersion, "0.140.0", "v28.1.0"},
@@ -2662,7 +2663,7 @@ func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t
 	for _, testCase := range []struct {
 		name, field, value string
 	}{
-		{name: "old CLI", field: "User-Agent", value: "claude-cli/" + anthropicTestCLIVersion(t, 0, 0, -1) + " (external, cli)"},
+		{name: "old CLI", field: "User-Agent", value: "claude-cli/2.1.280 (external, cli)"},
 		{name: "other major", field: "User-Agent", value: "claude-cli/" + anthropicTestCLIVersion(t, 1, 0, 0) + " (external, cli)"},
 		{name: "foreign UA", field: "User-Agent", value: "OpenAI/Python 2.0"},
 		{name: "malformed UA", field: "User-Agent", value: "claude-cli/" + futureVersion + "junk (external, cli)"},
@@ -2692,7 +2693,7 @@ func TestProxy_AnthropicOAuthAccountPlatformPersistsWithRequestSoftwareProfile(t
 		})
 	}
 
-	olderVersion := anthropicTestCLIVersion(t, 0, 0, -1)
+	const olderVersion = "2.1.280"
 	olderHeaders := softwareHeaders(olderVersion, "0.127.0", "v26.12.0")
 	olderHeaders["User-Agent"] = "claude-cli/" + olderVersion + " (external, sdk-cli, agent-sdk/0.3.0, req-agent/compact)"
 	const prompt = "Review the Claude billing request."

@@ -3,15 +3,18 @@
 
 import re
 import sys
+from urllib.request import urlopen
 
-from client_profile import VERSION, capture, header, run
+from client_profile import VERSION, capture, header, run, version_tuple
 
 
 CONSTANTS = {
     "anthropicCLIVersion": VERSION,
     "anthropicStainlessPackageVersion": VERSION,
     "anthropicStainlessRuntimeVersion": "v" + VERSION,
+    "anthropicNativeCLIMinVersion": VERSION,
 }
+STABLE_URL = "https://downloads.claude.ai/claude-code-releases/stable"
 MODEL = "claude-sonnet-4-6"
 EVENTS = [
     ("message_start", {"message": {
@@ -41,9 +44,19 @@ def extract(headers):
     return ua[1], header(headers, "X-Stainless-Package-Version"), header(headers, "X-Stainless-Runtime-Version")
 
 
+def stable_version():
+    with urlopen(STABLE_URL, timeout=15) as response:
+        version = response.read(64).decode("ascii").strip()
+    if not re.fullmatch(VERSION, version):
+        raise ValueError("unrecognized Claude stable channel version")
+    return version
+
+
 def probe(binary):
-    return capture(binary, ("com.anthropic.claude-code", "Q6L2SF6YDW"), rf"({VERSION}) \(Claude Code\)",
-                   configure, "/v1/messages", EVENTS, extract)
+    profile = capture(binary, ("com.anthropic.claude-code", "Q6L2SF6YDW"), rf"({VERSION}) \(Claude Code\)",
+                      configure, "/v1/messages", EVENTS, extract)
+    # A floor above the baseline would downgrade native clients between the two.
+    return profile + (min(stable_version(), profile[0], key=version_tuple),)
 
 
 def main(argv=None):
