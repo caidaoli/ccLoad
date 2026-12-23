@@ -1080,6 +1080,41 @@ func TestResponsesWebsocketPanicReleasesTurnAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestResponsesWebsocketOversizedMessageCloseReportsLimit(t *testing.T) {
+	t.Parallel()
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "message-limit", upstreamProtocol: "codex", models: "gpt-test", priority: 100,
+	}}, map[int]string{0: "http://127.0.0.1:1"})
+	const limit = 300
+	env.server.bodyLimits = newRequestBodyLimits(limit, limit)
+	conn := dialResponsesWebsocketWithTokenAndHeaders(t, env.engine, "test-api-key", nil)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	if err := conn.WriteMessage(websocket.TextMessage, bytes.Repeat([]byte("x"), limit)); err != nil {
+		t.Fatal(err)
+	}
+	if _, payload, err := conn.ReadMessage(); err != nil || gjson.GetBytes(payload, "type").String() != "error" {
+		t.Fatalf("message at the limit: payload=%s err=%v, want an error event on an open connection", payload, err)
+	}
+
+	// 分帧发送，确认上限约束整条消息而不是单帧。
+	writer, err := conn.NextWriter(websocket.TextMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := writer.Write(bytes.Repeat([]byte("x"), 8<<10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = writer.Close()
+	_, _, err = conn.ReadMessage()
+	closeErr, ok := errors.AsType[*websocket.CloseError](err)
+	if !ok || closeErr.Code != websocket.CloseMessageTooBig || !strings.Contains(closeErr.Text, "max_body_bytes=300 bytes") {
+		t.Fatalf("close error = %v, want 1009 naming max_body_bytes=300 bytes", err)
+	}
+}
+
 func TestResponsesWebsocketConnectionLimitRejectsIdleUpgrades(t *testing.T) {
 	t.Parallel()
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

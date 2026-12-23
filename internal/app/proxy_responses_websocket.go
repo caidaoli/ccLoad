@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -154,7 +156,6 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 	})
 	defer stopShutdownClose()
 	idleTimeout, pingInterval := s.responsesWebsocketTimeouts()
-	conn.SetReadLimit(s.bodyLimits.maxForPath("/v1/responses"))
 	_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(idleTimeout))
@@ -163,7 +164,17 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 		return s.authService.IsTokenActive(tokenHashString)
 	})
 	interrupt := &responsesWebsocketInterrupt{}
-	messages := readResponsesWebsocketMessages(connectionCtx, cancelConnection, conn, idleTimeout, interrupt)
+	// 读取 goroutine 可能晚于 handler 结束，不能在回调里访问会被 gin 复用的 c。
+	requestPath, tokenID, maxMessageBytes := c.Request.URL.Path, c.GetInt64("token_id"), s.bodyLimits.maxForPath("/v1/responses")
+	messages := readResponsesWebsocketMessages(connectionCtx, cancelConnection, conn, idleTimeout, interrupt, maxMessageBytes, func() {
+		reason := fmt.Sprintf("message exceeds max_body_bytes=%d bytes (%.2f MiB)", maxMessageBytes, float64(maxMessageBytes)/(1<<20))
+		log.Printf("[WARN] closed responses websocket: path=%q token_id=%d: %s", requestPath, tokenID, reason)
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseMessageTooBig, reason),
+			time.Now().Add(responsesWebsocketWriteTimeout),
+		)
+	})
 	var executionSession *responsesExecutionSession
 	var releaseExecutionSession func()
 	defer func() {
@@ -332,13 +343,24 @@ func readResponsesWebsocketMessages(
 	conn *websocket.Conn,
 	idleTimeout time.Duration,
 	interrupt *responsesWebsocketInterrupt,
+	maxMessageBytes int64,
+	onTooLarge func(),
 ) <-chan responsesWebsocketInboundMessage {
 	messages := make(chan responsesWebsocketInboundMessage)
 	go func() {
 		defer cancel()
 		for {
-			messageType, payload, err := conn.ReadMessage()
+			messageType, reader, err := conn.NextReader()
 			if err != nil {
+				return
+			}
+			// 不用 conn.SetReadLimit：它自行发出的 1009 不带原因，客户端看不到上限。
+			payload, err := io.ReadAll(io.LimitReader(reader, maxMessageBytes+1))
+			if err != nil {
+				return
+			}
+			if int64(len(payload)) > maxMessageBytes {
+				onTooLarge()
 				return
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))

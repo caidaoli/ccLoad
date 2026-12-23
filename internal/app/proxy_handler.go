@@ -493,6 +493,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, errBodyTooLarge):
+			log.Printf("[WARN] rejected request: path=%q token_id=%d: %v", c.Request.URL.Path, c.GetInt64("token_id"), err)
 			writeLocalProxyError(c, http.StatusRequestEntityTooLarge, err.Error())
 		case errors.Is(err, errBodyReadTimeout):
 			// 408 而不是 400：请求本身没问题，是客户端没在读取超时内传完。
