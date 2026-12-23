@@ -569,11 +569,11 @@ func captureZAIForwardRequest(cfg *model.Config, resp *http.Response, req *http.
  * @param cfg 当前渠道配置。
  * @param result 待标注的发送结果，nil 时不操作。
  * @param resp 上游或本地套餐响应，传输失败时允许 nil。
- * @param body 实际 wire 请求体，用于提取计费模型。
+ * @param sentModel 实际 wire 请求体中的模型，用于计费。
  * @param err 发送错误；体验传输错误从 zaiTrialRequestError 取得实际模型。
  * @note 只修改 ZAI 结果的套餐标记与模型，不触发冷却或统计写入。
  */
-func annotateZAIForwardResult(cfg *model.Config, result *fwResult, resp *http.Response, body []byte, err error) {
+func annotateZAIForwardResult(cfg *model.Config, result *fwResult, resp *http.Response, sentModel string, err error) {
 	if !cfg.UsesZAIOAuth() || result == nil {
 		return
 	}
@@ -586,7 +586,7 @@ func annotateZAIForwardResult(cfg *model.Config, result *fwResult, resp *http.Re
 		}
 		return
 	}
-	result.zaiModel = gjson.GetBytes(body, "model").String()
+	result.zaiModel = sentModel
 	result.zaiTrial = isZAITrialResponse(resp)
 	if result.zaiTrial && resp != nil && resp.Request != nil {
 		result.zaiTrialStarted, _ = resp.Request.Context().Value(zaiTrialStartedKey{}).(time.Time)

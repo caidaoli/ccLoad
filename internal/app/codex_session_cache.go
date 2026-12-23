@@ -203,6 +203,12 @@ func extractAnthropicUserID(body []byte) string {
 	return strings.TrimSpace(payload.Metadata.UserID)
 }
 
+/**
+ * @brief 读取请求体顶层的 prompt_cache_key
+ * @param body 上游请求体
+ * @return 去除首尾空白的缓存键；缺失或正文无效时为空
+ * @details 结果会写入请求头并存活到响应结束，须独立于 sonic 解码时的整份正文副本。
+ */
 func readCodexPromptCacheKey(body []byte) string {
 	if len(body) == 0 {
 		return ""
@@ -213,7 +219,7 @@ func readCodexPromptCacheKey(body []byte) string {
 	if err := sonic.Unmarshal(body, &payload); err != nil {
 		return ""
 	}
-	return strings.TrimSpace(payload.PromptCacheKey)
+	return strings.Clone(strings.TrimSpace(payload.PromptCacheKey))
 }
 
 func startCodexSessionCleanup() {

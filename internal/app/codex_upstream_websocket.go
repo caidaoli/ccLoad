@@ -985,7 +985,7 @@ func normalizeCodexWebsocketResponsesLite(body []byte, headers http.Header) []by
 }
 
 func sanitizeCodexInputItemIDs(body []byte) []byte {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return body
 	}

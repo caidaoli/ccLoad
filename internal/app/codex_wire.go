@@ -16,6 +16,7 @@ import (
 	modelregistry "ccLoad/internal/protocol/cliproxy/registry"
 	"ccLoad/internal/protocol/cliproxy/thinking"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -179,24 +180,32 @@ func prepareCodexOAuthResponsesBody(
 	// shared Codex clamp has already run.
 	body = clampCodexMaxOutputTokens(body)
 	body = normalizeCodexOAuthResponsesEffort(body)
+
+	// 逐个 sjson 修改每次都复制整份正文；合并后只输出一次。
+	var doc *ojson.Doc
+	edit := func() *ojson.Doc {
+		if doc == nil {
+			doc = ojson.NewDoc(body)
+		}
+		return doc
+	}
 	if instructions := gjson.GetBytes(body, "instructions"); !instructions.Exists() ||
 		instructions.Type != gjson.String || strings.TrimSpace(instructions.String()) == "" {
-		body, _ = sjson.SetBytes(
-			body,
-			"instructions",
-			codexBaseInstructionsForModel(gjson.GetBytes(body, "model").String()),
-		)
+		_ = edit().Set("instructions", codexBaseInstructionsForModel(gjson.GetBytes(body, "model").String()))
 	}
 
+	parallel := gjson.GetBytes(body, "parallel_tool_calls")
 	if codexResponsesLiteRequested(body, headers) {
-		body, _ = sjson.SetBytes(body, "parallel_tool_calls", false)
-	} else {
-		tools := gjson.GetBytes(body, "tools")
-		if !tools.IsArray() || len(tools.Array()) == 0 {
-			body, _ = sjson.DeleteBytes(body, "parallel_tool_calls")
+		if parallel.Type != gjson.False {
+			_ = edit().Set("parallel_tool_calls", false)
 		}
+	} else if tools := gjson.GetBytes(body, "tools"); parallel.Exists() && (!tools.IsArray() || len(tools.Array()) == 0) {
+		_ = edit().Delete("parallel_tool_calls")
 	}
-	return body
+	if doc == nil {
+		return body
+	}
+	return doc.Bytes()
 }
 
 /**
@@ -211,7 +220,7 @@ func normalizeCodexOAuthResponsesEffort(body []byte) []byte {
 		return body
 	}
 	paths := []string{"reasoning.effort"}
-	if input := gjson.GetBytes(body, "input"); input.IsArray() {
+	if input := parseJSONBytesNoCopy(body).Get("input"); input.IsArray() {
 		for index, item := range input.Array() {
 			if item.Get("type").String() == "configuration_update" {
 				paths = append(paths, fmt.Sprintf("input.%d.reasoning.effort", index))
@@ -289,7 +298,10 @@ func prepareCodexOAuthHTTPBody(cfg *model.Config, upstreamProtocol protocol.Prot
 		"previous_response_id", "generate", "prompt_cache_retention", "safety_identifier", "stream_options",
 		codexResponsesLiteMetadata,
 	} {
-		body, _ = sjson.DeleteBytes(body, field)
+		// sjson 删除不存在的字段也会复制整份正文。
+		if gjson.GetBytes(body, field).Exists() {
+			body, _ = sjson.DeleteBytes(body, field)
+		}
 	}
 	if reasoningSummaryDelivery.Exists() {
 		body, _ = sjson.SetBytes(

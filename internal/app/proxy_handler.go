@@ -238,7 +238,8 @@ func parseIncomingRequest(c *gin.Context, bodyLimits requestBodyLimits, memory *
 	}
 
 	// 多源模型名称获取：优先请求体，其次URL路径
-	originalModel := reqModel.Model
+	// sonic 解出的字符串引用整份正文副本，独立拷贝避免短模型名使其无法回收。
+	originalModel := strings.Clone(reqModel.Model)
 	if originalModel == "" {
 		originalModel = extractModelFromPath(requestPath)
 	}

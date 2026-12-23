@@ -1845,6 +1845,9 @@ func (s *Server) handleSuccessResponse(
 					return err
 				}
 				markClientFirstByte(reqCtx, readStats, observer)
+				// 提交后不再重试，同协议流也不再读取发送体；大正文不必留到流结束。
+				reqCtx.translatedBody = nil
+				reqCtx.transformPlan.TranslatedBody = nil
 			}
 			return nil
 		},
@@ -3338,13 +3341,14 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			isXAIOAuthResponsesRequest(cfg, plan.UpstreamProtocol, plan.UpstreamPath))
 
 	// 2. 构建上游请求
-	replaySourceBody := bytes.Clone(reqCtx.transformPlan.TranslatedBody)
+	// 正文切片从不原地改写，各阶段直接共用；克隆会让大正文在整个流式期间多占一份。
+	replaySourceBody := reqCtx.transformPlan.TranslatedBody
 	req, err := s.buildProxyRequest(reqCtx, cfg, apiKey, method, reqCtx.transformPlan.TranslatedBody, hdr, rawQuery, reqCtx.transformPlan.UpstreamPath, baseURL)
 	if err != nil {
 		return nil, 0, err
 	}
 	httpReq := req
-	replayBody := bytes.Clone(reqCtx.transformPlan.TranslatedBody)
+	replayBody := reqCtx.transformPlan.TranslatedBody
 
 	// 2.5 发送请求。原生 Codex WS 会在持锁后决定发送增量请求还是完整回放请求。
 	var resp *http.Response
@@ -3372,7 +3376,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			scopeCodexAccountIdentityHeaders(wsHeaderSource, namespace)
 		}
 		prepareCodexWebsocketInputHeaders(replayReq.Header, wsHeaderSource, cfg.HeaderRules())
-		incrementalSourceBody := bytes.Clone(native.incrementalBody)
+		incrementalSourceBody := native.incrementalBody
 		// The replay request and the incremental request do not necessarily share
 		// the same body provenance. A retry replay is built from an already
 		// finalized wire body, while native.incrementalBody is the normalized
@@ -3517,6 +3521,8 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 		return nil, reqCtx.Duration().Seconds(), err
 	}
 	privacyMasked := privacySessionFromContext(ctx).CountSent(sentBody)
+	// 此后只经 reqCtx.translatedBody 引用发送体，响应提交时才能释放。
+	sentModel := gjson.GetBytes(sentBody, "model").String()
 
 	// [INFO] 修复（2025-12）：客户端取消时主动关闭 response body，立即中断上游传输
 	// 问题：streamCopy 中的 Read 阻塞时，无法立即响应 context 取消，上游继续生成完整响应
@@ -3560,7 +3566,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			if errRes.ThinkingEffort == "" {
 				errRes.ThinkingEffort = nativeUsageEffort.get()
 			}
-			annotateZAIForwardResult(cfg, errRes, resp, sentBody, err)
+			annotateZAIForwardResult(cfg, errRes, resp, sentModel, err)
 			errRes.DebugData, errRes.PrivacyMasked = dc.buildEntry(resp), privacyMasked
 			if usedNativeWebsocket {
 				annotateNativeWebsocketDebug(errRes.DebugData, websocketDebug)
@@ -3586,19 +3592,19 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			res.ThinkingEffort = nativeUsageEffort.get()
 		}
 		res.RetryStrategy = reqCtx.anthropicThinkingOmitStrategy
-		annotateZAIForwardResult(cfg, res, resp, sentBody, nil)
+		annotateZAIForwardResult(cfg, res, resp, sentModel, nil)
 	}
 	reqCtx.antigravityReplay.finish(res, err)
 	if res != nil && (res.Status == http.StatusBadRequest || res.Status == http.StatusNotFound ||
 		res.Status == http.StatusBadGateway && isCodexEncryptedFunctionOutputError(res.Body) ||
 		!res.ResponseCommitted && len(res.SSEErrorEvent) > 0) {
-		repairBody := sentBody
+		repairBody := reqCtx.translatedBody
 		if len(zaiRepairBody) > 0 {
 			repairBody = zaiRepairBody
 		}
-		res.upstreamRequestBody = bytes.Clone(repairBody)
+		res.upstreamRequestBody = repairBody
 		if usedNativeWebsocket {
-			res.upstreamReplayBody = bytes.Clone(wsReplayBody)
+			res.upstreamReplayBody = wsReplayBody
 		}
 		res.wireAliases = upstreamWireAliases{openCode: reqCtx.openCodeResponses, xaiTools: reqCtx.xaiTools, anthropicTools: reqCtx.anthropicToolAliases}
 	}
@@ -5039,10 +5045,11 @@ func clampCodexMaxOutputTokens(body []byte) []byte {
 }
 
 func normalizeCodexToolSearchInputItems(body []byte) ([]byte, bool) {
-	if !gjson.ParseBytes(body).IsObject() {
+	root := parseJSONBytesNoCopy(body)
+	if !root.IsObject() {
 		return nil, false
 	}
-	input := gjson.GetBytes(body, "input")
+	input := root.Get("input")
 	if !input.IsArray() {
 		return nil, false
 	}
@@ -5107,10 +5114,11 @@ func codexBodyWithoutToolSearchOnlyInputItems(body []byte) ([]byte, bool) {
 }
 
 func deleteCodexInputItems(body []byte, shouldDrop func(gjson.Result) bool) ([]byte, bool) {
-	if !gjson.ParseBytes(body).IsObject() {
+	root := parseJSONBytesNoCopy(body)
+	if !root.IsObject() {
 		return nil, false
 	}
-	input := gjson.GetBytes(body, "input")
+	input := root.Get("input")
 	if !input.IsArray() {
 		return nil, false
 	}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,6 +236,53 @@ func TestParseIncomingRequest_ValidJSON(t *testing.T) {
 					t.Errorf("body 模型名错误: 期望%s, 实际%s", tt.expectBody, got)
 				}
 			}
+		})
+	}
+}
+
+/**
+ * @brief 验证长期保留的短字符串不会让整份大请求正文无法回收。
+ * @param t 测试上下文。
+ */
+func TestRequestMetadataDoesNotRetainBody(t *testing.T) {
+	const bodySize = 8 << 20
+	liveHeap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	body := func() []byte {
+		return []byte(`{"model":"gpt-5.5","prompt_cache_key":"session","input":"` + strings.Repeat("A", bodySize) + `"}`)
+	}
+	for _, tc := range []struct {
+		name string
+		want string
+		read func() string
+	}{
+		{"model", "gpt-5.5", func() string {
+			c, _ := newTestContext(t, newJSONRequestBytes(http.MethodPost, "/v1/responses", body()))
+			limits := newRequestBodyLimits(config.DefaultMaxBodyBytes, config.DefaultMaxImageBodyBytes)
+			incoming, err := parseIncomingRequest(c, limits, testRequestBodyMemory(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return incoming.originalModel
+		}},
+		{"prompt_cache_key", "session", func() string { return readCodexPromptCacheKey(body()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := liveHeap()
+			value := tc.read()
+			retained := liveHeap() - before
+			if value != tc.want {
+				t.Fatalf("value = %q, want %q", value, tc.want)
+			}
+			if retained > bodySize/2 {
+				t.Fatalf("retained %d bytes after reading %q from a %d byte body", retained, value, bodySize)
+			}
+			runtime.KeepAlive(value)
 		})
 	}
 }
