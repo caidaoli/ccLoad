@@ -154,7 +154,8 @@ type Session struct {
 	observedRequest *Session            ///< 输出观测会话关联的请求，外发集合可能在观测会话创建后才填入。
 	restored        atomic.Uint64       ///< 成功还原的出现次数。
 	unrestored      map[string]struct{} ///< 已确认来源但未还原的规范占位符，受 mu 保护。
-	unrecognized    atomic.Bool         ///< 本次响应中是否出现来源不明的标记或残缺前缀。
+	unknownToken    atomic.Bool         ///< 本次响应中是否出现来源不明的完整占位符。
+	partialPrefix   atomic.Bool         ///< 本次响应中是否出现未构成完整占位符的前缀。
 	masking         atomic.Int64        // nanoseconds spent in MaskText and MaskJSON
 	decisionTime    atomic.Int64        ///< 本次业务请求下判档扫描的总耗时。
 	parent          *Session            ///< 判档会话对应的业务会话。
@@ -916,7 +917,21 @@ func (s *Session) UnrestoredTokens() uint64 {
  * @brief 检查本次响应是否含有无法确认来源的标记。
  * @return 发现未知占位符或残缺前缀时为 true。
  */
-func (s *Session) HasUnrecognizedMarkers() bool { return s.unrecognized.Load() }
+func (s *Session) HasUnrecognizedMarkers() bool {
+	return s.HasUnknownPlaceholders() || s.HasIncompletePrefixes()
+}
+
+/**
+ * @brief 检查本次响应是否含有格式完整但来源不明的占位符。
+ * @return 映射已失效、模型抄错摘要或引用示例占位符时为 true。
+ */
+func (s *Session) HasUnknownPlaceholders() bool { return s.unknownToken.Load() }
+
+/**
+ * @brief 检查本次响应是否含有未构成完整占位符的前缀。
+ * @return 正文只提到标记前缀或占位符残缺时为 true。
+ */
+func (s *Session) HasIncompletePrefixes() bool { return s.partialPrefix.Load() }
 
 // RestoredTokens counts observed placeholder occurrences that were restored.
 func (s *Session) RestoredTokens() uint64 { return s.restored.Load() }
@@ -1020,7 +1035,7 @@ func (s *Session) recordUnrestored(key string, known bool) {
 		request.mu.RUnlock()
 	}
 	if !known {
-		s.unrecognized.Store(true)
+		s.unknownToken.Store(true)
 		return
 	}
 	s.mu.Lock()
@@ -1079,11 +1094,11 @@ func canonicalPlaceholder(token string) string {
  * @note 仅更新输出观测会话。
  */
 func (s *Session) ObserveUnrecognizedPrefixes(text string) {
-	if s.observedRequest == nil || s.unrecognized.Load() {
+	if s.observedRequest == nil || s.partialPrefix.Load() {
 		return
 	}
 	if strings.Contains(text, "{{CCLOAD_") || strings.Contains(text, "%7") && encodedPlaceholderPrefix.MatchString(text) {
-		s.unrecognized.Store(true)
+		s.partialPrefix.Store(true)
 	}
 }
 

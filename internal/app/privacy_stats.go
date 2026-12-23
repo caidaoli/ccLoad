@@ -17,7 +17,7 @@ type privacyStats struct {
 /**
  * @brief 汇总本次 HTTP 请求或 WS 轮次的脱敏和还原结果。
  * @param output 本次请求的输出观测器。
- * @param requestID 仅用于关联确认还原失败的诊断。
+ * @param requestID 仅用于关联还原失败和未识别标记的诊断。
  * @note 每个请求或轮次结束时调用一次。
  */
 func (p *privacyStats) finish(output *privacyResponseWriter, requestID int64) {
@@ -26,6 +26,9 @@ func (p *privacyStats) finish(output *privacyResponseWriter, requestID int64) {
 	p.unrestored.Add(count)
 	if output.observer.HasUnrecognizedMarkers() {
 		p.unrecognizedMarkerResponses.Add(1)
+		// 多为正文提及标记前缀，不告警；区分形式以便排查映射失效或模型抄错。
+		log.Printf("[INFO] privacy response has unrecognized markers request_id=%d unknown_placeholder=%t incomplete_prefix=%t",
+			requestID, output.observer.HasUnknownPlaceholders(), output.observer.HasIncompletePrefixes())
 	}
 	if d := output.session.MaskDuration(); d > 0 {
 		p.scanned.Add(1)

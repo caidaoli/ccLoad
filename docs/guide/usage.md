@@ -224,7 +224,7 @@ With debug logging enabled, logs contain only placeholders, never the replaced v
 
 The **Privacy redaction** group in **Settings → View Runtime Status** shows whether masking is enabled, how many requests were masked, average masking time, replacements per category, placeholder restoration counts, requests blocked by masking failures, and the mapping dictionary's tokens, entries, and size. Counts accumulate for this process and reset on restart.
 
-**Restored placeholders** counts each successful restoration in the response. **Unrestored placeholders** counts complete placeholders with a confirmed restoration failure, once per distinct placeholder in a request or WebSocket turn. Unknown markers and incomplete prefixes, such as markers from code examples or expired placeholders, pass through as received. **Responses with unrecognized markers** counts each request or turn containing such a marker once.
+**Restored placeholders** counts each successful restoration in the response. **Unrestored placeholders** counts complete placeholders with a confirmed restoration failure, once per distinct placeholder in a request or WebSocket turn. Unknown markers and incomplete prefixes, such as markers from code examples or expired placeholders, pass through as received. **Responses with unrecognized markers** counts each request or turn containing such a marker once and writes a server log line: `unknown_placeholder=true` means a complete placeholder had no known mapping, and `incomplete_prefix=true` means an incomplete prefix appeared.
 
 In the log table, a purple 🛡 badge in the **Message** column means that attempt sent placeholders upstream. The badge counts distinct replaced values. Hover over it to see the categories.
 

@@ -820,7 +820,7 @@ func TestPrivacyLocallyLimitedReasoningDecisionCountsNothing(t *testing.T) {
 type privacyDiagnosticCapture chan string
 
 func (c privacyDiagnosticCapture) Write(data []byte) (int, error) {
-	if line := string(data); strings.Contains(line, "privacy response has unrestored placeholders") {
+	if line := string(data); strings.Contains(line, "privacy response has unrestored placeholders") || strings.Contains(line, "privacy response has unrecognized markers") {
 		c <- line
 	}
 	return len(data), nil
@@ -860,6 +860,31 @@ func assertPrivacyDiagnostic(t *testing.T, capture privacyDiagnosticCapture, wan
 		}
 	default:
 		t.Fatal("missing privacy diagnostic")
+	}
+}
+
+/**
+ * @brief 验证未识别标记的诊断可关联请求、区分形式且不含标记内容。
+ * @param t 测试上下文。
+ * @param capture 已捕获的隐私诊断。
+ * @param wantUnknown 期望报告格式完整但来源不明的占位符。
+ * @param wantPrefix 期望报告残缺前缀。
+ */
+func assertUnrecognizedMarkerDiagnostic(t *testing.T, capture privacyDiagnosticCapture, wantUnknown, wantPrefix bool) {
+	t.Helper()
+	select {
+	case line := <-capture:
+		_, fields, _ := strings.Cut(line, "[INFO] privacy response has unrecognized markers ")
+		var requestID int64
+		var unknown, prefix bool
+		if _, err := fmt.Sscanf(fields, "request_id=%d unknown_placeholder=%t incomplete_prefix=%t", &requestID, &unknown, &prefix); err != nil || requestID <= 0 || unknown != wantUnknown || prefix != wantPrefix {
+			t.Fatalf("unexpected diagnostic: %q (%v)", line, err)
+		}
+		if strings.Contains(strings.ToUpper(line), "CCLOAD_") {
+			t.Fatalf("diagnostic exposed content: %q", line)
+		}
+	default:
+		t.Fatal("missing unrecognized marker diagnostic")
 	}
 }
 
@@ -915,6 +940,7 @@ func TestPrivacyProxyUnrecognizedHTTPMarkers(t *testing.T) {
 			if metrics := readPrivacyRuntime(t, env.server); metrics.RestoredPlaceholders != 2 || metrics.UnrestoredPlaceholders != 0 || metrics.UnrecognizedMarkerResponses != 1 {
 				t.Fatalf("privacy metrics=%+v, want restored/unrestored/unrecognized 2/0/1", metrics)
 			}
+			assertUnrecognizedMarkerDiagnostic(t, capture, true, true)
 			assertNoPrivacyDiagnostic(t, capture)
 		})
 	}
@@ -1087,6 +1113,7 @@ func TestPrivacyProxyUnrecognizedWebsocketMarkers(t *testing.T) {
 				if metrics := readPrivacyRuntime(t, env.server); metrics.UnrestoredPlaceholders != 0 || metrics.UnrecognizedMarkerResponses != uint64(turnIndex) {
 					t.Fatalf("privacy metrics=%+v, want unrestored/unrecognized 0/%d", metrics, turnIndex)
 				}
+				assertUnrecognizedMarkerDiagnostic(t, capture, true, false)
 				assertNoPrivacyDiagnostic(t, capture)
 			}
 		})
@@ -1137,6 +1164,7 @@ func TestPrivacyProxyUnrecognizedWebsocketFinalErrorMarkers(t *testing.T) {
 			if metrics := readPrivacyRuntime(t, env.server); metrics.UnrestoredPlaceholders != 0 || metrics.UnrecognizedMarkerResponses != 1 {
 				t.Fatalf("privacy metrics=%+v, want unrestored/unrecognized 0/1", metrics)
 			}
+			assertUnrecognizedMarkerDiagnostic(t, capture, true, false)
 			assertNoPrivacyDiagnostic(t, capture)
 		})
 	}
