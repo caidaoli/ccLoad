@@ -2441,6 +2441,50 @@ func TestTranslateAntigravityResponseStreamUsageMatchesNonStream(t *testing.T) {
 	assertAntigravityClaudeUsage(t, gjson.Get(delta, "usage"), 248)
 }
 
+/**
+ * @brief 验证被改名的工具在同一条流的后续片段中仍还原为客户端原名
+ * @param t 测试上下文
+ */
+func TestTranslateAntigravityResponseStreamRestoresToolNamesInLaterChunks(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		client   protocol.Protocol
+		original string
+		namePath string
+	}{
+		{protocol.OpenAI, `{"tools":[{"type":"function","function":{"name":"mcp/search"}}]}`, "choices.0.delta.tool_calls.0.function.name"},
+		{protocol.Gemini, `{"tools":[{"functionDeclarations":[{"name":"mcp/search"}]}]}`, "candidates.0.content.parts.0.functionCall.name"},
+	} {
+		t.Run(string(testCase.client), func(t *testing.T) {
+			t.Parallel()
+			var state any
+			var names []string
+			for _, part := range []string{
+				`{"text":"hi"}`,
+				`{"functionCall":{"id":"a","name":"mcp_search","args":{}}}`,
+				`{"functionCall":{"id":"b","name":"mcp_search","args":{}}}`,
+			} {
+				chunks, err := translateAntigravityResponseStream(
+					t.Context(), testCase.client, "gemini-3-flash", []byte(testCase.original), nil,
+					[]byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[`+part+`]}}]}}`), &state,
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, chunk := range chunks {
+					if name := gjson.GetBytes(antigravitySSEData(chunk), testCase.namePath).String(); name != "" {
+						names = append(names, name)
+					}
+				}
+			}
+			if want := []string{"mcp/search", "mcp/search"}; !slices.Equal(names, want) {
+				t.Fatalf("工具名 = %q, want %q", names, want)
+			}
+		})
+	}
+}
+
 func assertAntigravityClaudeUsage(t *testing.T, usage gjson.Result, wantOutput int64) {
 	t.Helper()
 	if got := usage.Get("input_tokens").Int(); got != antigravityUsageInputTokens {

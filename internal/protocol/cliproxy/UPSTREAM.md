@@ -374,6 +374,9 @@ documented adaptations:
   cached amount back before subtracting the prompt, since `totalTokenCount`
   includes cached tokens while the adjusted prompt count does not; upstream omits
   this and bills cache-hit input as output tokens.
+- Antigravity Chat and Gemini streams build the tool name map once per stream,
+  including when no tool was renamed. Upstream (through `v8.1.36`) rescans the
+  whole client request on every chunk in that case for Chat, and always for Gemini.
 - Antigravity stream payloads are framed at the app boundary because the upstream
   executor normally supplies SSE delimiters; ccLoad writes provider chunks directly.
   The same boundary supplies the Gemini converter's legacy `ctx["alt"]` mode value;

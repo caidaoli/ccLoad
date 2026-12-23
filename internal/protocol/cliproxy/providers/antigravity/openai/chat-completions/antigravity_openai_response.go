@@ -37,6 +37,7 @@ type convertCliResponseToOpenAIChatParams struct {
 	PendingUsageMetadata []byte
 	LastUsageMetadata    string
 	SanitizedNameMap     map[string]string
+	NameMapResolved      bool // A nil SanitizedNameMap means no tool was renamed, not that it is unresolved
 	ActiveToolCalls      map[string]*antigravityChatToolCall
 }
 
@@ -73,8 +74,9 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 		}
 		*param = params
 	}
-	if params.SanitizedNameMap == nil {
+	if !params.NameMapResolved {
 		params.SanitizedNameMap = util.DisambiguatedToolNameMap(originalRequestRawJSON)
+		params.NameMapResolved = true
 	}
 	if params.ToolInputError() != nil {
 		return nil

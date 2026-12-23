@@ -22,6 +22,25 @@ type convertAntigravityGeminiParams struct {
 	ModelVersion    string
 	ResponseID      string
 	UsageMetadata   []byte
+	ToolNameMap     map[string]string ///< Sanitized-to-original names; nil when no tool was renamed
+	NameMapResolved bool              ///< Whether ToolNameMap has been built for this stream
+}
+
+/**
+ * @brief Returns the stream's tool name map, scanning the client request only once
+ * @param originalRequestRawJSON Client request, identical for every chunk of the stream
+ * @return Sanitized-to-original tool names; nil when no tool was renamed
+ * @note A nil receiver (caller without stream state) rebuilds the map on every call
+ */
+func (p *convertAntigravityGeminiParams) toolNameMap(originalRequestRawJSON []byte) map[string]string {
+	if p == nil {
+		return util.DisambiguatedToolNameMap(originalRequestRawJSON)
+	}
+	if !p.NameMapResolved {
+		p.ToolNameMap = util.DisambiguatedToolNameMap(originalRequestRawJSON)
+		p.NameMapResolved = true
+	}
+	return p.ToolNameMap
 }
 
 // observe records the metadata required to synthesize a faithful terminal chunk
@@ -142,12 +161,12 @@ func ConvertAntigravityResponseToGemini(ctx context.Context, _ string, originalR
 					chunk = []byte(responseResult.Raw)
 				}
 				chunk = restoreUsageMetadata(chunk)
-				chunk = restoreGeminiFunctionNames(chunk, util.DisambiguatedToolNameMap(originalRequestRawJSON))
+				chunk = restoreGeminiFunctionNames(chunk, state.toolNameMap(originalRequestRawJSON))
 			}
 		} else {
 			chunkTemplate := []byte("[]")
 			responseResult := util.ParseGJSONBytesNoCopy(rawJSON)
-			nameMap := util.DisambiguatedToolNameMap(originalRequestRawJSON)
+			nameMap := state.toolNameMap(originalRequestRawJSON)
 			if responseResult.IsArray() {
 				responseResultItems := responseResult.Array()
 				for i := 0; i < len(responseResultItems); i++ {
