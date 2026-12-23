@@ -674,11 +674,31 @@ func isStreamingRequest(path string, body []byte) bool {
 	}
 
 	// Claude/OpenAI流式请求特征：请求体中 stream=true
-	var reqModel struct {
-		Stream util.FlexibleBool `json:"stream"`
+	var stream util.FlexibleBool
+	_ = stream.UnmarshalJSON([]byte(topLevelJSONMember(body, "stream").Raw))
+	return stream.Bool()
+}
+
+/**
+ * @brief 读取请求对象的顶层成员，不为整份正文建立副本或对象树
+ * @param body 已通过语法校验的 JSON 正文
+ * @param name 成员名，匹配时不区分大小写
+ * @return 同名成员中的最后一个，与 encoding/json 解到结构体的选择一致；缺失或正文不是对象时为零值
+ * @note 结果引用 body 底层内存；长期保留须先复制
+ */
+func topLevelJSONMember(body []byte, name string) gjson.Result {
+	root := parseJSONBytesNoCopy(body)
+	if !root.IsObject() {
+		return gjson.Result{}
 	}
-	_ = sonic.Unmarshal(body, &reqModel)
-	return reqModel.Stream.Bool()
+	var member gjson.Result
+	root.ForEach(func(key, value gjson.Result) bool {
+		if strings.EqualFold(key.Str, name) {
+			member = value
+		}
+		return true
+	})
+	return member
 }
 
 // ============================================================================
@@ -1238,7 +1258,7 @@ func replaceJSONRequestModel(body []byte, actualModel string) []byte {
 	if len(body) == 0 || actualModel == "" {
 		return body
 	}
-	if !gjson.ParseBytes(body).IsObject() {
+	if !parseJSONBytesNoCopy(body).IsObject() {
 		return body
 	}
 	current := gjson.GetBytes(body, "model")
@@ -1361,13 +1381,21 @@ func normalizeThinkingEffort(value string) string {
  * @return 规范化的思考等级，缺失或正文无效时为空。
  */
 func extractThinkingEffortFromJSON(body []byte) string {
-	if len(body) == 0 {
+	if !isMutableJSONObject(body) {
 		return ""
 	}
-	var payload map[string]any
-	if err := sonic.Unmarshal(body, &payload); err != nil {
-		return ""
-	}
+	payload := make(map[string]any)
+	parseJSONBytesNoCopy(body).ForEach(func(key, member gjson.Result) bool {
+		switch key.Str {
+		case "messages", "input", "contents", "tools", "system", "instructions":
+			// 会话正文占请求的绝大部分，且不声明思考等级。
+		default:
+			var value any
+			_ = sonic.UnmarshalString(member.Raw, &value)
+			payload[key.Str] = value
+		}
+		return true
+	})
 	effort := protocol.AnthropicEffortDirective(body)
 	if effort == "" {
 		effort = extractThinkingEffortFromPayload(payload)
@@ -1995,5 +2023,5 @@ func sjsonPathEscape(segment string) string {
 // 非法 `\u` 转义（`{"a":"\u00"}`），这类字节经 sjson 是原样透传的，不产生新的损坏。
 // 需要 encoding/json 语义的调用方（如 parseOrderedJSON）必须自己用 gjson.ValidBytes。
 func isMutableJSONObject(raw []byte) bool {
-	return sonic.Valid(raw) && gjson.ParseBytes(raw).IsObject()
+	return sonic.Valid(raw) && parseJSONBytesNoCopy(raw).IsObject()
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -108,7 +109,7 @@ func normalizeAnthropicMessagesBody(body []byte) ([]byte, error) {
 // isAnthropicJSONObject 是所有 sjson 就地改写的准入守卫。守卫必须与消费者同源：
 // sjson 对截断输入静默返回损坏结果且 err == nil，所以入口这一次校验是唯一防线。
 func isAnthropicJSONObject(body []byte) bool {
-	return gjson.ValidBytes(body) && gjson.ParseBytes(body).IsObject()
+	return gjson.ValidBytes(body) && parseJSONBytesNoCopy(body).IsObject()
 }
 
 /**
@@ -676,42 +677,63 @@ func normalizeAnthropicCacheControlTTL(body []byte) []byte {
 }
 
 /**
- * @brief 按 tools、system、messages、顶层自动缓存的顺序访问缓存载体。
+ * @brief 按 tools、system、messages、顶层自动缓存的顺序访问带 cache_control 的载体。
  * @param body Anthropic 请求正文快照。
  * @param visit 接收载体路径及对象；顶层路径为空，返回 false 停止遍历。
- * @note 回调只收集路径；修改正文须在遍历后执行，以保留其余 JSON 字节。
+ * @note 回调只收集路径；修改正文须在遍历后执行，以保留其余 JSON 字节。对象引用 body 底层内存，不得在回调外保留。
+ * @details 出站整理会对同一正文遍历多次，不含标记的消息按原始字节跳过，避免反复反转义长文本。
  */
 func forEachAnthropicCacheBlock(body []byte, visit func(path string, block gjson.Result) bool) {
-	root := gjson.ParseBytes(body)
-	visitBlocks := func(container gjson.Result, prefix string) bool {
-		if !container.IsArray() {
-			return true
-		}
-		for index, block := range container.Array() {
-			if !block.IsObject() {
-				continue
-			}
-			if !visit(prefix+"."+strconv.Itoa(index), block) {
-				return false
-			}
-		}
-		return true
-	}
-	if !visitBlocks(root.Get("tools"), "tools") || !visitBlocks(root.Get("system"), "system") {
+	const marker = `"cache_control"`
+	if !bytes.Contains(body, []byte(marker)) {
 		return
 	}
-	messages := root.Get("messages")
-	if messages.IsArray() {
-		for index, message := range messages.Array() {
-			if !message.IsObject() {
-				continue
-			}
-			if !visitBlocks(message.Get("content"), "messages."+strconv.Itoa(index)+".content") {
-				return
-			}
-		}
+	var tools, system, messages, automatic gjson.Result
+	root := parseJSONBytesNoCopy(body)
+	if !root.IsObject() {
+		return
 	}
-	if root.Get("cache_control").Exists() {
+	root.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "tools":
+			tools = value
+		case "system":
+			system = value
+		case "messages":
+			messages = value
+		case "cache_control":
+			automatic = value
+		}
+		return true
+	})
+	eachMarked := func(container gjson.Result, visitItem func(index int, item gjson.Result) bool) bool {
+		if !container.IsArray() || !strings.Contains(container.Raw, marker) {
+			return true
+		}
+		index, completed := 0, true
+		container.ForEach(func(_, item gjson.Result) bool {
+			if item.IsObject() && strings.Contains(item.Raw, marker) {
+				completed = visitItem(index, item)
+			}
+			index++
+			return completed
+		})
+		return completed
+	}
+	visitBlocks := func(container gjson.Result, prefix string) bool {
+		return eachMarked(container, func(index int, block gjson.Result) bool {
+			return visit(prefix+"."+strconv.Itoa(index), block)
+		})
+	}
+	if !visitBlocks(tools, "tools") || !visitBlocks(system, "system") {
+		return
+	}
+	if !eachMarked(messages, func(index int, message gjson.Result) bool {
+		return visitBlocks(message.Get("content"), "messages."+strconv.Itoa(index)+".content")
+	}) {
+		return
+	}
+	if automatic.Exists() {
 		visit("", root)
 	}
 }

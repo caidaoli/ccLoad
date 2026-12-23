@@ -256,7 +256,7 @@ func captureAccioWireRequest(req *http.Request) {
  * @param req Outbound request supplying the actual HTTP method and URL.
  * @param headers Final outbound headers. The capture masks credentials.
  * @param body Final outbound body. The caller masks any credentials embedded in JSON.
- * @note Stores the body in the test view and clones it for debug capture.
+ * @note Stores the body in the test view and shares it with debug capture; do not modify it afterwards.
  */
 func (plan *channelTestRequestPlan) captureWireRequest(req *http.Request, headers http.Header, body []byte) {
 	plan.wireRequest = &channelTestWireRequest{
@@ -267,7 +267,7 @@ func (plan *channelTestRequestPlan) captureWireRequest(req *http.Request, header
 		dc.reqMethod = req.Method
 		dc.reqURL = req.URL.String()
 		dc.reqHeaders = encodeDebugHeaders(headers)
-		dc.reqBody = cloneDebugBody(body)
+		dc.reqBody = limitDebugBody(body)
 		dc.mu.Unlock()
 	}
 }

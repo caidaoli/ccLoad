@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ccLoad/internal/protocol"
@@ -325,34 +326,40 @@ func geminiMediaPart(part gjson.Result) bool {
 }
 
 func looksLikeOpenAIChatCompletionsBody(body []byte) bool {
-	var root map[string]json.RawMessage
-	if err := sonic.Unmarshal(body, &root); err != nil {
+	root := parseJSONBytesNoCopy(body)
+	if !root.IsObject() {
 		return false
 	}
-	if _, ok := root["messages"]; !ok {
-		return false
-	}
-
-	for _, key := range []string{
-		"response_format",
-		"stream_options",
-		"prompt_cache_key",
-		"parallel_tool_calls",
-		"max_completion_tokens",
-		"reasoning_effort",
-		"frequency_penalty",
-		"presence_penalty",
-		"seed",
-	} {
-		if _, ok := root[key]; ok {
-			return true
+	var messages, tools, toolChoice gjson.Result
+	hasOpenAIField := false
+	root.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "messages":
+			messages = value
+		case "tools":
+			tools = value
+		case "tool_choice":
+			toolChoice = value
+		case "response_format",
+			"stream_options",
+			"prompt_cache_key",
+			"parallel_tool_calls",
+			"max_completion_tokens",
+			"reasoning_effort",
+			"frequency_penalty",
+			"presence_penalty",
+			"seed":
+			hasOpenAIField = true
 		}
-	}
-
-	if isOpenAITools(root["tools"]) || isOpenAIToolChoice(root["tool_choice"]) {
 		return true
+	})
+	if !messages.Exists() {
+		return false
 	}
-	return hasOpenAIMessageOnlyFields(root["messages"])
+	return hasOpenAIField ||
+		isOpenAITools(json.RawMessage(tools.Raw)) ||
+		isOpenAIToolChoice(json.RawMessage(toolChoice.Raw)) ||
+		hasOpenAIMessageOnlyFields(messages)
 }
 
 func isOpenAITools(raw json.RawMessage) bool {
@@ -386,23 +393,29 @@ func isOpenAIToolChoice(raw json.RawMessage) bool {
 	return rawStringValue(obj["type"]) == "function" || hasRawKey(obj, "function")
 }
 
-func hasOpenAIMessageOnlyFields(raw json.RawMessage) bool {
-	var messages []map[string]json.RawMessage
-	if err := sonic.Unmarshal(raw, &messages); err != nil {
+/**
+ * @brief 判断消息是否带有 OpenAI Chat 专有的角色或字段
+ * @param messages 请求的 messages 成员
+ * @return 任一消息使用 developer/tool 角色或携带工具调用、推理字段时为 true
+ */
+func hasOpenAIMessageOnlyFields(messages gjson.Result) bool {
+	if !messages.IsArray() {
 		return false
 	}
-	for _, message := range messages {
-		switch rawStringValue(message["role"]) {
+	// 逐条查找字段要扫完每条消息，先排除整段都没出现的字段名。
+	fields := slices.DeleteFunc([]string{"tool_calls", "tool_call_id", "reasoning_content"}, func(field string) bool {
+		return !strings.Contains(messages.Raw, `"`+field+`"`)
+	})
+	found := false
+	messages.ForEach(func(_, message gjson.Result) bool {
+		switch message.Get("role").Str {
 		case "developer", "tool":
-			return true
+			found = true
 		}
-		for _, key := range []string{"tool_calls", "tool_call_id", "reasoning_content"} {
-			if hasRawKey(message, key) {
-				return true
-			}
-		}
-	}
-	return false
+		found = found || slices.ContainsFunc(fields, func(field string) bool { return message.Get(field).Exists() })
+		return !found
+	})
+	return found
 }
 
 func hasRawKey(m map[string]json.RawMessage, key string) bool {

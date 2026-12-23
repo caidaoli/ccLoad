@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -10,7 +11,8 @@ import (
 // AnthropicEffortDirective returns the latest system-message effort. Claude
 // clients can retain a cached top-level effort while changing it mid-conversation.
 func AnthropicEffortDirective(body []byte) string {
-	root := gjson.ParseBytes(body)
+	// 零拷贝视图只在本函数内使用，返回值独立拷贝。
+	root := gjson.Parse(unsafe.String(unsafe.SliceData(body), len(body)))
 	switch strings.ToLower(strings.TrimSpace(root.Get("thinking.type").String())) {
 	case "disabled", "between_tools":
 		return ""
@@ -30,7 +32,7 @@ func AnthropicEffortDirective(body []byte) string {
 		}
 		return true
 	})
-	return effort
+	return strings.Clone(effort)
 }
 
 // NormalizeAnthropicEffortForTranslation projects the current effort in a validated

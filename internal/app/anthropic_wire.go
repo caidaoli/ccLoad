@@ -1432,11 +1432,13 @@ func sanitizeAnthropicEmptyTextBlocks(body []byte) []byte {
 	if !isAnthropicJSONObject(body) {
 		return body
 	}
+	root := parseJSONBytesNoCopy(body)
 	var patches []anthropicRawPatch
 	var emptiedAssistants []int
-	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
+	if messages := root.Get("messages"); messages.IsArray() {
 		for index, message := range messages.Array() {
-			if !message.IsObject() {
+			// 先探测数组元素：直接读取字符串 content 会反转义整段文本。
+			if !message.IsObject() || !message.Get("content.0").Exists() {
 				continue
 			}
 			cleaned, changed := stripEmptyAnthropicTextBlocks(message.Get("content"))
@@ -1452,7 +1454,7 @@ func sanitizeAnthropicEmptyTextBlocks(body []byte) []byte {
 			})
 		}
 	}
-	if system := gjson.GetBytes(body, "system"); system.IsArray() {
+	if system := root.Get("system"); system.IsArray() {
 		cleaned, changed := stripEmptyAnthropicTextBlocks(system)
 		if changed && cleaned != "" && cleaned != "[]" {
 			patches = append(patches, anthropicRawPatch{path: "system", raw: cleaned})
@@ -1616,7 +1618,7 @@ func ensureAnthropicCloakedCacheBreakpoints(body []byte, skipMessagePrefix int, 
 	if automaticMessageCache {
 		return body
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() {
 		return body
 	}
@@ -3266,7 +3268,7 @@ func anthropicClaudeCodeDefaultMaxTokens(modelName string) string {
 }
 
 func anthropicHasMessageOutputConfig(body []byte) bool {
-	for _, message := range gjson.GetBytes(body, "messages").Array() {
+	for _, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		if strings.EqualFold(strings.TrimSpace(jsonStringValue(message.Get("role"))), "system") &&
 			message.Get("output_config").IsObject() {
 			return true

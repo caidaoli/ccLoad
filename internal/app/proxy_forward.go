@@ -1310,12 +1310,10 @@ func parseSSEEventChunk(chunk []byte) (eventType string, data []byte) {
 }
 
 func ssePayloadType(data []byte) string {
-	payload, ok := decodeSSEPayload(data)
-	if !ok {
+	if !gjson.ValidBytes(data) {
 		return ""
 	}
-	typ, _ := payload["type"].(string)
-	return typ
+	return jsonStringValue(gjson.GetBytes(data, "type"))
 }
 
 func decodeSSEPayload(data []byte) (map[string]any, bool) {

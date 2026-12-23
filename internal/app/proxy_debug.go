@@ -48,11 +48,14 @@ func newDebugBuffer() *debugBuffer {
 	return &debugBuffer{limit: config.DefaultMaxBodyBytes}
 }
 
-func cloneDebugBody(body []byte) []byte {
-	if len(body) > config.DefaultMaxBodyBytes {
-		body = body[:config.DefaultMaxBodyBytes]
-	}
-	return append([]byte(nil), body...)
+/**
+ * @brief 截取调试日志保存的请求体
+ * @param body 请求体；调用方此后不得就地改写
+ * @return 不超过 config.DefaultMaxBodyBytes 的前缀，与 body 共享内存
+ * @note 请求体在代理链路中不可变，改写都产生新切片，因此捕获与落库只共享引用
+ */
+func limitDebugBody(body []byte) []byte {
+	return body[:min(len(body), config.DefaultMaxBodyBytes)]
 }
 
 // debugCapture 持有请求捕获数据和响应体缓冲区
@@ -98,7 +101,7 @@ func (s *Server) captureDebugRequest(req *http.Request, bodyToSend []byte) *debu
 		reqMethod:  req.Method,
 		reqURL:     req.URL.String(),
 		reqHeaders: encodeDebugHeaders(req.Header),
-		reqBody:    cloneDebugBody(bodyToSend),
+		reqBody:    limitDebugBody(bodyToSend),
 		respBuf:    newDebugBuffer(),
 	}
 }
@@ -111,7 +114,7 @@ func (dc *debugCapture) markProtocolTransform(originalReqURL string, originalReq
 	dc.protocolTransformed = true
 	dc.originalReqURL = originalReqURL
 	dc.originalReqHeaders = encodeDebugHeaders(originalReqHeaders)
-	dc.originalReqBody = cloneDebugBody(originalReqBody)
+	dc.originalReqBody = limitDebugBody(originalReqBody)
 	if dc.translatedResponseBuf == nil {
 		dc.translatedResponseBuf = newDebugBuffer()
 	}
@@ -157,7 +160,7 @@ func (dc *debugCapture) captureSessionRequest(body []byte) {
 	if gjson.GetBytes(body, "input.#").Int() <= gjson.GetBytes(shown, "input.#").Int() {
 		return
 	}
-	dc.sessionReqBody = cloneDebugBody(body)
+	dc.sessionReqBody = limitDebugBody(body)
 }
 
 func (dc *debugCapture) captureTranslatedResponseMeta(status int, header http.Header) {
@@ -241,15 +244,15 @@ func (dc *debugCapture) buildEntry(resp *http.Response) *model.DebugLogEntry {
 		ReqMethod:             dc.reqMethod,
 		ReqURL:                dc.reqURL,
 		ReqHeaders:            dc.reqHeaders,
-		ReqBody:               append([]byte(nil), dc.reqBody...),
+		ReqBody:               dc.reqBody,
 		RespStatus:            dc.respStatus,
 		RespHeaders:           dc.respHeaders,
 		UpstreamError:         dc.upstreamError,
 		ProtocolTransformed:   dc.protocolTransformed,
 		OriginalReqURL:        dc.originalReqURL,
 		OriginalReqHeaders:    dc.originalReqHeaders,
-		OriginalReqBody:       append([]byte(nil), dc.originalReqBody...),
-		SessionReqBody:        append([]byte(nil), dc.sessionReqBody...),
+		OriginalReqBody:       dc.originalReqBody,
+		SessionReqBody:        dc.sessionReqBody,
 		TranslatedRespStatus:  dc.translatedRespStatus,
 		TranslatedRespHeaders: dc.translatedRespHeaders,
 	}
