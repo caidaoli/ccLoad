@@ -14,6 +14,11 @@ import (
 )
 
 /**
+ * @brief 单次模型目录读取的分页上限，防止异常上游造成无限翻页。
+ */
+const maxModelsFetcherPages = 100
+
+/**
  * @brief 按上游协议获取模型目录。
  */
 type ModelsFetcher interface {
@@ -160,38 +165,53 @@ type anthropicModelsResponse struct {
  * @param prepareRequest 可选请求改写，在默认头和认证头设置后调用
  * @return 上游返回的模型 ID，允许为空
  * @return 请求或解析失败时返回错误；HTTP 失败可通过 errors.As 取得 ModelsHTTPError
+ * @note 上游分页时按游标读完全部页面；游标缺失或重复时停止并保留已读取的模型。
  */
 func (f *AnthropicModelsFetcher) FetchModels(ctx context.Context, baseURL string, apiKey string, prepareRequest func(*http.Request)) ([]string, error) {
 	// Anthropic Models API: https://docs.claude.com/en/api/models-list
+	// 官方接口默认每页 20 条，按 has_more/last_id 游标读完整个目录。
 	endpoint := baseURL + "/v1/models"
+	models := make([]string, 0)
+	seenCursors := make(map[string]struct{})
+	cursor := ""
 
-	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("创建请求失败: %w", err)
-	}
-
-	// 同时设置两个认证头，与代理转发保持一致
-	// 官方API使用x-api-key，第三方中转通常使用Authorization Bearer
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
-
-	// 使用公共HTTP请求函数 (ctx已包含在req中)
-	body, err := doHTTPRequest(f.client, req, prepareRequest)
-	if err != nil {
-		return nil, err
-	}
-
-	var result anthropicModelsResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	models := make([]string, 0, len(result.Data))
-	for _, m := range result.Data {
-		if m.ID != "" {
-			models = append(models, m.ID)
+	for range maxModelsFetcherPages {
+		requestURL := endpoint
+		if cursor != "" {
+			requestURL = endpoint + "?after_id=" + url.QueryEscape(cursor)
 		}
+		req, err := http.NewRequestWithContext(ctx, "GET", requestURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("创建请求失败: %w", err)
+		}
+
+		// 同时设置两个认证头，与代理转发保持一致
+		// 官方API使用x-api-key，第三方中转通常使用Authorization Bearer
+		req.Header.Set("x-api-key", apiKey)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+
+		// 使用公共HTTP请求函数 (ctx已包含在req中)
+		body, err := doHTTPRequest(f.client, req, prepareRequest)
+		if err != nil {
+			return nil, err
+		}
+
+		var result anthropicModelsResponse
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("解析响应失败: %w", err)
+		}
+		for _, m := range result.Data {
+			if m.ID != "" {
+				models = append(models, m.ID)
+			}
+		}
+		// 游标缺失或重复时停止，保留已读取的模型，兼容不完整实现的中转。
+		if _, repeated := seenCursors[result.LastID]; !result.HasMore || result.LastID == "" || repeated {
+			break
+		}
+		seenCursors[result.LastID] = struct{}{}
+		cursor = result.LastID
 	}
 
 	return models, nil
@@ -258,6 +278,7 @@ type geminiModelsResponse struct {
 	Models []struct {
 		Name string `json:"name"` // 格式: "models/gemini-1.5-flash"
 	} `json:"models"`
+	NextPageToken string `json:"nextPageToken"`
 }
 
 /**
@@ -268,39 +289,57 @@ type geminiModelsResponse struct {
  * @param prepareRequest 可选请求改写，在默认头和认证头设置后调用
  * @return 上游返回的模型 ID，允许为空
  * @return 请求或解析失败时返回错误；HTTP 失败可通过 errors.As 取得 ModelsHTTPError
+ * @note 上游分页时按游标读完全部页面；游标缺失或重复时停止并保留已读取的模型。
  */
 func (f *GeminiModelsFetcher) FetchModels(ctx context.Context, baseURL string, apiKey string, prepareRequest func(*http.Request)) ([]string, error) {
 	// Gemini Models API: https://ai.google.dev/api/rest/v1beta/models/list
+	// 官方接口默认每页 50 条，按 nextPageToken 读完整个目录。
 	endpoint, err := url.Parse(baseURL + "/v1beta/models")
 	if err != nil {
 		return nil, fmt.Errorf("解析请求 URL 失败: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", endpoint.String(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("创建请求失败: %w", err)
-	}
-	req.Header.Set("X-Goog-Api-Key", apiKey)
+	models := make([]string, 0)
+	seenTokens := make(map[string]struct{})
+	pageToken := ""
 
-	// 使用公共HTTP请求函数 (ctx已包含在req中)
-	body, err := doHTTPRequest(f.client, req, prepareRequest)
-	if err != nil {
-		return nil, err
-	}
-
-	var result geminiModelsResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	models := make([]string, 0, len(result.Models))
-	for _, m := range result.Models {
-		// 提取模型名称（去掉"models/"前缀）
-		if len(m.Name) > 7 && m.Name[:7] == "models/" {
-			models = append(models, m.Name[7:])
-		} else {
-			models = append(models, m.Name)
+	for range maxModelsFetcherPages {
+		pageURL := *endpoint
+		if pageToken != "" {
+			query := endpoint.Query()
+			query.Set("pageToken", pageToken)
+			pageURL.RawQuery = query.Encode()
 		}
+		req, err := http.NewRequestWithContext(ctx, "GET", pageURL.String(), nil)
+		if err != nil {
+			return nil, fmt.Errorf("创建请求失败: %w", err)
+		}
+		req.Header.Set("X-Goog-Api-Key", apiKey)
+
+		// 使用公共HTTP请求函数 (ctx已包含在req中)
+		body, err := doHTTPRequest(f.client, req, prepareRequest)
+		if err != nil {
+			return nil, err
+		}
+
+		var result geminiModelsResponse
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("解析响应失败: %w", err)
+		}
+		for _, m := range result.Models {
+			// 提取模型名称（去掉"models/"前缀）
+			if len(m.Name) > 7 && m.Name[:7] == "models/" {
+				models = append(models, m.Name[7:])
+			} else {
+				models = append(models, m.Name)
+			}
+		}
+		// 令牌缺失或重复时停止，保留已读取的模型，避免异常上游造成死循环。
+		if _, repeated := seenTokens[result.NextPageToken]; result.NextPageToken == "" || repeated {
+			break
+		}
+		seenTokens[result.NextPageToken] = struct{}{}
+		pageToken = result.NextPageToken
 	}
 
 	return models, nil
