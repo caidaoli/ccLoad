@@ -119,6 +119,68 @@ func TestAnthropicModelsFetcher(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 Anthropic 模型目录按 last_id 游标读完全部分页。
+ * @param t 测试上下文
+ */
+func TestAnthropicModelsFetcherFollowsPagination(t *testing.T) {
+	var cursors []string
+	fetcher := &AnthropicModelsFetcher{
+		client: newTestModelsFetcherClient(func(r *http.Request) (*http.Response, error) {
+			cursor := r.URL.Query().Get("after_id")
+			cursors = append(cursors, cursor)
+			switch cursor {
+			case "":
+				return newJSONResponse(http.StatusOK, `{"data":[{"id":"claude-a"},{"id":"claude-b"}],"has_more":true,"last_id":"claude-b"}`), nil
+			case "claude-b":
+				return newJSONResponse(http.StatusOK, `{"data":[{"id":"claude-c"}],"has_more":false,"last_id":"claude-c"}`), nil
+			default:
+				t.Fatalf("unexpected after_id %q", cursor)
+				return nil, nil
+			}
+		}),
+	}
+
+	models, err := fetcher.FetchModels(context.Background(), "https://anthropic.test", "test-api-key", nil)
+	if err != nil {
+		t.Fatalf("获取失败: %v", err)
+	}
+	if want := []string{"claude-a", "claude-b", "claude-c"}; !slices.Equal(models, want) {
+		t.Fatalf("models=%v, want %v (requests with after_id=%q)", models, want, cursors)
+	}
+}
+
+/**
+ * @brief 验证 Anthropic 分页游标缺失或重复时保留已读取的模型，不死循环。
+ * @param t 测试上下文
+ */
+func TestAnthropicModelsFetcherStopsOnBadCursor(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing last_id":  `{"data":[{"id":"claude-a"}],"has_more":true}`,
+		"repeated last_id": `{"data":[{"id":"claude-a"}],"has_more":true,"last_id":"claude-a"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := 0
+			fetcher := &AnthropicModelsFetcher{
+				client: newTestModelsFetcherClient(func(r *http.Request) (*http.Response, error) {
+					requests++
+					if requests > 5 {
+						t.Fatal("pagination did not stop")
+					}
+					return newJSONResponse(http.StatusOK, body), nil
+				}),
+			}
+			models, err := fetcher.FetchModels(context.Background(), "https://anthropic.test", "test-api-key", nil)
+			if err != nil {
+				t.Fatalf("获取失败: %v", err)
+			}
+			if !slices.Contains(models, "claude-a") {
+				t.Fatalf("models=%v, want claude-a kept", models)
+			}
+		})
+	}
+}
+
 // ============================================================
 // OpenAI 模型获取器测试
 // ============================================================
@@ -277,6 +339,64 @@ func TestGeminiModelsFetcher(t *testing.T) {
 		if containsString(model, "models/") {
 			t.Errorf("模型名称不应包含'models/'前缀: %s", model)
 		}
+	}
+}
+
+/**
+ * @brief 验证 Gemini 模型目录按 nextPageToken 读完全部分页。
+ * @param t 测试上下文
+ */
+func TestGeminiModelsFetcherFollowsPagination(t *testing.T) {
+	var tokens []string
+	fetcher := &GeminiModelsFetcher{
+		client: newTestModelsFetcherClient(func(r *http.Request) (*http.Response, error) {
+			token := r.URL.Query().Get("pageToken")
+			tokens = append(tokens, token)
+			if got := r.Header.Get("X-Goog-Api-Key"); got != "test-key" {
+				t.Fatalf("X-Goog-Api-Key=%q", got)
+			}
+			switch token {
+			case "":
+				return newJSONResponse(http.StatusOK, `{"models":[{"name":"models/gemini-a"}],"nextPageToken":"page 2&x"}`), nil
+			case "page 2&x":
+				return newJSONResponse(http.StatusOK, `{"models":[{"name":"models/gemini-b"}]}`), nil
+			default:
+				t.Fatalf("unexpected pageToken %q", token)
+				return nil, nil
+			}
+		}),
+	}
+
+	models, err := fetcher.FetchModels(context.Background(), "https://gemini.test", "test-key", nil)
+	if err != nil {
+		t.Fatalf("获取失败: %v", err)
+	}
+	if want := []string{"gemini-a", "gemini-b"}; !slices.Equal(models, want) {
+		t.Fatalf("models=%v, want %v (requests with pageToken=%q)", models, want, tokens)
+	}
+}
+
+/**
+ * @brief 验证 Gemini 重复的 nextPageToken 不会死循环。
+ * @param t 测试上下文
+ */
+func TestGeminiModelsFetcherStopsOnRepeatedToken(t *testing.T) {
+	requests := 0
+	fetcher := &GeminiModelsFetcher{
+		client: newTestModelsFetcherClient(func(r *http.Request) (*http.Response, error) {
+			requests++
+			if requests > 5 {
+				t.Fatal("pagination did not stop")
+			}
+			return newJSONResponse(http.StatusOK, `{"models":[{"name":"models/gemini-a"}],"nextPageToken":"same"}`), nil
+		}),
+	}
+	models, err := fetcher.FetchModels(context.Background(), "https://gemini.test", "test-key", nil)
+	if err != nil {
+		t.Fatalf("获取失败: %v", err)
+	}
+	if !slices.Contains(models, "gemini-a") {
+		t.Fatalf("models=%v, want gemini-a kept", models)
 	}
 }
 
