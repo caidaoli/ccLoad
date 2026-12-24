@@ -73,7 +73,7 @@ func anthropicClientSupportsPerTurnEffort(r *proxyRequestContext, actualModel st
  *       不追加，生效等级以 history.effective 为准
  */
 func writeClaudeEffortSwitches(body []byte, history *claudeEffortHistory, effort string) []byte {
-	messages := gjson.GetBytes(body, "messages").Array()
+	messages := parseJSONBytesNoCopy(body).Get("messages").Array()
 	anchor := -1
 	if user, _ := anthropicTurnInput(body); user {
 		for index, message := range slices.Backward(messages) {

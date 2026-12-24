@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -56,7 +57,7 @@ func (s *responsesWebsocketSession) normalizeRequest(payload []byte) ([]byte, er
 		return normalizeInitialResponsesWebsocketRequest(payload, s.maxBodyBytes)
 	}
 
-	nextInput := gjson.GetBytes(payload, "input")
+	nextInput := parseJSONBytesNoCopy(payload).Get("input")
 	if !nextInput.Exists() || !nextInput.IsArray() {
 		return nil, errors.New("websocket request requires array field: input")
 	}
@@ -78,9 +79,13 @@ func (s *responsesWebsocketSession) normalizeRequest(payload []byte) ([]byte, er
 		return s.normalizeFullReplacement(payload)
 	}
 
+	// 历史正文可能来自未经严格校验的 HTTP 请求或上游输出；payload 已在入口校验。
+	if !sonic.Valid(s.lastRequest) || !sonic.Valid(s.lastResponseOutput) {
+		return nil, errors.New("websocket transcript contains invalid item JSON")
+	}
 	merged, err := mergeResponsesWebsocketInput(
-		gjson.GetBytes(s.lastRequest, "input"),
-		gjson.ParseBytes(s.lastResponseOutput),
+		parseJSONBytesNoCopy(s.lastRequest).Get("input"),
+		parseJSONBytesNoCopy(s.lastResponseOutput),
 		nextInput,
 	)
 	if err != nil {
@@ -91,7 +96,7 @@ func (s *responsesWebsocketSession) normalizeRequest(payload []byte) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	normalized, err = sjson.SetRawBytes(normalized, "input", merged)
+	normalized, err = replaceResponsesInput(normalized, merged)
 	if err != nil {
 		return nil, fmt.Errorf("set merged websocket input: %w", err)
 	}
@@ -131,19 +136,19 @@ func (s *responsesWebsocketSession) normalizeRequests(payload []byte) (replayReq
 	}
 	if replacementReplay {
 		s.replacementReplayRequired = false
-		return replayRequest, bytes.Clone(replayRequest), nil
+		return replayRequest, replayRequest, nil
 	}
 	if len(s.lastRequest) == 0 || s.lastResponseIDLocal {
-		return replayRequest, bytes.Clone(replayRequest), nil
+		return replayRequest, replayRequest, nil
 	}
 
-	nextInput := gjson.GetBytes(payload, "input")
+	nextInput := parseJSONBytesNoCopy(payload).Get("input")
 	if previousID == "" && inputContainsCompletedTranscript(nextInput) {
-		return replayRequest, bytes.Clone(replayRequest), nil
+		return replayRequest, replayRequest, nil
 	}
 	if len(s.pendingToolCallIDs) > 0 && !inputSatisfiesResponsesWebsocketToolCalls(nextInput, s.pendingToolCallIDs) &&
 		previousID == "" && requestType == responsesWebsocketRequestCreate {
-		return replayRequest, bytes.Clone(replayRequest), nil
+		return replayRequest, replayRequest, nil
 	}
 
 	incrementalRequest, err = normalizeReplacementResponsesWebsocketRequest(payload, s.lastRequest)
@@ -180,7 +185,7 @@ func (s *responsesWebsocketSession) normalizeHTTPRequests(payload []byte) (
 	if err != nil {
 		return nil, nil, false, err
 	}
-	if input := gjson.GetBytes(payload, "input"); input.Type == gjson.String {
+	if input := parseJSONBytesNoCopy(payload).Get("input"); input.Type == gjson.String {
 		// HTTP accepts a string shorthand; local transcript replay merges items.
 		websocketPayload, err = sjson.SetBytes(websocketPayload, "input", []map[string]string{{"role": "user", "content": input.String()}})
 		if err != nil {
@@ -222,11 +227,15 @@ func (s *responsesWebsocketSession) normalizeHTTPRequests(payload []byte) (
  * @brief 保存下一轮可恢复的响应 ID 来源、输入和已交付的输出。
  * @param request 当前轮完整回放正文。
  * @param result 下游已收到的终态或需要保留已交付工具的中断结果。
- * @note 调用方持有当前执行会话的轮次锁。
+ * @note 调用方持有当前执行会话的轮次锁；会话直接保留 request 和 result 的底层内存，提交后不得修改。
  */
 func (s *responsesWebsocketSession) commit(request []byte, result responsesWebsocketTurnResult) {
-	s.lastRequest = bytes.Clone(request)
-	items := gjson.ParseBytes(result.completedOutput).Array()
+	// sjson 扩容会留下约四分之一的空闲容量，会话长期持有时不值得保留。
+	if cap(request)-len(request) > len(request)/8 {
+		request = bytes.Clone(request)
+	}
+	s.lastRequest = request
+	items := parseJSONBytesNoCopy(result.completedOutput).Array()
 	if !result.interrupted && len(items) == 1 && items[0].Get("type").String() == "compaction" &&
 		strings.HasPrefix(items[0].Get("encrypted_content").String(), responsesCompactionPrefix) {
 		// The capsule replaces the summarized history. Keeping the old input
@@ -236,7 +245,7 @@ func (s *responsesWebsocketSession) commit(request []byte, result responsesWebso
 	if len(result.completedOutput) == 0 {
 		s.lastResponseOutput = []byte("[]")
 	} else {
-		s.lastResponseOutput = bytes.Clone(result.completedOutput)
+		s.lastResponseOutput = result.completedOutput
 	}
 	s.lastResponseID = strings.TrimSpace(result.completedResponseID)
 	s.lastResponseIDLocal = result.localResponseID
@@ -286,7 +295,7 @@ func normalizeInitialResponsesWebsocketRequest(payload []byte, maxBodyBytes int6
 		return nil, fmt.Errorf("remove websocket event type: %w", err)
 	}
 	normalized, _ = sjson.DeleteBytes(normalized, "previous_response_id")
-	if !gjson.GetBytes(normalized, "input").Exists() {
+	if !parseJSONBytesNoCopy(normalized).Get("input").Exists() {
 		normalized, err = sjson.SetRawBytes(normalized, "input", []byte("[]"))
 		if err != nil {
 			return nil, fmt.Errorf("set empty websocket input: %w", err)
@@ -318,8 +327,14 @@ func normalizeReplacementResponsesWebsocketRequest(payload []byte, lastRequest [
 	return normalized, nil
 }
 
-func mergeResponsesWebsocketInput(parts ...gjson.Result) ([]byte, error) {
-	items := make([]json.RawMessage, 0)
+/**
+ * @brief 按出现顺序合并多段 Responses 历史，重复的条目 ID 和工具调用 ID 只保留首个。
+ * @param parts 已校验的 JSON 数组；不存在的段会跳过。
+ * @return 去重后的条目，直接引用各段的底层内存。
+ * @return 任一段不是数组时返回错误。
+ */
+func mergeResponsesWebsocketInput(parts ...gjson.Result) ([]gjson.Result, error) {
+	var items []gjson.Result
 	seenItemIDs := make(map[string]struct{})
 	seenCallIDs := make(map[string]struct{})
 	for _, part := range parts {
@@ -330,10 +345,6 @@ func mergeResponsesWebsocketInput(parts ...gjson.Result) ([]byte, error) {
 			return nil, errors.New("websocket transcript input must be an array")
 		}
 		for _, item := range part.Array() {
-			raw := bytes.TrimSpace([]byte(item.Raw))
-			if len(raw) == 0 || !json.Valid(raw) {
-				return nil, errors.New("websocket transcript contains invalid item JSON")
-			}
 			itemID := strings.TrimSpace(item.Get("id").String())
 			if itemID != "" {
 				if _, exists := seenItemIDs[itemID]; exists {
@@ -351,14 +362,10 @@ func mergeResponsesWebsocketInput(parts ...gjson.Result) ([]byte, error) {
 					seenCallIDs[callID] = struct{}{}
 				}
 			}
-			items = append(items, bytes.Clone(raw))
+			items = append(items, item)
 		}
 	}
-	merged, err := json.Marshal(items)
-	if err != nil {
-		return nil, fmt.Errorf("marshal websocket transcript: %w", err)
-	}
-	return merged, nil
+	return items, nil
 }
 
 func inputContainsCompletedTranscript(input gjson.Result) bool {
@@ -435,12 +442,13 @@ func inputSatisfiesResponsesWebsocketToolCalls(input gjson.Result, pending []str
 // failure and cools down + retries an unrelated channel for what is actually
 // a malformed client request — burning the candidate list for nothing.
 func validateResponsesWebsocketToolCallPairing(payload []byte) error {
-	input := gjson.GetBytes(payload, "input")
+	input := parseJSONBytesNoCopy(payload).Get("input")
 	if !input.IsArray() {
 		return nil
 	}
+	items := input.Array()
 	calls := make(map[string]struct{})
-	for _, item := range input.Array() {
+	for _, item := range items {
 		if !isResponsesWebsocketToolCallType(item.Get("type").String()) {
 			continue
 		}
@@ -448,7 +456,7 @@ func validateResponsesWebsocketToolCallPairing(payload []byte) error {
 			calls[callID] = struct{}{}
 		}
 	}
-	for _, item := range input.Array() {
+	for _, item := range items {
 		if !isResponsesWebsocketToolCallOutputType(item.Get("type").String()) {
 			continue
 		}
@@ -485,28 +493,16 @@ func finalizeResponsesWebsocketRequest(payload []byte, maxBodyBytes int64) ([]by
 // encrypted_content is the self-contained representation for stateless replay.
 // Message and tool items are wire-visible transcript and retain their required IDs.
 func responsesReplayWithoutNonPortableReasoning(payload []byte) []byte {
-	input := gjson.GetBytes(payload, "input")
+	input := parseJSONBytesNoCopy(payload).Get("input")
 	if !input.IsArray() {
 		return payload
 	}
 	items := input.Array()
-	filtered := make([]json.RawMessage, 0, len(items))
-	changed := false
-	for _, item := range items {
-		if isNonPortableResponsesReasoning(item) {
-			changed = true
-			continue
-		}
-		filtered = append(filtered, json.RawMessage(item.Raw))
-	}
-	if !changed {
+	kept := slices.DeleteFunc(slices.Clone(items), isNonPortableResponsesReasoning)
+	if len(kept) == len(items) {
 		return payload
 	}
-	encoded, err := json.Marshal(filtered)
-	if err != nil {
-		return payload
-	}
-	updated, err := sjson.SetRawBytes(payload, "input", encoded)
+	updated, err := replaceResponsesInput(payload, kept)
 	if err != nil {
 		return payload
 	}

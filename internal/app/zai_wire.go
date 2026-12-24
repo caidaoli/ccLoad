@@ -503,7 +503,7 @@ func resolveZAISessionID(body []byte, cfg *model.Config) string {
 		return sessionID
 	}
 	if deviceID := zaiDeviceID(cfg); deviceID != "" {
-		return anthropicStableSessionID(deviceID, anthropicFirstUserText(gjson.GetBytes(body, "messages")))
+		return anthropicStableSessionID(deviceID, anthropicFirstUserText(parseJSONBytesNoCopy(body).Get("messages")))
 	}
 	return uuid.NewString()
 }

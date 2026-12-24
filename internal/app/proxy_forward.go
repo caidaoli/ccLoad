@@ -4249,7 +4249,7 @@ func (s *Server) forwardAttempt(
 			unreadableAgentTask = err == nil &&
 				shouldRetryCodexInvalidEncryptedContent(upstreamProtocol, cfg, retrySourcePlan, res) &&
 				!isCodexCompactionBlobMessage(codexErrorMessage(gjson.ParseBytes(errorBody))) &&
-				codexCurrentEncryptedAgentTaskIndex(gjson.GetBytes(retrySourcePlan.TranslatedBody, "input")) >= 0
+				codexCurrentEncryptedAgentTaskIndex(parseJSONBytesNoCopy(retrySourcePlan.TranslatedBody).Get("input")) >= 0
 			break
 		}
 		if res.UpstreamWebsocket && len(res.upstreamReplayBody) > 0 && retryStrategy == stripUnknownInputParameterStrategy {
@@ -4845,7 +4845,7 @@ func isUnsupportedThinkingError(body []byte) bool {
 }
 
 func codexBodyWithoutEncryptedInputItems(body []byte) ([]byte, bool) {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return nil, false
 	}
@@ -4894,7 +4894,7 @@ func codexCurrentEncryptedAgentTaskIndex(input gjson.Result) int {
 // codexBodyWithEncryptedContentPartsReplaced replaces historical encrypted
 // parts with placeholders, retaining the current agent task and call_id pairs.
 func codexBodyWithEncryptedContentPartsReplaced(body []byte) ([]byte, bool) {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return nil, false
 	}
@@ -4937,7 +4937,7 @@ func isCodexEncryptedReasoningItem(item gjson.Result) bool {
 }
 
 func codexBodyHasEncryptedInputItems(body []byte) bool {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return false
 	}
@@ -5012,7 +5012,7 @@ func prepareCodexResponsesBodyForUpstream(cfg *model.Config, upstreamProtocol pr
 	body = normalizeCodexToolSchemas(body, cfg.UsesCodexOAuth())
 	// Anyrouter rejects Codex's per-content classification metadata.
 	if cfg != nil && strings.Contains(strings.ToLower(cfg.Name), "anyrouter") {
-		for index, item := range gjson.GetBytes(body, "input").Array() {
+		for index, item := range parseJSONBytesNoCopy(body).Get("input").Array() {
 			if !item.Get("internal_chat_message_metadata_passthrough.content_item_kinds").Exists() {
 				continue
 			}
@@ -5153,7 +5153,7 @@ func codexBodyWithoutEncryptedContent(body []byte) ([]byte, bool) {
 	// 因此不会产出互相嵌套的路径；删除对象成员也不会移动兄弟数组下标。
 	updated := body
 	removed := false
-	currentTask := codexCurrentEncryptedAgentTaskIndex(gjson.GetBytes(body, "input"))
+	currentTask := codexCurrentEncryptedAgentTaskIndex(parseJSONBytesNoCopy(body).Get("input"))
 	taskPath := sjsonPathJoin(sjsonObjectPathJoin("", "input"), fmt.Sprint(currentTask)) + "."
 	for _, path := range paths {
 		if currentTask >= 0 && strings.HasPrefix(path, taskPath) {

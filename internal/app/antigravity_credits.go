@@ -95,9 +95,6 @@ func (s *Server) appendAntigravityCreditsCandidates(ctx context.Context, ordinar
  * @return 候选存储读取失败
  */
 func (s *Server) antigravityCreditsCandidatePool(ctx context.Context, modelName string, body []byte) ([]*model.Config, error) {
-	if wantsAntigravityWebSearch(body) {
-		return nil, nil
-	}
 	source, err := s.getEnabledChannelsSnapshotByModel(ctx, "*")
 	if err != nil {
 		return nil, err
@@ -127,6 +124,10 @@ func (s *Server) antigravityCreditsCandidatePool(ctx context.Context, modelName 
 		clone := cfg.Clone()
 		clone.CooldownFallback = true
 		paid = append(paid, clone)
+	}
+	// 搜索判断要解析整份正文，只在确有 Credits 候选时执行。
+	if len(paid) == 0 || wantsAntigravityWebSearch(body) {
+		return nil, nil
 	}
 	return paid, nil
 }

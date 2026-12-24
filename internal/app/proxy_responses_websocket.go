@@ -833,7 +833,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 		privacySession:     privacySession,
 		routingSession:     executionSession,
 		nativeCodexWS:      nativeCodexWS,
-		nativeCodexBody:    bytes.Clone(nativeRequestBody),
+		nativeCodexBody:    nativeRequestBody,
 		initialPrewarm:     initialPrewarm,
 		sessionAffinityKey: sessionAffinityKey,
 		sessionAffinity:    sessionAffinity,

@@ -38,7 +38,7 @@ func hasForeignResponsesCompaction(body []byte) bool {
 }
 
 func expandResponsesCompaction(body []byte) ([]byte, error) {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return body, nil
 	}
@@ -85,7 +85,7 @@ func expandResponsesCompaction(body []byte) ([]byte, error) {
 	if !changed {
 		return body, nil
 	}
-	out, err := replaceResponsesCompactionInput(body, items)
+	out, err := replaceResponsesInput(body, items)
 	if err == nil && len(out) > config.DefaultMaxBodyBytes {
 		return nil, errors.New("expanded compaction request exceeds maximum body size")
 	}
@@ -96,7 +96,7 @@ func responsesCompactionRequested(path string, body []byte) bool {
 	if strings.HasSuffix(strings.TrimRight(path, "/"), "/responses/compact") {
 		return true
 	}
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if input.IsArray() {
 		for _, item := range input.Array() {
 			if item.Get("type").String() == "compaction_trigger" {
@@ -108,7 +108,7 @@ func responsesCompactionRequested(path string, body []byte) bool {
 }
 
 func hasLocalResponsesCompaction(body []byte) bool {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return false
 	}
@@ -131,7 +131,7 @@ func prepareResponsesCompactionSummary(body []byte) ([]byte, error) {
 	if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
 		return nil, errors.New("compaction requires complete conversation input; resend full input without previous_response_id")
 	}
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	var items []gjson.Result
 	switch {
 	case input.IsArray():
@@ -192,7 +192,7 @@ func prepareResponsesCompactionSummary(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	prepared = append(prepared, gjson.ParseBytes(prompt))
-	out, err := replaceResponsesCompactionInput(body, prepared)
+	out, err := replaceResponsesInput(body, prepared)
 	if err != nil {
 		return nil, err
 	}
@@ -381,15 +381,35 @@ func responsesCompactionMessage(text string) ([]byte, error) {
 	})
 }
 
-func replaceResponsesCompactionInput(body []byte, items []gjson.Result) ([]byte, error) {
-	var input strings.Builder
-	input.WriteByte('[')
+/**
+ * @brief 用给定条目重写 Responses 请求的 input。
+ * @param body JSON 对象正文；缺少 input 时在末尾新增。
+ * @param items 新的输入条目，可引用 body 的内存。
+ * @return 独立的新正文，容量按最终大小一次分配。
+ * @return body 不是可改写的 JSON 对象时返回错误。
+ */
+func replaceResponsesInput(body []byte, items []gjson.Result) ([]byte, error) {
+	input := parseJSONBytesNoCopy(body).Get("input")
+	if !input.Exists() {
+		var err error
+		if body, err = sjson.SetRawBytes(body, "input", []byte("[]")); err != nil {
+			return nil, err
+		}
+		input = parseJSONBytesNoCopy(body).Get("input")
+	}
+	size := len(body) - len(input.Raw) + len("[]") + len(items)
+	for _, item := range items {
+		size += len(item.Raw)
+	}
+	out := make([]byte, 0, size)
+	out = append(out, body[:input.Index]...)
+	out = append(out, '[')
 	for i, item := range items {
 		if i > 0 {
-			input.WriteByte(',')
+			out = append(out, ',')
 		}
-		input.WriteString(item.Raw)
+		out = append(out, item.Raw...)
 	}
-	input.WriteByte(']')
-	return sjson.SetRawBytes(body, "input", []byte(input.String()))
+	out = append(out, ']')
+	return append(out, body[input.Index+len(input.Raw):]...), nil
 }

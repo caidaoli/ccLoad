@@ -118,7 +118,7 @@ func normalizeXAIReasoning(body []byte, modelName string) []byte {
 }
 
 func normalizeXAIInputReasoning(body []byte) []byte {
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() {
 		return body
 	}
@@ -234,7 +234,7 @@ func normalizeXAIImageGeneration(body []byte, modelName string) []byte {
 	}
 	toolsChanged := false
 
-	if input := gjson.GetBytes(body, "input"); input.IsArray() {
+	if input := parseJSONBytesNoCopy(body).Get("input"); input.IsArray() {
 		items := input.Array()
 		remaining := make([]string, 0, len(items))
 		for _, item := range items {

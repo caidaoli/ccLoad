@@ -216,7 +216,7 @@ func downgradeRejectedAnthropicTool(body []byte, path, message string) ([]byte, 
 		ids[target.Get(idField).String()] = true
 	}
 
-	messages := gjson.GetBytes(body, "messages").Array()
+	messages := parseJSONBytesNoCopy(body).Get("messages").Array()
 	for _, msg := range messages {
 		for _, block := range msg.Get("content").Array() {
 			if toolName != "" && block.Get("type").String() == "tool_use" && block.Get("name").String() == toolName {
@@ -560,7 +560,7 @@ func anthropicThinkingCarrierSignature(block gjson.Result) string {
 }
 
 func anthropicHistoryHasForeignThinking(body []byte) bool {
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() {
 		return false
 	}
@@ -613,7 +613,7 @@ func stripAnthropicHistoryThinkingBlocks(body []byte) ([]byte, bool) {
 	if !anthropicBodyHasHistoryThinkingBlocks(body) || !isMutableJSONObject(body) {
 		return nil, false
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() {
 		return nil, false
 	}
@@ -688,7 +688,7 @@ func downgradeAnthropicThinkingBlocks(body []byte) ([]byte, bool) {
 			}
 		}
 	}
-	messages := gjson.GetBytes(updated, "messages")
+	messages := parseJSONBytesNoCopy(updated).Get("messages")
 	if !messages.IsArray() {
 		if !changed {
 			return nil, false

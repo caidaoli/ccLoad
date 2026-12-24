@@ -838,7 +838,7 @@ func normalizeAntigravityThinkingConfig(request []byte, modelName string) []byte
 }
 
 func restoreAntigravityAnthropicToolIDs(request []byte, sourceBody []byte) []byte {
-	messages := gjson.GetBytes(sourceBody, "messages")
+	messages := parseJSONBytesNoCopy(sourceBody).Get("messages")
 	if !messages.IsArray() {
 		return request
 	}
@@ -867,7 +867,7 @@ func restoreAntigravityAnthropicToolIDs(request []byte, sourceBody []byte) []byt
 
 	callIndex := 0
 	responseIndex := 0
-	contents := gjson.GetBytes(request, "contents")
+	contents := parseJSONBytesNoCopy(request).Get("contents")
 	if !contents.IsArray() {
 		return request
 	}
@@ -956,7 +956,7 @@ func antigravitySystemInstructionContainsIdentity(request []byte) bool {
 }
 
 func wantsAntigravityWebSearch(body []byte) bool {
-	if gjson.GetBytes(body, "input").Exists() {
+	if parseJSONBytesNoCopy(body).Get("input").Exists() {
 		return antigravityresponses.WantsWebSearch(body)
 	}
 	return antigravitychat.WantsWebSearch(body)
@@ -1015,7 +1015,7 @@ func stripAntigravityGoogleSearchTools(request []byte) []byte {
 }
 
 func normalizeAntigravityContentsRoles(request []byte) []byte {
-	contents := gjson.GetBytes(request, "contents")
+	contents := parseJSONBytesNoCopy(request).Get("contents")
 	if !contents.IsArray() {
 		return request
 	}
@@ -1537,7 +1537,7 @@ func rewriteAntigravityConversationText(request []byte) []byte {
 	if !bytes.Contains(request, []byte("You are Codex")) {
 		return request
 	}
-	for contentIndex, content := range gjson.GetBytes(request, "contents").Array() {
+	for contentIndex, content := range parseJSONBytesNoCopy(request).Get("contents").Array() {
 		for partIndex, part := range content.Get("parts").Array() {
 			for _, field := range []string{"text", "functionResponse.response", "function_response.response"} {
 				if field == "text" && part.Get("thought").Bool() {
@@ -1608,7 +1608,7 @@ func obfuscateChatSystemMessages(body []byte, matcher *regexp.Regexp) ([]byte, e
 
 func rewriteChatSystemMessages(body []byte, rewrite func(string) string) ([]byte, error) {
 	var err error
-	for index, message := range gjson.GetBytes(body, "messages").Array() {
+	for index, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		role := message.Get("role").String()
 		if role != "system" && role != "developer" {
 			continue

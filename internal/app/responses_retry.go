@@ -188,7 +188,7 @@ func responsesBodyWithoutInputIndex(body []byte, index int) ([]byte, bool) {
 	if !isMutableJSONObject(body) {
 		return nil, false
 	}
-	input := gjson.GetBytes(body, "input")
+	input := parseJSONBytesNoCopy(body).Get("input")
 	if !input.IsArray() || index < 0 || index >= len(input.Array()) {
 		return nil, false
 	}
@@ -220,7 +220,7 @@ func responsesRetryBodyForMissingStoredInputItem(
 		return nil, "", false
 	}
 	matched := false
-	for _, item := range gjson.GetBytes(plan.TranslatedBody, "input").Array() {
+	for _, item := range parseJSONBytesNoCopy(plan.TranslatedBody).Get("input").Array() {
 		if item.Get("id").String() == id && isNonPortableResponsesReasoning(item) {
 			matched = true
 			break
@@ -271,7 +271,7 @@ func responsesRetryBodyForForeignResource(
 	if !shouldRetryResponsesForeignResource(upstreamProtocol, res) {
 		return nil, "", false
 	}
-	input := gjson.GetBytes(plan.TranslatedBody, "input")
+	input := parseJSONBytesNoCopy(plan.TranslatedBody).Get("input")
 	if !input.IsArray() {
 		return nil, "", false
 	}

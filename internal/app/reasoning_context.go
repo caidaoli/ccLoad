@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -185,9 +184,9 @@ func abridgeReasoningText(text string, limit int) string {
 
 // OpenAI Chat messages and Responses input items.
 func (w *reasoningWalk) responses(body []byte, client protocol.Protocol) {
-	items := gjson.GetBytes(body, "messages")
+	items := parseJSONBytesNoCopy(body).Get("messages")
 	if client == protocol.Codex {
-		items = gjson.GetBytes(body, "input")
+		items = parseJSONBytesNoCopy(body).Get("input")
 	}
 	if value := gjson.GetBytes(body, "instructions"); value.Type == gjson.String {
 		w.add(reasoningEntry{role: "instructions", text: value.String(), instruction: true})
@@ -444,7 +443,7 @@ func (w *reasoningWalk) anthropic(body []byte) {
 	if system := gjson.GetBytes(body, "system"); system.Exists() {
 		w.add(reasoningEntry{role: "system", text: w.anthropicText(system), instruction: true})
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() {
 		w.incomplete = true
 		return
@@ -546,7 +545,7 @@ func (w *reasoningWalk) gemini(body []byte) {
 			w.geminiParts(system.Get("parts"), "system")
 		}
 	}
-	contents := gjson.GetBytes(body, "contents")
+	contents := parseJSONBytesNoCopy(body).Get("contents")
 	if !contents.IsArray() {
 		w.incomplete = true
 		return
@@ -698,7 +697,7 @@ var claudeCodeAuxiliaryPrompts = []string{
 }
 
 func claudeCodeAuxiliaryRequest(body []byte) bool {
-	array := gjson.GetBytes(body, "messages").Array()
+	array := parseJSONBytesNoCopy(body).Get("messages").Array()
 	for _, message := range slices.Backward(array) {
 		switch message.Get("role").String() {
 		case "system":
@@ -755,9 +754,9 @@ func reasoningTurnInput(body []byte, client protocol.Protocol) (user, failed boo
 	case protocol.Gemini:
 		return geminiTurnInput(body)
 	}
-	items := gjson.GetBytes(body, "messages")
+	items := parseJSONBytesNoCopy(body).Get("messages")
 	if client == protocol.Codex {
-		items = gjson.GetBytes(body, "input")
+		items = parseJSONBytesNoCopy(body).Get("input")
 	}
 	if items.Type == gjson.String {
 		return true, false
@@ -795,7 +794,7 @@ func reasoningTurnInput(body []byte, client protocol.Protocol) (user, failed boo
  * @return Whether a tool failure or new constraint requires early reevaluation.
  */
 func anthropicTurnInput(body []byte) (user, failed bool) {
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if messages.Type == gjson.String {
 		return true, false
 	}
@@ -838,7 +837,7 @@ func anthropicTurnInput(body []byte) (user, failed bool) {
  * @return Whether a tool failure or new constraint requires early reevaluation.
  */
 func geminiTurnInput(body []byte) (user, failed bool) {
-	contents := gjson.GetBytes(body, "contents").Array()
+	contents := parseJSONBytesNoCopy(body).Get("contents").Array()
 	if len(contents) == 0 {
 		return false, false
 	}
@@ -956,5 +955,5 @@ func (s *Server) localReasoningTranscript(r *proxyRequestContext) []byte {
 	if err != nil || !local {
 		return nil
 	}
-	return bytes.Clone(replay)
+	return replay
 }

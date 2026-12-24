@@ -199,7 +199,7 @@ func validateAnthropicClaude55Request(body []byte, requestModel string) error {
 					effort = "medium"
 				}
 			}
-			for _, message := range gjson.GetBytes(body, "messages").Array() {
+			for _, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 				if nextEffort := message.Get("output_config.effort"); nextEffort.Type == gjson.String && nextEffort.String() != effort {
 					return &requestValidationError{message: family + " thinking.type=" + thinkingType + " does not support changing per-message effort"}
 				}
@@ -466,7 +466,7 @@ func finalizeAnthropicClaudeCodeMessagesBodyForCaller(
 	}
 	// 新增的顶层键按 sjson 的插入顺序落在对象尾部。
 	originalSystem, originalSystemCacheControl := anthropicSystemTextAndCacheControl(gjson.GetBytes(body, "system"))
-	firstUserText := anthropicFirstUserText(gjson.GetBytes(body, "messages"))
+	firstUserText := anthropicFirstUserText(parseJSONBytesNoCopy(body).Get("messages"))
 	clientVersion := anthropicClientVersion(headers)
 	if cfg != nil && cfg.UsesAnthropicOAuth() {
 		// 模拟请求整组使用已验证基线，不继承下游软件版本。
@@ -501,7 +501,7 @@ func finalizeAnthropicClaudeCodeMessagesBodyForCaller(
 			instructionMessage,
 			anthropicTextMessageRaw("assistant", "Understood. I will follow these instructions."),
 		}
-		messages := append(prefix, anthropicRawArrayItems(gjson.GetBytes(body, "messages"))...)
+		messages := append(prefix, anthropicRawArrayItems(parseJSONBytesNoCopy(body).Get("messages"))...)
 		body = setJSONRaw(body, "messages", "["+strings.Join(messages, ",")+"]")
 		messagePrefixCount = len(prefix)
 	}
@@ -737,7 +737,7 @@ func matchesAnthropicMinimalHaikuHelper(body []byte) bool {
 		return false
 	}
 	maxTokens, ok := jsonIntegerValue(gjson.GetBytes(body, "max_tokens"))
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !ok || maxTokens != 1 || !messages.IsArray() || jsonMemberCount(messages) != 1 {
 		return false
 	}
@@ -759,7 +759,7 @@ func matchesAnthropicStructuredHaikuHelper(body []byte) bool {
 		gjson.GetBytes(body, "stream").Type != gjson.True {
 		return false
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() || jsonMemberCount(messages) != 1 {
 		return false
 	}
@@ -1368,7 +1368,7 @@ func anthropicMimicSessionID(scope string, headers http.Header, body []byte) str
 	if sessionID := anthropicSessionIDFromHeaders(headers); sessionID != "" {
 		return anthropicDeterministicUUIDv4(scope + "\x00session\x00" + sessionID)
 	}
-	return anthropicStableSessionID(scope, anthropicFirstUserText(gjson.GetBytes(body, "messages")))
+	return anthropicStableSessionID(scope, anthropicFirstUserText(parseJSONBytesNoCopy(body).Get("messages")))
 }
 
 func anthropicSessionIDFromHeaders(headers http.Header) string {
@@ -1526,7 +1526,7 @@ func materializeAnthropicTopLevelCacheControl(body []byte) ([]byte, bool) {
 	}
 	path := ""
 	var target gjson.Result
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if messages.IsArray() {
 		items := messages.Array()
 		for index, message := range slices.Backward(items) {
@@ -2050,7 +2050,7 @@ func syncAnthropicOAuthBillingIdentity(body []byte, userAgent string, incoming h
 	if !system.IsArray() {
 		return body
 	}
-	firstUserText := anthropicFirstUserText(gjson.GetBytes(body, "messages"))
+	firstUserText := anthropicFirstUserText(parseJSONBytesNoCopy(body).Get("messages"))
 	blocks := system.Array()
 	hasBilling := false
 	for index, block := range blocks {
@@ -2807,7 +2807,7 @@ func applyAnthropicFirstPartyMessagesProfile(req *http.Request, body []byte, inc
 	if callerWire.nativeClaudeCode {
 		tokens = append(tokens, "prompt-caching-scope-2026-01-05")
 		if !cliproxyutil.IsClaudeLegacySystemReminderModel(modelName) &&
-			(progress || slices.ContainsFunc(gjson.GetBytes(body, "messages").Array(), func(message gjson.Result) bool {
+			(progress || slices.ContainsFunc(parseJSONBytesNoCopy(body).Get("messages").Array(), func(message gjson.Result) bool {
 				return message.Get("clear_at").Exists()
 			})) {
 			tokens = append(tokens, "mid-conversation-system-clear-at-2026-08-21")
@@ -3028,7 +3028,7 @@ func anthropicClaudeCodeMimicBetas(body []byte, oauth bool) string {
 			betas = append(betas, "prompt-caching-scope-2026-01-05")
 		}
 		if !cliproxyutil.IsClaudeLegacySystemReminderModel(modelName) {
-			for _, message := range gjson.GetBytes(body, "messages").Array() {
+			for _, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 				if strings.EqualFold(strings.TrimSpace(jsonStringValue(message.Get("role"))), "system") {
 					betas = append(betas, "mid-conversation-system-2026-04-07")
 					break
@@ -3165,7 +3165,7 @@ func anthropicThinkingAllowsPreservedBinding(body []byte) bool {
  * @return 有签名历史时补 adaptive/drop_block 的正文，否则原样返回。
  */
 func applyAnthropicPreservedThinkingBinding(body []byte) []byte {
-	for _, message := range gjson.GetBytes(body, "messages").Array() {
+	for _, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		if jsonStringValue(message.Get("role")) != "assistant" {
 			continue
 		}
@@ -3198,7 +3198,7 @@ func anthropicRequestUsesPerTurnTiming(body []byte, modelName string) bool {
 	if gjson.GetBytes(body, "output_config.timing").Exists() {
 		return true
 	}
-	for _, message := range gjson.GetBytes(body, "messages").Array() {
+	for _, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		if message.Get("output_config.timing").Exists() {
 			return true
 		}

@@ -189,37 +189,31 @@ foundStart:
 }
 
 func extractAnthropicUserID(body []byte) string {
-	if len(body) == 0 {
-		return ""
-	}
-	var payload struct {
-		Metadata struct {
-			UserID string `json:"user_id"`
-		} `json:"metadata"`
-	}
-	if err := sonic.Unmarshal(body, &payload); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(payload.Metadata.UserID)
+	return jsonOwnedTrimmedString(body, "metadata.user_id")
 }
 
 /**
  * @brief 读取请求体顶层的 prompt_cache_key
  * @param body 上游请求体
- * @return 去除首尾空白的缓存键；缺失或正文无效时为空
- * @details 结果会写入请求头并存活到响应结束，须独立于 sonic 解码时的整份正文副本。
+ * @return 去除首尾空白的缓存键；缺失或不是字符串时为空
  */
 func readCodexPromptCacheKey(body []byte) string {
-	if len(body) == 0 {
+	return jsonOwnedTrimmedString(body, "prompt_cache_key")
+}
+
+/**
+ * @brief 读取正文中的单个字符串字段，不解码其余内容
+ * @param body JSON 正文
+ * @param path gjson 路径
+ * @return 去除首尾空白的独立副本；缺失或不是字符串时为空
+ * @details 结果会写入请求头或会话缓存，存活时间长于正文，不能引用正文内存。
+ */
+func jsonOwnedTrimmedString(body []byte, path string) string {
+	value := parseJSONBytesNoCopy(body).Get(path)
+	if value.Type != gjson.String {
 		return ""
 	}
-	var payload struct {
-		PromptCacheKey string `json:"prompt_cache_key"`
-	}
-	if err := sonic.Unmarshal(body, &payload); err != nil {
-		return ""
-	}
-	return strings.Clone(strings.TrimSpace(payload.PromptCacheKey))
+	return strings.Clone(strings.TrimSpace(value.Str))
 }
 
 func startCodexSessionCleanup() {

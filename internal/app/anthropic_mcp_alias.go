@@ -136,7 +136,7 @@ func aliasAnthropicMCPToolNames(body []byte, secret string) ([]byte, anthropicMC
 		edits = appendAnthropicToolNameEdit(edits, "tool_choice.name", toolChoice.Get("name"), rename)
 	}
 	messageIndex := -1
-	gjson.GetBytes(body, "messages").ForEach(func(_, message gjson.Result) bool {
+	parseJSONBytesNoCopy(body).Get("messages").ForEach(func(_, message gjson.Result) bool {
 		messageIndex++
 		edits = appendAnthropicToolBlocksEdits(edits,
 			"messages."+strconv.Itoa(messageIndex)+".content", message.Get("content"), rename)

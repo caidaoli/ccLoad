@@ -98,7 +98,7 @@ func (c *codeBuddyCommaCache) remember(key [32]byte) {
  */
 func codeBuddyCommaKey(cfg *model.Config, target *url.URL, body []byte) [32]byte {
 	var systems []json.RawMessage
-	for _, message := range gjson.GetBytes(body, "messages").Array() {
+	for _, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		if message.Get("role").String() == "system" {
 			systems = append(systems, json.RawMessage(message.Raw))
 		}
@@ -115,7 +115,7 @@ func codeBuddyCommaKey(cfg *model.Config, target *url.URL, body []byte) [32]byte
  */
 func pauseCodeBuddyIdentity(body []byte) ([]byte, bool) {
 	changed := false
-	for i, message := range gjson.GetBytes(body, "messages").Array() {
+	for i, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		role := message.Get("role").String()
 		if role != "system" && role != "assistant" {
 			continue

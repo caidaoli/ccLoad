@@ -234,7 +234,7 @@ func prepareVertexRequestBody(body []byte, client protocol.Protocol) []byte {
 // user, model."). Same rule as CLIProxyAPI ConvertGeminiRequestToGemini: a
 // functionResponse turn is user, any other turn alternates starting from user.
 func normalizeVertexContentRoles(body []byte) []byte {
-	contents := gjson.GetBytes(body, "contents")
+	contents := parseJSONBytesNoCopy(body).Get("contents")
 	if !contents.IsArray() {
 		return body
 	}
@@ -267,7 +267,7 @@ func normalizeVertexContentRoles(body []byte) []byte {
  * @return 移除 functionCall.id 和 functionResponse.id 后的正文。
  */
 func stripVertexOpenAIToolCallIDs(body []byte) []byte {
-	contents := gjson.GetBytes(body, "contents")
+	contents := parseJSONBytesNoCopy(body).Get("contents")
 	if !contents.IsArray() {
 		return body
 	}

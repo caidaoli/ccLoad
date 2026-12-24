@@ -265,7 +265,7 @@ func anthropicToolDeclarations(body []byte) []anthropicToolDeclaration {
 			declarations = append(declarations, anthropicToolDeclaration{"tools." + strconv.Itoa(i), tool})
 		}
 	}
-	if messages := gjson.GetBytes(body, "messages"); messages.IsArray() {
+	if messages := parseJSONBytesNoCopy(body).Get("messages"); messages.IsArray() {
 		for i, message := range messages.Array() {
 			content := message.Get("content")
 			if !content.IsArray() {
@@ -354,7 +354,7 @@ func validateAnthropicLegacySystemMessages(body []byte) error {
 	if !cliproxyutil.IsClaudeLegacySystemReminderModel(modelName) {
 		return nil
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() {
 		return nil
 	}
@@ -503,7 +503,7 @@ func sanitizeAnthropicBodyForBetaTokens(body []byte, betaHeader string) []byte {
 		}
 	}
 	// 2.1.283 起消息级 output_config 由 per-turn-control 承载；旧 beta 名保留给旧客户端。
-	for index, message := range gjson.GetBytes(body, "messages").Array() {
+	for index, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		if !message.Get("output_config").Exists() {
 			continue
 		}
@@ -586,7 +586,7 @@ func ensureAnthropicSystemCacheControl(body []byte) []byte {
 }
 
 func ensureAnthropicMessageCacheControl(body []byte) []byte {
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseJSONBytesNoCopy(body).Get("messages")
 	if !messages.IsArray() {
 		return body
 	}

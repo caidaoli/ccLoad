@@ -219,7 +219,7 @@ func (r *antigravityReplay) restore(body []byte) []byte {
 		return body
 	}
 	if r.protocol == protocol.Anthropic {
-		for i, message := range gjson.GetBytes(body, "messages").Array() {
+		for i, message := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 			if message.Get("role").String() != "assistant" {
 				continue
 			}
@@ -234,7 +234,7 @@ func (r *antigravityReplay) restore(body []byte) []byte {
 		}
 		return body
 	}
-	items := gjson.GetBytes(body, "input")
+	items := parseJSONBytesNoCopy(body).Get("input")
 	if !items.IsArray() {
 		return body
 	}

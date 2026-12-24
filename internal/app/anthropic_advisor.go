@@ -216,7 +216,7 @@ func (a *anthropicAdvisorAttempt) stripForeign(body []byte) []byte {
 	if !mayContainAdvisor(body) {
 		return body
 	}
-	messages := gjson.GetBytes(body, "messages").Array()
+	messages := parseJSONBytesNoCopy(body).Get("messages").Array()
 	ordinary := make(map[string]bool)
 	for _, msg := range messages {
 		for _, block := range msg.Get("content").Array() {
@@ -276,7 +276,7 @@ func (a *anthropicAdvisorAttempt) sent(body []byte) {
 	if !mayContainAdvisor(body) {
 		return
 	}
-	for _, msg := range gjson.GetBytes(body, "messages").Array() {
+	for _, msg := range parseJSONBytesNoCopy(body).Get("messages").Array() {
 		for _, block := range msg.Get("content").Array() {
 			if id := advisorBlockID(block); id != "" {
 				a.pending = append(a.pending, id)

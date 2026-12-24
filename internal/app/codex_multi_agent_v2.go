@@ -81,7 +81,7 @@ func rewriteCodexMultiAgentV2Input(headers http.Header, payload []byte) []byte {
 	if !codexMultiAgentV2Enabled(headers) {
 		return payload
 	}
-	input := gjson.GetBytes(payload, "input")
+	input := parseJSONBytesNoCopy(payload).Get("input")
 	if !input.IsArray() {
 		return payload
 	}
@@ -105,7 +105,7 @@ func rewriteCodexMultiAgentV2Input(headers http.Header, payload []byte) []byte {
 }
 
 func rewriteCodexAgentMessageContent(payload []byte) []byte {
-	input := gjson.GetBytes(payload, "input")
+	input := parseJSONBytesNoCopy(payload).Get("input")
 	if !input.IsArray() {
 		return payload
 	}
@@ -200,7 +200,7 @@ func codexCollaborationMessageToolPaths(payload []byte) []string {
 func codexToolPathsByNames(payload []byte, names map[string]struct{}) []string {
 	paths := make([]string, 0, len(names))
 	collectCodexToolPaths(gjson.GetBytes(payload, "tools"), "tools", &paths, names)
-	input := gjson.GetBytes(payload, "input")
+	input := parseJSONBytesNoCopy(payload).Get("input")
 	if input.IsArray() {
 		for index, item := range input.Array() {
 			if strings.TrimSpace(item.Get("type").String()) == "additional_tools" {
