@@ -22,6 +22,7 @@ FROM base AS deps
 ENV GOPROXY=https://proxy.golang.org,direct
 
 COPY go.mod go.sum ./
+COPY third_party/gjson/go.mod third_party/gjson/
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
