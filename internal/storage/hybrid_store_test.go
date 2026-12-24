@@ -1149,6 +1149,68 @@ func TestHybridStore_ChannelManagementCASMarksDirtyOnlyOnSuccess(t *testing.T) {
 }
 
 /**
+ * @brief 验证成功请求反复清除冷却时，只有确实存在冷却才安排主库同步
+ * @param t 测试上下文
+ */
+func TestHybridStore_ResetCooldownSyncsOnlyWhenCleared(t *testing.T) {
+	t.Parallel()
+	primary := createTestSQLiteStore(t)
+	sqlite := createTestSQLiteStore(t)
+	hybrid := NewHybridStore(sqlite, primary)
+	t.Cleanup(func() { _ = hybrid.Close() })
+	ctx := context.Background()
+
+	created, err := hybrid.CreateConfig(ctx, &model.Config{
+		Name: "cooldown-reset", URLs: model.ChannelURLs{{URL: "https://api.example.com"}}, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hybrid.CreateAPIKeysBatch(ctx, []*model.APIKey{{ChannelID: created.ID, KeyIndex: 0, APIKey: "test-key"}}); err != nil {
+		t.Fatal(err)
+	}
+	pending := func() int64 { return int64(hybrid.RuntimeMetrics().PrimarySyncPending) }
+	until := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name   string
+		set    func() error
+		reset  func() (bool, error)
+		cooled func() bool ///< 主库中是否存在该冷却。
+	}{
+		{"channel", func() error { return hybrid.SetChannelCooldown(ctx, created.ID, until) },
+			func() (bool, error) { return hybrid.ResetChannelCooldown(ctx, created.ID) },
+			func() bool { all, err := primary.GetAllChannelCooldowns(ctx); return err == nil && len(all) == 1 }},
+		{"key", func() error { return hybrid.SetKeyCooldown(ctx, created.ID, 0, until) },
+			func() (bool, error) { return hybrid.ResetKeyCooldown(ctx, created.ID, 0) },
+			func() bool { all, err := primary.GetAllKeyCooldowns(ctx); return err == nil && len(all) == 1 }},
+		{"model", func() error { return hybrid.SetModelCooldown(ctx, created.ID, "gpt-4o", until) },
+			func() (bool, error) { return hybrid.ResetModelCooldown(ctx, created.ID, "gpt-4o") },
+			func() bool { all, err := primary.GetAllModelCooldowns(ctx); return err == nil && len(all) == 1 }},
+	} {
+		if err := tc.set(); err != nil {
+			t.Fatalf("%s: set: %v", tc.name, err)
+		}
+		waitForCondition(t, 3*time.Second, func() bool { return tc.cooled() && pending() == 0 })
+
+		if cleared, err := tc.reset(); err != nil || !cleared {
+			t.Fatalf("%s: first reset = (%v, %v), want (true, nil)", tc.name, cleared, err)
+		}
+		waitForCondition(t, 3*time.Second, func() bool { return !tc.cooled() && pending() == 0 })
+
+		release := blockPrimarySync(t, hybrid)
+		before := pending()
+		if cleared, err := tc.reset(); err != nil || cleared {
+			t.Fatalf("%s: repeated reset = (%v, %v), want (false, nil)", tc.name, cleared, err)
+		}
+		if after := pending(); after != before {
+			t.Fatalf("%s: repeated reset queued a primary sync: pending %d -> %d", tc.name, before, after)
+		}
+		close(release)
+		waitForCondition(t, 3*time.Second, func() bool { return pending() == 0 })
+	}
+}
+
+/**
  * @brief 验证日志展示元数据随真实日志独立复制到混合模式主库
  * @param t 测试上下文
  */

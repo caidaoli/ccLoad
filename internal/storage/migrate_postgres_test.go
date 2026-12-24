@@ -1002,7 +1002,7 @@ func TestPostgres(t *testing.T) {
 			if _, err := store.GetAllChannelCooldowns(ctx); err != nil {
 				t.Fatalf("GetAllChannelCooldowns: %v", err)
 			}
-			if err := store.ResetChannelCooldown(ctx, ch.ID); err != nil {
+			if _, err := store.ResetChannelCooldown(ctx, ch.ID); err != nil {
 				t.Fatalf("ResetChannelCooldown: %v", err)
 			}
 
@@ -1025,7 +1025,7 @@ func TestPostgres(t *testing.T) {
 			if err := sqlStore.ClearAllKeyCooldowns(ctx, ch.ID); err != nil {
 				t.Fatalf("ClearAllKeyCooldowns: %v", err)
 			}
-			if err := store.ResetKeyCooldown(ctx, ch.ID, 0); err != nil {
+			if _, err := store.ResetKeyCooldown(ctx, ch.ID, 0); err != nil {
 				t.Fatalf("ResetKeyCooldown: %v", err)
 			}
 
@@ -1035,7 +1035,7 @@ func TestPostgres(t *testing.T) {
 			if _, err := store.GetAllModelCooldowns(ctx); err != nil {
 				t.Fatalf("GetAllModelCooldowns: %v", err)
 			}
-			if err := store.ResetModelCooldown(ctx, ch.ID, "gpt-4o"); err != nil {
+			if _, err := store.ResetModelCooldown(ctx, ch.ID, "gpt-4o"); err != nil {
 				t.Fatalf("ResetModelCooldown: %v", err)
 			}
 			if err := store.ResetAllCooldowns(ctx, ch.ID); err != nil {

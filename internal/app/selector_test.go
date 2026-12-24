@@ -870,7 +870,7 @@ func TestSelectRouteCandidates_CacheKeepsCooledEnabledChannelAfterCooldownClears
 		t.Fatalf("warm channel cache: %v", err)
 	}
 
-	if err := store.ResetChannelCooldown(ctx, target.ID); err != nil {
+	if _, err := store.ResetChannelCooldown(ctx, target.ID); err != nil {
 		t.Fatalf("reset target cooldown: %v", err)
 	}
 	server.invalidateChannelRelatedCache(target.ID)

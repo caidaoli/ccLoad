@@ -84,7 +84,7 @@ func (s *Server) commitQoderCredential(ctx context.Context, credential *qoderaut
 		if !updated {
 			return nil, false, errors.New("qoder credential changed concurrently; retry authorization")
 		}
-		if err := s.store.ResetChannelCooldown(ctx, existing.ID); err != nil {
+		if _, err := s.store.ResetChannelCooldown(ctx, existing.ID); err != nil {
 			return nil, false, err
 		}
 		cfg, err = s.store.UpdateChannelEnabled(ctx, existing.ID, true)

@@ -638,13 +638,20 @@ func (h *HybridStore) BumpChannelCooldown(ctx context.Context, channelID int64, 
 	return duration, nil
 }
 
-func (h *HybridStore) ResetChannelCooldown(ctx context.Context, channelID int64) error {
-	if err := h.sqlite.ResetChannelCooldown(ctx, channelID); err != nil {
-		return err
+/**
+ * @brief 清除渠道冷却，没有冷却记录时不写入。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @return 实际清除了冷却时为 true，本来没有冷却时为 false。
+ * @return 数据库操作失败时返回错误。
+ * @note 每次请求成功都会调用。只有冷却确实清除时才安排主库同步，避免反复复制整个渠道。
+ */
+func (h *HybridStore) ResetChannelCooldown(ctx context.Context, channelID int64) (bool, error) {
+	cleared, err := h.sqlite.ResetChannelCooldown(ctx, channelID)
+	if cleared {
+		h.markChannelDirty(channelID, false)
 	}
-
-	h.markChannelDirty(channelID, false)
-	return nil
+	return cleared, err
 }
 
 func (h *HybridStore) ResetAllCooldowns(ctx context.Context, channelID int64) error {
@@ -700,13 +707,21 @@ func (h *HybridStore) BumpKeyCooldown(ctx context.Context, channelID int64, keyI
 	return duration, nil
 }
 
-func (h *HybridStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyIndex int) error {
-	if err := h.sqlite.ResetKeyCooldown(ctx, channelID, keyIndex); err != nil {
-		return err
+/**
+ * @brief 清除 Key 冷却，没有冷却记录时不写入。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @param keyIndex 渠道内的 Key 序号。
+ * @return 实际清除了冷却时为 true，本来没有冷却时为 false。
+ * @return 数据库操作失败时返回错误。
+ * @note 每次请求成功都会调用。只有冷却确实清除时才安排主库同步，避免反复复制整个渠道。
+ */
+func (h *HybridStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyIndex int) (bool, error) {
+	cleared, err := h.sqlite.ResetKeyCooldown(ctx, channelID, keyIndex)
+	if cleared {
+		h.markChannelDirty(channelID, false)
 	}
-
-	h.markChannelDirty(channelID, false)
-	return nil
+	return cleared, err
 }
 
 func (h *HybridStore) SetKeyCooldown(ctx context.Context, channelID int64, keyIndex int, until time.Time) error {
@@ -763,13 +778,21 @@ func (h *HybridStore) ExtendModelCooldowns(ctx context.Context, channelID int64,
 	return nil
 }
 
-func (h *HybridStore) ResetModelCooldown(ctx context.Context, channelID int64, model string) error {
-	if err := h.sqlite.ResetModelCooldown(ctx, channelID, model); err != nil {
-		return err
+/**
+ * @brief 清除模型冷却，没有冷却记录时不写入。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @param model 模型冷却键。
+ * @return 实际清除了冷却时为 true，本来没有冷却时为 false。
+ * @return 数据库操作失败时返回错误；模型名称无效时也返回错误。
+ * @note 每次请求成功都会调用。只有冷却确实清除时才安排主库同步，避免反复复制整个渠道。
+ */
+func (h *HybridStore) ResetModelCooldown(ctx context.Context, channelID int64, model string) (bool, error) {
+	cleared, err := h.sqlite.ResetModelCooldown(ctx, channelID, model)
+	if cleared {
+		h.markChannelDirty(channelID, false)
 	}
-
-	h.markChannelDirty(channelID, false)
-	return nil
+	return cleared, err
 }
 
 // === Log Management ===

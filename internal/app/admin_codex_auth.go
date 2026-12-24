@@ -744,7 +744,7 @@ func reactivateReauthorizedChannel(ctx context.Context, store storage.Store, cha
 			return nil, fmt.Errorf("apply login proxy after reauthorization: %w", err)
 		}
 	}
-	if err := store.ResetChannelCooldown(ctx, channelID); err != nil {
+	if _, err := store.ResetChannelCooldown(ctx, channelID); err != nil {
 		return nil, fmt.Errorf("clear channel cooldown after reauthorization: %w", err)
 	}
 	return store.UpdateChannelEnabled(ctx, channelID, true)

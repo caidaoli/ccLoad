@@ -7218,7 +7218,7 @@ func TestNativeCodexWebsocketPriorityKeyFailbackReplaysBetweenTurns(t *testing.T
 			keyAHandshakes.Load(), keyBHandshakes.Load())
 	}
 
-	if err := env.store.ResetKeyCooldown(context.Background(), 1, 0); err != nil {
+	if _, err := env.store.ResetKeyCooldown(context.Background(), 1, 0); err != nil {
 		t.Fatalf("recover websocket key A: %v", err)
 	}
 	env.server.invalidateChannelRelatedCache(1)

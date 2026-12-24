@@ -734,7 +734,8 @@ func (m *Manager) allConfiguredModelsCooldownUntil(ctx context.Context, in Error
  */
 func (m *Manager) ClearChannelCooldown(ctx context.Context, channelID int64, recoveredAt time.Time) error {
 	m.markRecovered(recoveryTarget{channelID: channelID, scope: recoveryScopeChannel}, recoveredAt)
-	return m.store.ResetChannelCooldown(ctx, channelID)
+	_, err := m.store.ResetChannelCooldown(ctx, channelID)
+	return err
 }
 
 /**
@@ -758,7 +759,8 @@ func (m *Manager) ClearAllCooldowns(ctx context.Context, channelID int64) error 
  */
 func (m *Manager) ClearKeyCooldown(ctx context.Context, channelID int64, keyIndex int, recoveredAt time.Time) error {
 	m.markRecovered(recoveryTarget{channelID: channelID, scope: recoveryScopeKey, keyIndex: keyIndex}, recoveredAt)
-	return m.store.ResetKeyCooldown(ctx, channelID, keyIndex)
+	_, err := m.store.ResetKeyCooldown(ctx, channelID, keyIndex)
+	return err
 }
 
 /**
@@ -771,5 +773,6 @@ func (m *Manager) ClearKeyCooldown(ctx context.Context, channelID int64, keyInde
  */
 func (m *Manager) ClearModelCooldown(ctx context.Context, channelID int64, model string, recoveredAt time.Time) error {
 	m.markRecovered(recoveryTarget{channelID: channelID, scope: recoveryScopeModel, model: model}, recoveredAt)
-	return m.store.ResetModelCooldown(ctx, channelID, model)
+	_, err := m.store.ResetModelCooldown(ctx, channelID, model)
+	return err
 }

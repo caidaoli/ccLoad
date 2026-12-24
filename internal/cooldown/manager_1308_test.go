@@ -97,7 +97,7 @@ func TestHandleError_1308Error(t *testing.T) {
 	t.Run("1308错误-无效时间格式冷却一分钟", func(t *testing.T) {
 		// 每个子测试必须独立，避免前一个用例的 Key 冷却触发“全 Key 冷却”升级。
 		for keyIndex := range 2 {
-			if err := store.ResetKeyCooldown(ctx, cfg.ID, keyIndex); err != nil {
+			if _, err := store.ResetKeyCooldown(ctx, cfg.ID, keyIndex); err != nil {
 				t.Fatalf("Failed to reset key cooldown: %v", err)
 			}
 		}
@@ -215,7 +215,7 @@ func TestHandleError_1308Error(t *testing.T) {
 
 	t.Run("code字段格式的1308错误-应该正确识别和冷却", func(t *testing.T) {
 		// 重置Key冷却状态
-		if err := store.ResetKeyCooldown(ctx, cfg.ID, 0); err != nil {
+		if _, err := store.ResetKeyCooldown(ctx, cfg.ID, 0); err != nil {
 			t.Fatalf("Failed to reset key cooldown: %v", err)
 		}
 

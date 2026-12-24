@@ -309,7 +309,7 @@ func TestAdminChannelsAccioQuotaWindow(t *testing.T) {
 	if confirmed, err := store.ConfirmAccioQuotaWindow(ctx, channel.ID, credential, name, provisional, resetAt); err != nil || !confirmed {
 		t.Fatalf("confirm=(%v, %v)", confirmed, err)
 	}
-	if err := store.ResetChannelCooldown(ctx, channel.ID); err != nil {
+	if _, err := store.ResetChannelCooldown(ctx, channel.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, scenario := range []struct {

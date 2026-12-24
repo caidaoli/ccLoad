@@ -137,20 +137,25 @@ func (s *SQLStore) applyChannelCooldown(ctx context.Context, channelID int64, au
 	return nextDuration, nil
 }
 
-// ResetChannelCooldown 重置渠道冷却状态
-// 优化：仅更新实际处于冷却中的记录，避免无谓的写入
-func (s *SQLStore) ResetChannelCooldown(ctx context.Context, channelID int64) error {
-	_, err := s.ExecContext(ctx, `
+/**
+ * @brief 清除渠道冷却，没有冷却记录时不写入。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @return 实际清除了冷却时为 true，本来没有冷却时为 false。
+ * @return 数据库操作失败时返回错误。
+ */
+func (s *SQLStore) ResetChannelCooldown(ctx context.Context, channelID int64) (bool, error) {
+	result, err := s.ExecContext(ctx, `
 		UPDATE channels
 		SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 		WHERE id = ? AND cooldown_until > 0
 	`, timeToUnix(time.Now()), channelID)
 
 	if err != nil {
-		return fmt.Errorf("reset channel cooldown: %w", err)
+		return false, fmt.Errorf("reset channel cooldown: %w", err)
 	}
-
-	return nil
+	affected, err := result.RowsAffected()
+	return affected > 0, err
 }
 
 // ResetAllCooldowns 原子清除指定渠道的渠道、Key 和模型冷却状态。
@@ -471,19 +476,28 @@ func (s *SQLStore) modelCooldownUpsertSQL() string {
 	return query
 }
 
-// ResetModelCooldown 清除指定渠道模型的冷却状态。
-func (s *SQLStore) ResetModelCooldown(ctx context.Context, channelID int64, model string) error {
+/**
+ * @brief 清除模型冷却，没有冷却记录时不写入。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @param model 模型冷却键。
+ * @return 实际清除了冷却时为 true，本来没有冷却时为 false。
+ * @return 数据库操作失败时返回错误；模型名称无效时也返回错误。
+ */
+func (s *SQLStore) ResetModelCooldown(ctx context.Context, channelID int64, model string) (bool, error) {
 	model, err := normalizeCooldownModel(model)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := s.ExecContext(ctx, `
+	result, err := s.ExecContext(ctx, `
 		DELETE FROM channel_model_cooldowns
 		WHERE channel_id = ? AND model = ?
-	`, channelID, model); err != nil {
-		return fmt.Errorf("reset model cooldown: %w", err)
+	`, channelID, model)
+	if err != nil {
+		return false, fmt.Errorf("reset model cooldown: %w", err)
 	}
-	return nil
+	affected, err := result.RowsAffected()
+	return affected > 0, err
 }
 
 // ==================== Key级别冷却机制（操作 api_keys 表内联字段）====================
@@ -617,16 +631,25 @@ func (s *SQLStore) SetKeyCooldown(ctx context.Context, configID int64, keyIndex 
 	return err
 }
 
-// ResetKeyCooldown 重置指定Key的冷却状态（操作 api_keys 表）
-// 优化：仅更新实际处于冷却中的记录，避免无谓的写入
-func (s *SQLStore) ResetKeyCooldown(ctx context.Context, configID int64, keyIndex int) error {
-	_, err := s.ExecContext(ctx, `
+/**
+ * @brief 清除 Key 冷却，没有冷却记录时不写入。
+ * @param ctx 存储操作上下文。
+ * @param channelID 目标渠道 ID。
+ * @param keyIndex 渠道内的 Key 序号。
+ * @return 实际清除了冷却时为 true，本来没有冷却时为 false。
+ * @return 数据库操作失败时返回错误。
+ */
+func (s *SQLStore) ResetKeyCooldown(ctx context.Context, channelID int64, keyIndex int) (bool, error) {
+	result, err := s.ExecContext(ctx, `
 		UPDATE api_keys
 		SET cooldown_until = 0, cooldown_duration_ms = 0, updated_at = ?
 		WHERE channel_id = ? AND key_index = ? AND cooldown_until > 0
-	`, timeToUnix(time.Now()), configID, keyIndex)
-
-	return err
+	`, timeToUnix(time.Now()), channelID, keyIndex)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
 }
 
 // ClearAllKeyCooldowns 清理渠道的所有Key冷却数据（操作 api_keys 表）

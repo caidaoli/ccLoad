@@ -260,7 +260,7 @@ func TestProxy_SameChannelModelVariantsRotateAndSkipCooldown(t *testing.T) {
 	for range 2 {
 		request()
 	}
-	if err := env.store.ResetModelCooldown(context.Background(), configs[0].ID, "upstream-a"); err != nil {
+	if _, err := env.store.ResetModelCooldown(context.Background(), configs[0].ID, "upstream-a"); err != nil {
 		t.Fatal(err)
 	}
 	env.server.invalidateCooldownCache()
@@ -11730,11 +11730,11 @@ func TestProxy_RetryOtherKeysSessionAffinity(t *testing.T) {
 	}
 	resetRelay := func() {
 		for keyIndex := range 2 {
-			if err := env.store.ResetKeyCooldown(context.Background(), 1, keyIndex); err != nil {
+			if _, err := env.store.ResetKeyCooldown(context.Background(), 1, keyIndex); err != nil {
 				t.Fatalf("reset relay key %d: %v", keyIndex, err)
 			}
 		}
-		if err := env.store.ResetChannelCooldown(context.Background(), 1); err != nil {
+		if _, err := env.store.ResetChannelCooldown(context.Background(), 1); err != nil {
 			t.Fatalf("reset relay channel: %v", err)
 		}
 		env.server.invalidateChannelRelatedCache(1)
@@ -11772,7 +11772,7 @@ func TestProxy_RetryOtherKeysSessionAffinity(t *testing.T) {
 
 	// Once A recovers, sequential selection must fail back to it instead of
 	// pinning the last successful Key B.
-	if err := env.store.ResetKeyCooldown(context.Background(), 1, 0); err != nil {
+	if _, err := env.store.ResetKeyCooldown(context.Background(), 1, 0); err != nil {
 		t.Fatalf("recover relay key A: %v", err)
 	}
 	env.server.invalidateChannelRelatedCache(1)
@@ -15518,7 +15518,7 @@ func TestProxy_TerminalRateLimitPoolRetryAfter(t *testing.T) {
 					if err != nil || !confirmed {
 						t.Fatalf("Accio quota window: confirmed=%v, err=%v", confirmed, err)
 					}
-					if err := env.store.ResetChannelCooldown(ctx, 2); err != nil {
+					if _, err := env.store.ResetChannelCooldown(ctx, 2); err != nil {
 						t.Fatal(err)
 					}
 				case "already cooled model key and channel", "candidate recovered during request":

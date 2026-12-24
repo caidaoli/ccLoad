@@ -145,7 +145,7 @@ func TestHandleError_ChannelLevelError(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// 先重置冷却
-			_ = store.ResetChannelCooldown(ctx, cfg.ID)
+			_, _ = store.ResetChannelCooldown(ctx, cfg.ID)
 
 			action := manager.HandleError(ctx, ErrorInput{
 				ChannelID:      cfg.ID,
@@ -934,7 +934,7 @@ func TestHandleError_NetworkError(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// 重置冷却
-			_ = store.ResetChannelCooldown(ctx, cfg.ID)
+			_, _ = store.ResetChannelCooldown(ctx, cfg.ID)
 
 			action := manager.HandleError(ctx, ErrorInput{
 				ChannelID:      cfg.ID,
@@ -1164,9 +1164,9 @@ func TestHandleError_RateLimitClassification(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// 重置冷却状态
-			_ = store.ResetChannelCooldown(ctx, cfg.ID)
+			_, _ = store.ResetChannelCooldown(ctx, cfg.ID)
 			for i := range 3 {
-				_ = store.ResetKeyCooldown(ctx, cfg.ID, i)
+				_, _ = store.ResetKeyCooldown(ctx, cfg.ID, i)
 			}
 
 			before := time.Now()

@@ -81,7 +81,7 @@ func TestCooldown_ChannelCooldown(t *testing.T) {
 	}
 
 	// ResetChannelCooldown：重置冷却
-	if err := store.ResetChannelCooldown(ctx, channelID); err != nil {
+	if _, err := store.ResetChannelCooldown(ctx, channelID); err != nil {
 		t.Fatalf("reset channel cooldown: %v", err)
 	}
 	cooldowns, err = store.GetAllChannelCooldowns(ctx)
@@ -249,7 +249,7 @@ func TestCooldown_AccioQuotaWindowRejectsStaleResults(t *testing.T) {
 	if err != nil || !probe {
 		t.Fatalf("begin reauthorized round=(%v, %v, %v)", newUntil, probe, err)
 	}
-	if err := store.ResetModelCooldown(ctx, channel.ID, "first"); err != nil {
+	if _, err := store.ResetModelCooldown(ctx, channel.ID, "first"); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := store.ConfirmAccioQuotaWindow(ctx, channel.ID, newCredential, "first", newUntil, resetAt); err != nil || ok {
@@ -378,7 +378,7 @@ func TestCooldown_KeyCooldown(t *testing.T) {
 	}
 
 	// ResetKeyCooldown：重置单个 key 冷却
-	if err := store.ResetKeyCooldown(ctx, channelID, 0); err != nil {
+	if _, err := store.ResetKeyCooldown(ctx, channelID, 0); err != nil {
 		t.Fatalf("reset key cooldown: %v", err)
 	}
 	allKeyCooldowns, err = store.GetAllKeyCooldowns(ctx)
@@ -421,7 +421,7 @@ func TestCooldown_ModelCooldown(t *testing.T) {
 		t.Fatalf("second model cooldown duration=%v, want %v", duration, 4*time.Minute)
 	}
 
-	if err := store.ResetModelCooldown(ctx, channelID, "upstream-model-a"); err != nil {
+	if _, err := store.ResetModelCooldown(ctx, channelID, "upstream-model-a"); err != nil {
 		t.Fatalf("reset bumped model cooldown: %v", err)
 	}
 	duration, err = store.BumpModelCooldown(ctx, channelID, "upstream-model-a", now.Add(8*time.Minute), 502)
@@ -431,7 +431,7 @@ func TestCooldown_ModelCooldown(t *testing.T) {
 	if duration != 2*time.Minute {
 		t.Fatalf("reset model cooldown duration=%v, want %v", duration, 2*time.Minute)
 	}
-	if err := store.ResetModelCooldown(ctx, channelID, "upstream-model-a"); err != nil {
+	if _, err := store.ResetModelCooldown(ctx, channelID, "upstream-model-a"); err != nil {
 		t.Fatalf("reset model cooldown before fixed deadline: %v", err)
 	}
 	until := time.Now().Add(10 * time.Minute)
@@ -451,7 +451,7 @@ func TestCooldown_ModelCooldown(t *testing.T) {
 		t.Fatalf("model cooldown until=%v, want %v", got, until)
 	}
 
-	if err := store.ResetModelCooldown(ctx, channelID, "upstream-model-a"); err != nil {
+	if _, err := store.ResetModelCooldown(ctx, channelID, "upstream-model-a"); err != nil {
 		t.Fatalf("reset model cooldown: %v", err)
 	}
 	cooldowns, err = store.GetAllModelCooldowns(ctx)
