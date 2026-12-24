@@ -1122,20 +1122,31 @@ func TestCachedBirthdayReachesAgeThreshold(t *testing.T) {
 }
 
 /**
- * @brief 已检查的正文和输入项必须按新学到的密钥重新判断，改写结果不得覆盖调用方的原始切片。
+ * @brief 已检查的正文和各协议消息项必须按新学到的密钥重新判断，改写结果不得覆盖调用方的原始切片。
  * @param t 测试上下文。
  */
 func TestMaskJSONRechecksLearnedValues(t *testing.T) {
+	for _, history := range []string{"input", "messages", "contents"} {
+		t.Run(history, func(t *testing.T) { checkLearnedValues(t, history) })
+	}
+}
+
+/**
+ * @brief 验证同一会话中已放行的消息在其内容成为已知密钥后会被遮蔽。
+ * @param t 测试上下文。
+ * @param history 保存会话历史的顶层数组名。
+ */
+func checkLearnedValues(t *testing.T, history string) {
 	const value = "Conifer7Alpha9"
 	const item = `{"type":"message","content":"` + value + `"}`
 	s := newSession(t, privacy.NewEngine(), "learned", enabled())
-	body := []byte(`{"input":[` + item + `]}`)
+	body := []byte(`{"` + history + `":[` + item + `]}`)
 	for range 2 {
-		if out, err := s.MaskJSON(body); err != nil || gjson.GetBytes(out, "input.0.content").Str != value {
+		if out, err := s.MaskJSON(body); err != nil || gjson.GetBytes(out, history+".0.content").Str != value {
 			t.Fatalf("unlabelled value changed before assignment: %v", err)
 		}
 	}
-	const withSecret = `{"input":[` + item + `,{"type":"function_call","arguments":{"password":"` + value + `"}}]}`
+	withSecret := `{"` + history + `":[` + item + `,{"type":"function_call","arguments":{"password":"` + value + `"}}]}`
 	buf := []byte(withSecret)
 	first, err := s.MaskJSON(buf)
 	if err != nil {
@@ -1145,13 +1156,13 @@ func TestMaskJSONRechecksLearnedValues(t *testing.T) {
 		t.Fatal("masking modified the caller's input")
 	}
 	clear(buf)
-	token := gjson.GetBytes(first, "input.1.arguments.password").Str
+	token := gjson.GetBytes(first, history+".1.arguments.password").Str
 	if token == value || s.RestoreText(token) != value {
 		t.Fatal("tool value was not reversibly masked")
 	}
 	for _, input := range [][]byte{body, []byte(withSecret), body} {
 		out, err := s.MaskJSON(input)
-		if err != nil || gjson.GetBytes(out, "input.0.content").Str != token {
+		if err != nil || gjson.GetBytes(out, history+".0.content").Str != token {
 			t.Fatalf("previously checked message leaked a known value: %v", err)
 		}
 		restored, err := s.RestoreJSON(out)

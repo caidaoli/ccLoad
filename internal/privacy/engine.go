@@ -147,7 +147,7 @@ type Session struct {
 	indexOnce sync.Once
 	mu        sync.RWMutex
 	known     knownIndex
-	checked   map[checkedJSON]struct{} ///< 本轮无需改写的正文和输入项摘要，受 mu 保护。
+	checked   map[checkedJSON]struct{} ///< 本轮无需改写的正文和消息项摘要，受 mu 保护。
 
 	sent map[string]string // placeholder → category sent upstream, guarded by mu
 
