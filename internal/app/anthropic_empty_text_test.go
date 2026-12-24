@@ -52,6 +52,15 @@ func TestSanitizeAnthropicEmptyTextBlocksKeepsThinkingAndNonEmptyText(t *testing
 	}
 }
 
+func TestSanitizeAnthropicEmptyTextBlocksDecodesEscapedWhitespace(t *testing.T) {
+	t.Parallel()
+	in := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"\n\u00a0\t"},{"type":"text","text":"\n\tdone"},{"type":"text","text":"　"},{"type":"text","text":"\"text\":\"\""}]}]}`)
+	content := gjson.GetBytes(sanitizeAnthropicEmptyTextBlocks(in), "messages.0.content")
+	if content.Get("#").Int() != 2 || content.Get("0.text").String() != "\n\tdone" || content.Get("1.text").String() != `"text":""` {
+		t.Fatalf("content = %s", content.Raw)
+	}
+}
+
 func TestSanitizeAnthropicEmptyTextBlocksDoesNotEmptyAMessage(t *testing.T) {
 	t.Parallel()
 	in := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":""}]},{"role":"assistant","content":[{"type":"text","text":"ok"}]}]}`)
@@ -180,7 +189,7 @@ func TestNativeClaudeCodeFinalizeDropsRejectedCacheControls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := countAnthropicCacheControls(out); got != anthropicMaxCacheControls {
+		if got := len(anthropicCacheBlocks(out)); got != anthropicMaxCacheControls {
 			t.Fatalf("breakpoints=%d, want %d: %s", got, anthropicMaxCacheControls, out)
 		}
 		if !gjson.GetBytes(out, "messages.2.content.0.cache_control").Exists() {
@@ -202,8 +211,23 @@ func TestNativeClaudeCodeFinalizeDropsRejectedCacheControls(t *testing.T) {
 		if gjson.GetBytes(out, "tools.0.cache_control").Exists() {
 			t.Fatalf("deferred tool breakpoint kept: %s", out)
 		}
-		if got := countAnthropicCacheControls(out); got != anthropicMaxCacheControls {
+		if got := len(anthropicCacheBlocks(out)); got != anthropicMaxCacheControls {
 			t.Fatalf("breakpoints=%d, want %d: %s", got, anthropicMaxCacheControls, out)
+		}
+	})
+
+	t.Run("tool input is user data", func(t *testing.T) {
+		const input = `{"cache_control":1,"content":[{"cache_control":2},{"cache_control":3},{"cache_control":4},{"cache_control":5}]}`
+		body := []byte(`{"model":"claude-opus-5","max_tokens":64,` + identity + `,` +
+			`"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":` + cache + `}]},` +
+			`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Edit","input":` + input + `}]},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}]}`)
+		out, err := finalizeAnthropicClaudeCodeMessagesBody(body, cfg, "", anthropicGoldenNativeHeaders(), anthropicOfficialTestURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != string(body) {
+			t.Fatalf("tool input counted as breakpoints:\n%s\n%s", body, out)
 		}
 	})
 

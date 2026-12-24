@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"ccLoad/internal/anthropicauth"
@@ -458,7 +458,7 @@ func finalizeAnthropicClaudeCodeMessagesBodyForCaller(
 	// 缓存窗口归调用方：调用方自己声明了 1h，网关注入的 breakpoint 就跟到 1h，否则
 	// 保持默认 5m。Anthropic 按 tools → system → messages 顺序评估，网关注入的
 	// system breakpoint 排在调用方 block 前面，不跟随就会被
-	// normalizeAnthropicCacheControlTTL 连带把调用方的 1h 降级。跟随是对齐调用方
+	// demotedAnthropicCacheTTLPaths 连带把调用方的 1h 降级。跟随是对齐调用方
 	// 已经做出的选择，不是替它升窗口——调用方没要 1h 时这里一律是 5m。
 	cloakCacheTTL := ""
 	if anthropicRequestHasCacheControl(body, anthropicCacheControlIsLongTTL) {
@@ -487,7 +487,7 @@ func finalizeAnthropicClaudeCodeMessagesBodyForCaller(
 		}
 		systemBlocks = append(systemBlocks, anthropicTextBlockRaw(anthropicClaudeCodePrompt, promptCacheControl))
 	}
-	body = setJSONRaw(body, "system", "["+strings.Join(systemBlocks, ",")+"]")
+	body = setJSONRaw(body, "system", joinRawJSONArray(systemBlocks))
 
 	messagePrefixCount := 0
 	if originalSystem != "" {
@@ -502,7 +502,7 @@ func finalizeAnthropicClaudeCodeMessagesBodyForCaller(
 			anthropicTextMessageRaw("assistant", "Understood. I will follow these instructions."),
 		}
 		messages := append(prefix, anthropicRawArrayItems(parseJSONBytesNoCopy(body).Get("messages"))...)
-		body = setJSONRaw(body, "messages", "["+strings.Join(messages, ",")+"]")
+		body = setJSONRaw(body, "messages", joinRawJSONArray(messages))
 		messagePrefixCount = len(prefix)
 	}
 
@@ -603,47 +603,38 @@ const anthropicMaxCacheControls = 4
  * @return 清理延迟工具和思考块缓存标记后的正文，原生顶层标记仍保持顶层。
  */
 func sanitizeAnthropicCacheControls(body []byte) []byte {
-	if !bytes.Contains(body, []byte(`"cache_control"`)) {
-		return body
-	}
+	blocks := anthropicCacheBlocks(body)
 	var rejected []string
-	forEachAnthropicCacheBlock(body, func(path string, block gjson.Result) bool {
-		if block.Get("cache_control").Exists() && anthropicBlockRejectsCacheControl(path, block) {
-			rejected = append(rejected, anthropicCacheControlPath(path))
+	for _, block := range blocks {
+		if anthropicBlockRejectsCacheControl(block.path, block.carrier) {
+			rejected = append(rejected, anthropicCacheControlPath(block.path))
 		}
-		return true
-	})
-	for _, path := range rejected {
-		body = deleteJSONPath(body, path)
 	}
-	body = enforceAnthropicCacheControlLimit(body, anthropicMaxCacheControls)
-	return normalizeAnthropicCacheScope(body)
+	body, blocks = deleteAnthropicCachePaths(body, blocks, rejected)
+	body, blocks = deleteAnthropicCachePaths(body, blocks, excessAnthropicCacheControlPaths(blocks, anthropicMaxCacheControls))
+	body, _ = deleteAnthropicCachePaths(body, blocks, demotedAnthropicCacheScopePaths(blocks))
+	return body
 }
 
 /**
  * @brief 仅当所有前置有效缓存断点都为 global 时保留全局作用域。
- * @param body 已完成断点放置和数量限制的 Anthropic 请求。
- * @return 按 tools、system、messages、自动缓存顺序移除越界 scope 的请求。
+ * @param blocks 已完成断点放置和数量限制、按评估顺序排列的缓存载体。
+ * @return 需要删除的越界 scope 字段路径。
  */
-func normalizeAnthropicCacheScope(body []byte) []byte {
+func demotedAnthropicCacheScopePaths(blocks []anthropicCacheBlock) []string {
 	seenLocal := false
 	var demoted []string
-	forEachAnthropicCacheBlock(body, func(path string, block gjson.Result) bool {
-		cache := block.Get("cache_control")
-		if cache.Get("type").Str != "ephemeral" {
-			return true
+	for _, block := range blocks {
+		if block.cache.Get("type").Str != "ephemeral" {
+			continue
 		}
-		if cache.Get("scope").Str != "global" {
+		if block.cache.Get("scope").Str != "global" {
 			seenLocal = true
 		} else if seenLocal {
-			demoted = append(demoted, anthropicCacheControlPath(path)+".scope")
+			demoted = append(demoted, anthropicCacheControlPath(block.path)+".scope")
 		}
-		return true
-	})
-	for _, path := range demoted {
-		body = deleteJSONPath(body, path)
 	}
-	return body
+	return demoted
 }
 
 func anthropicBlockRejectsCacheControl(path string, block gjson.Result) bool {
@@ -675,6 +666,29 @@ func anthropicRawArrayItems(array gjson.Result) []string {
 		raw = append(raw, item.Raw)
 	}
 	return raw
+}
+
+/**
+ * @brief 把原始 JSON 值拼成数组，会话历史只复制一次。
+ * @param items 合法的 JSON 值，按原字节写入。
+ * @return JSON 数组；没有成员时为 []。
+ */
+func joinRawJSONArray(items []string) string {
+	size := len(items) + 2
+	for _, item := range items {
+		size += len(item)
+	}
+	var out strings.Builder
+	out.Grow(size)
+	out.WriteByte('[')
+	for i, item := range items {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.WriteString(item)
+	}
+	out.WriteByte(']')
+	return out.String()
 }
 
 func anthropicThinkingAcceptsContextManagement(body []byte) bool {
@@ -1491,7 +1505,7 @@ func stripEmptyAnthropicTextBlocks(blocks gjson.Result) (string, bool) {
 		}
 		switch jsonStringValue(block.Get("type")) {
 		case "text":
-			if strings.TrimSpace(jsonStringValue(block.Get("text"))) == "" {
+			if isBlankAnthropicTextBlock(block) {
 				changed = true
 				continue
 			}
@@ -1510,7 +1524,7 @@ func stripEmptyAnthropicTextBlocks(blocks gjson.Result) (string, bool) {
 	if !changed {
 		return "", false
 	}
-	return "[" + strings.Join(kept, ",") + "]", true
+	return joinRawJSONArray(kept), true
 }
 
 /**
@@ -1729,28 +1743,55 @@ func anthropicRollingCacheBlockIndex(blocks []gjson.Result, role string) int {
 }
 
 func isBlankAnthropicTextBlock(block gjson.Result) bool {
-	return jsonStringValue(block.Get("type")) == "text" && strings.TrimSpace(jsonStringValue(block.Get("text"))) == ""
+	return jsonStringValue(block.Get("type")) == "text" && !startsWithAnthropicText(block.Raw) &&
+		strings.TrimSpace(jsonStringValue(block.Get("text"))) == ""
+}
+
+/**
+ * @brief 只看开头判断 text 块是否有可见内容，避免为判空而反转义整段长文本。
+ * @param block 内容块的原始 JSON。
+ * @return 能确认顶层 text 不是空白时为 true；false 表示仍需完整解码。
+ */
+func startsWithAnthropicText(block string) bool {
+	const key = `"text"`
+	for from := 0; ; {
+		at := strings.Index(block[from:], key)
+		if at < 0 {
+			return false
+		}
+		at += from
+		from = at + len(key)
+		value, isKey := strings.CutPrefix(strings.TrimLeft(block[from:], " \t\r\n"), ":")
+		if !isKey {
+			continue
+		}
+		// 反斜杠说明引号属于更长的键名，前面的括号说明字段可能在嵌套对象里。
+		if block[at-1] == '\\' || strings.ContainsAny(block[1:at], "{[") {
+			return false
+		}
+		text, isString := strings.CutPrefix(strings.TrimLeft(value, " \t\r\n"), `"`)
+		if !isString {
+			return false
+		}
+		text = strings.TrimLeftFunc(text, unicode.IsSpace)
+		return text[0] != '"' && text[0] != '\\'
+	}
 }
 
 /**
  * @brief 将缓存标记按原生 type、ttl、scope、其余字母序排列。
  * @param body Anthropic 请求正文。
+ * @param blocks 从 body 收集的缓存载体。
  * @return 只改写缓存对象键序、保留其余字节的正文。
  */
-func orderAnthropicCacheControlWireShape(body []byte) []byte {
-	var patches []anthropicRawPatch
-	forEachAnthropicCacheBlock(body, func(path string, block gjson.Result) bool {
-		cache := block.Get("cache_control")
-		if !cache.IsObject() {
-			return true
+func orderAnthropicCacheControlWireShape(body []byte, blocks []anthropicCacheBlock) []byte {
+	for _, block := range blocks {
+		if !block.cache.IsObject() {
+			continue
 		}
-		if ordered, changed := orderedAnthropicCacheControlRaw(cache); changed {
-			patches = append(patches, anthropicRawPatch{path: anthropicCacheControlPath(path), raw: ordered})
+		if ordered, changed := orderedAnthropicCacheControlRaw(block.cache); changed {
+			body = setJSONRaw(body, anthropicCacheControlPath(block.path), ordered)
 		}
-		return true
-	})
-	for _, patch := range patches {
-		body = setJSONRaw(body, patch.path, patch.raw)
 	}
 	return body
 }
@@ -1826,16 +1867,9 @@ func anthropicCloakCacheControl(ttl string) string {
 // 缓存窗口归调用方所有：网关不主动改写 5m/1h，所以既要按 body 实际用到的 ttl 决定
 // beta，也要按调用方声明的 1h 决定自己注入的 breakpoint 跟到哪个窗口。
 func anthropicRequestHasCacheControl(body []byte, match func(cache gjson.Result) bool) bool {
-	found := false
-	forEachAnthropicCacheBlock(body, func(_ string, block gjson.Result) bool {
-		cache := block.Get("cache_control")
-		if cache.IsObject() && match(cache) {
-			found = true
-			return false
-		}
-		return true
+	return slices.ContainsFunc(anthropicCacheBlocks(body), func(block anthropicCacheBlock) bool {
+		return block.cache.IsObject() && match(block.cache)
 	})
-	return found
 }
 
 // anthropicCacheControlHasTTL 命中任何显式 ttl 字段。
@@ -1847,22 +1881,21 @@ func anthropicCacheControlIsLongTTL(cache gjson.Result) bool {
 }
 
 /**
- * @brief 将块级断点及顶层自动缓存总数限制在指定上限内。
- * @param body Anthropic 请求正文。
- * @param limit 允许的断点数；负数按零处理。
- * @return 优先保留末尾工具、system 与自动缓存标记的正文。
+ * @brief 选出超过断点上限、需要删除的缓存标记，顶层自动缓存计入总数。
+ * @param blocks 按评估顺序排列的缓存载体。
+ * @param limit 允许的断点数。
+ * @return 需要删除的 cache_control 路径，优先保留末尾工具、system 与自动缓存标记。
  */
-func enforceAnthropicCacheControlLimit(body []byte, limit int) []byte {
-	if limit < 0 {
-		limit = 0
+func excessAnthropicCacheControlPaths(blocks []anthropicCacheBlock, limit int) []string {
+	excess := len(blocks) - limit
+	if excess <= 0 {
+		return nil
 	}
 	var tools, system, messages, automatic []string
-	forEachAnthropicCacheBlock(body, func(path string, block gjson.Result) bool {
-		if !block.Get("cache_control").Exists() {
-			return true
-		}
+	for _, block := range blocks {
+		path := anthropicCacheControlPath(block.path)
 		switch {
-		case path == "":
+		case block.path == "":
 			automatic = append(automatic, path)
 		case strings.HasPrefix(path, "tools."):
 			tools = append(tools, path)
@@ -1871,39 +1904,11 @@ func enforceAnthropicCacheControlLimit(body []byte, limit int) []byte {
 		default:
 			messages = append(messages, path)
 		}
-		return true
-	})
-	excess := len(tools) + len(system) + len(messages) + len(automatic) - limit
-	if excess <= 0 {
-		return body
-	}
-	stripped := make(map[string]bool, excess)
-	remove := func(paths []string) {
-		for _, path := range paths {
-			if excess <= 0 {
-				return
-			}
-			if stripped[path] {
-				continue
-			}
-			stripped[path] = true
-			body = deleteJSONPath(body, anthropicCacheControlPath(path))
-			excess--
-		}
 	}
 	// Preserve the last tool and last system breakpoint as long as possible;
 	// each one covers the complete prefix of its section.
-	if len(system) > 1 {
-		remove(system[:len(system)-1])
-	}
-	if len(tools) > 1 {
-		remove(tools[:len(tools)-1])
-	}
-	remove(messages)
-	remove(system)
-	remove(tools)
-	remove(automatic)
-	return body
+	lastSystem, lastTool := max(len(system)-1, 0), max(len(tools)-1, 0)
+	return slices.Concat(system[:lastSystem], tools[:lastTool], messages, system[lastSystem:], tools[lastTool:], automatic)[:excess]
 }
 
 // anthropicSystemTextAndCacheControl 把原始 system 拼成下沉用的纯文本，并带出要保留的

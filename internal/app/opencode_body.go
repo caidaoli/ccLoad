@@ -87,7 +87,7 @@ func normalizeOpenCodeAnthropicMessagesBody(body []byte) ([]byte, error) {
 	if !isAnthropicJSONObject(body) {
 		return nil, errors.New("normalize Anthropic request: invalid JSON body")
 	}
-	return orderAnthropicCacheControlWireShape(normalizeAnthropicMessagesRequest(body)), nil
+	return normalizeAnthropicMessagesRequest(body), nil
 }
 
 func openCodeBodyString(node *orderedJSONNode, field string) string {

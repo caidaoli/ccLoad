@@ -4250,7 +4250,7 @@ func TestAnthropicOAuthCloakOwnsSystemAndRollingMessageCache(t *testing.T) {
 	if got := gjson.GetBytes(body, "messages.2.content.0.cache_control.type").String(); got != "ephemeral" {
 		t.Fatalf("rolling message cache_control.type = %q, want ephemeral: %s", got, body)
 	}
-	if got := countAnthropicCacheControls(body); got != 3 {
+	if got := len(anthropicCacheBlocks(body)); got != 3 {
 		t.Fatalf("cache breakpoint count = %d, want 3: %s", got, body)
 	}
 	if strings.Contains(gjson.GetBytes(body, "system.0.text").String(), " cch=") {

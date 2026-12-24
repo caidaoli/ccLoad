@@ -310,19 +310,7 @@ func downgradeRejectedAnthropicTool(body []byte, path, message string) ([]byte, 
 	}
 	// Moving remaining results ahead of converted text must not put a 1h
 	// breakpoint after a 5m breakpoint. Refuse instead of silently lowering TTL.
-	seenShort, invalidCacheOrder := false, false
-	forEachAnthropicCacheBlock(updated, func(_ string, block gjson.Result) bool {
-		cache := block.Get("cache_control")
-		if cache.Exists() {
-			if cache.Get("ttl").String() == "1h" {
-				invalidCacheOrder = seenShort
-			} else {
-				seenShort = true
-			}
-		}
-		return !invalidCacheOrder
-	})
-	if invalidCacheOrder {
+	if len(demotedAnthropicCacheTTLPaths(anthropicCacheBlocks(updated))) > 0 {
 		return nil, false
 	}
 	return updated, true

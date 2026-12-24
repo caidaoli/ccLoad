@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -324,13 +325,12 @@ func normalizeAnthropicToolPropertyNames(body []byte) []byte {
 }
 
 // encodeNormalizedAnthropicRequest 只收尾 Anthropic Messages 的通用 wire 形状。
-// 入口守卫由调用方（normalizeAnthropicMessagesBody / 最终化边界）负责，这里三步
+// 入口守卫由调用方（normalizeAnthropicMessagesBody / 最终化边界）负责，这里两步
 // 都不会失败，所以不返回 error。
 //
 // CCH 不在这里签：模拟请求省略它；旧版结构化 Haiku helper 在专用分支处理。
 func encodeNormalizedAnthropicRequest(body []byte) []byte {
 	body = normalizeAnthropicMessagesRequest(body)
-	body = orderAnthropicCacheControlWireShape(body)
 	body, _ = cliproxysignature.SanitizeClaudeMessagesForClaudeUpstream(
 		body, jsonStringValue(gjson.GetBytes(body, "model")),
 	)
@@ -342,11 +342,14 @@ func normalizeAnthropicMessagesRequest(body []byte) []byte {
 	body = normalizeAnthropicThinking(body)
 	body = normalizeAnthropicSampling(body)
 	body = sanitizeAnthropicOAuthMessages(body)
-	if countAnthropicCacheControls(body) == 0 {
+	blocks := anthropicCacheBlocks(body)
+	if len(blocks) == 0 {
 		body = ensureAnthropicCacheControls(body)
+		blocks = anthropicCacheBlocks(body)
 	}
-	body = normalizeAnthropicCacheControlTTL(body)
-	return enforceAnthropicCacheControlLimit(body, anthropicMaxCacheControls)
+	body, blocks = deleteAnthropicCachePaths(body, blocks, demotedAnthropicCacheTTLPaths(blocks))
+	body, blocks = deleteAnthropicCachePaths(body, blocks, excessAnthropicCacheControlPaths(blocks, anthropicMaxCacheControls))
+	return orderAnthropicCacheControlWireShape(body, blocks)
 }
 
 func validateAnthropicLegacySystemMessages(body []byte) error {
@@ -375,17 +378,6 @@ func validateAnthropicLegacySystemMessages(body []byte) error {
 		return true
 	})
 	return failure
-}
-
-func countAnthropicCacheControls(body []byte) int {
-	count := 0
-	forEachAnthropicCacheBlock(body, func(_ string, block gjson.Result) bool {
-		if block.Get("cache_control").Exists() {
-			count++
-		}
-		return true
-	})
-	return count
 }
 
 /**
@@ -646,53 +638,54 @@ func anthropicTextMessageRaw(role, content string) string {
 }
 
 /**
- * @brief 按 Anthropic 断点评估顺序归一缓存窗口，包含末尾自动缓存标记。
- * @param body Anthropic 请求正文。
- * @return 删除排在 5m 断点之后的 1h TTL 后的正文。
+ * @brief 找出排在 5m 断点之后的 1h TTL，Anthropic 要求长窗口在前。
+ * @param blocks 按评估顺序排列的缓存载体，包含末尾的顶层自动缓存。
+ * @return 需要删除的 ttl 字段路径。
  */
-func normalizeAnthropicCacheControlTTL(body []byte) []byte {
+func demotedAnthropicCacheTTLPaths(blocks []anthropicCacheBlock) []string {
 	seenFiveMinutes := false
 	var demoted []string
-	forEachAnthropicCacheBlock(body, func(path string, block gjson.Result) bool {
-		cache := block.Get("cache_control")
-		if !cache.IsObject() {
-			if cache.Exists() {
-				seenFiveMinutes = true
-			}
-			return true
-		}
-		if jsonStringValue(cache.Get("ttl")) != "1h" {
+	for _, block := range blocks {
+		if jsonStringValue(block.cache.Get("ttl")) != "1h" {
 			seenFiveMinutes = true
-			return true
+		} else if seenFiveMinutes {
+			demoted = append(demoted, anthropicCacheControlPath(block.path)+".ttl")
 		}
-		if seenFiveMinutes {
-			demoted = append(demoted, anthropicCacheControlPath(path)+".ttl")
-		}
-		return true
-	})
-	for _, path := range demoted {
-		body = deleteJSONPath(body, path)
 	}
-	return body
+	return demoted
 }
 
 /**
- * @brief 按 tools、system、messages、顶层自动缓存的顺序访问带 cache_control 的载体。
- * @param body Anthropic 请求正文快照。
- * @param visit 接收载体路径及对象；顶层路径为空，返回 false 停止遍历。
- * @note 回调只收集路径；修改正文须在遍历后执行，以保留其余 JSON 字节。对象引用 body 底层内存，不得在回调外保留。
- * @details 出站整理会对同一正文遍历多次，不含标记的消息按原始字节跳过，避免反复反转义长文本。
+ * @brief 带 cache_control 的工具、内容块或请求根对象。
  */
-func forEachAnthropicCacheBlock(body []byte, visit func(path string, block gjson.Result) bool) {
-	const marker = `"cache_control"`
-	if !bytes.Contains(body, []byte(marker)) {
-		return
+type anthropicCacheBlock struct {
+	path    string       ///< 载体的 JSON 路径，空字符串表示请求根对象。
+	carrier gjson.Result ///< 载体对象，引用正文底层内存。
+	cache   gjson.Result ///< cache_control 的值，可能不是对象。
+}
+
+/**
+ * @brief 按 tools、system、messages、顶层自动缓存的评估顺序收集缓存载体。
+ * @param body 有效的 Anthropic 请求正文，返回值引用其内存。
+ * @return 缓存载体，没有标记时为 nil。
+ * @details 先扫描一遍定位标记，再按偏移跳过不含标记的元素。长会话中标记只有几个，逐层搜索会反复扫描全文。
+ */
+func anthropicCacheBlocks(body []byte) []anthropicCacheBlock {
+	marker := []byte(`"cache_control"`)
+	var marks []int
+	for from := 0; ; {
+		at := bytes.Index(body[from:], marker)
+		if at < 0 {
+			break
+		}
+		marks = append(marks, from+at)
+		from += at + len(marker)
+	}
+	root := parseJSONBytesNoCopy(body)
+	if len(marks) == 0 || !root.IsObject() {
+		return nil
 	}
 	var tools, system, messages, automatic gjson.Result
-	root := parseJSONBytesNoCopy(body)
-	if !root.IsObject() {
-		return
-	}
 	root.ForEach(func(key, value gjson.Result) bool {
 		switch key.Str {
 		case "tools":
@@ -706,36 +699,58 @@ func forEachAnthropicCacheBlock(body []byte, visit func(path string, block gjson
 		}
 		return true
 	})
-	eachMarked := func(container gjson.Result, visitItem func(index int, item gjson.Result) bool) bool {
-		if !container.IsArray() || !strings.Contains(container.Raw, marker) {
-			return true
+	marked := func(value gjson.Result) bool {
+		next := sort.SearchInts(marks, value.Index)
+		return next < len(marks) && marks[next] < value.Index+len(value.Raw)
+	}
+	eachMarked := func(container gjson.Result, visit func(index string, item gjson.Result)) {
+		if !container.IsArray() || !marked(container) {
+			return
 		}
-		index, completed := 0, true
+		index := 0
 		container.ForEach(func(_, item gjson.Result) bool {
-			if item.IsObject() && strings.Contains(item.Raw, marker) {
-				completed = visitItem(index, item)
+			if item.IsObject() && marked(item) {
+				visit(strconv.Itoa(index), item)
 			}
 			index++
-			return completed
-		})
-		return completed
-	}
-	visitBlocks := func(container gjson.Result, prefix string) bool {
-		return eachMarked(container, func(index int, block gjson.Result) bool {
-			return visit(prefix+"."+strconv.Itoa(index), block)
+			return true
 		})
 	}
-	if !visitBlocks(tools, "tools") || !visitBlocks(system, "system") {
-		return
+	var blocks []anthropicCacheBlock
+	collect := func(container gjson.Result, prefix string) {
+		eachMarked(container, func(index string, item gjson.Result) {
+			if cache := item.Get("cache_control"); cache.Exists() {
+				blocks = append(blocks, anthropicCacheBlock{path: prefix + index, carrier: item, cache: cache})
+			}
+		})
 	}
-	if !eachMarked(messages, func(index int, message gjson.Result) bool {
-		return visitBlocks(message.Get("content"), "messages."+strconv.Itoa(index)+".content")
-	}) {
-		return
-	}
+	collect(tools, "tools.")
+	collect(system, "system.")
+	eachMarked(messages, func(index string, message gjson.Result) {
+		collect(message.Get("content"), "messages."+index+".content.")
+	})
 	if automatic.Exists() {
-		visit("", root)
+		blocks = append(blocks, anthropicCacheBlock{carrier: root, cache: automatic})
 	}
+	return blocks
+}
+
+/**
+ * @brief 删除缓存相关字段，仅在正文改变后重新收集载体。
+ * @param body Anthropic 请求正文。
+ * @param blocks 从 body 收集的缓存载体。
+ * @param paths 待删除的 cache_control 或其成员路径，不得改变数组下标。
+ * @return 删除后的正文。
+ * @return 与返回正文对应的缓存载体。
+ */
+func deleteAnthropicCachePaths(body []byte, blocks []anthropicCacheBlock, paths []string) ([]byte, []anthropicCacheBlock) {
+	if len(paths) == 0 {
+		return body, blocks
+	}
+	for _, path := range paths {
+		body = deleteJSONPath(body, path)
+	}
+	return body, anthropicCacheBlocks(body)
 }
 
 /**

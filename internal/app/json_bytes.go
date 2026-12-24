@@ -3,6 +3,7 @@ package app
 import (
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -18,10 +19,15 @@ const jsonWalkMaxDepth = 20
 // 这两点就得额外维护一层「原始字节 vs 目标 map」的差分渲染。就地改写让未触及的字节
 // 原样保留，键序问题从根上不存在。
 
+/**
+ * @brief 替换已有字段时按最终长度一次分配，避免 sjson 逐段追加时反复扩容复制长会话。
+ */
+var replaceExistingOnce = &sjson.Options{Optimistic: true}
+
 // setJSONRaw / setJSONValue / deleteJSONPath 是 sjson 的薄封装。大多数路径是代码里的字面量；
 // 动态 JSON member name 必须先经 sjsonObjectPathJoin 转义。非法路径语法时保留原字节。
 func setJSONRaw(body []byte, path, raw string) []byte {
-	updated, err := sjson.SetRawBytes(body, path, []byte(raw))
+	updated, err := sjson.SetRawBytesOptions(body, path, unsafe.Slice(unsafe.StringData(raw), len(raw)), replaceExistingOnce)
 	if err != nil {
 		return body
 	}
@@ -30,14 +36,24 @@ func setJSONRaw(body []byte, path, raw string) []byte {
 
 // setJSONValue 写入一个标量（字符串/布尔/数字），转义交给 sjson。
 func setJSONValue(body []byte, path string, value any) []byte {
-	updated, err := sjson.SetBytes(body, path, value)
+	updated, err := sjson.SetBytesOptions(body, path, value, replaceExistingOnce)
 	if err != nil {
 		return body
 	}
 	return updated
 }
 
+/**
+ * @brief 删除指定路径的成员，其余字节原样保留。
+ * @param body 有效的 JSON 正文，不会被修改。
+ * @param path 普通路径，不支持 sjson 的 `:` 强制对象键前缀和 `-1` 末尾下标。
+ * @return 删除后的正文；路径不存在或无效时返回原切片。
+ * @note 先查存在性：sjson 对不存在的路径也会复制整个正文再丢弃。
+ */
 func deleteJSONPath(body []byte, path string) []byte {
+	if !parseJSONBytesNoCopy(body).Get(path).Exists() {
+		return body
+	}
 	updated, err := sjson.DeleteBytes(body, path)
 	if err != nil {
 		return body
