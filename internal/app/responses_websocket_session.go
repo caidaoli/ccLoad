@@ -39,10 +39,13 @@ func newResponsesWebsocketSession(maxBodyBytes int64) *responsesWebsocketSession
 	return &responsesWebsocketSession{lastResponseOutput: []byte("[]"), maxBodyBytes: maxBodyBytes}
 }
 
+/**
+ * @brief 把本轮事件与会话历史合并为完整回放正文。
+ * @param payload 已通过语法校验且顶层 model 唯一的事件。
+ * @return 含完整会话历史的正文，失败时为 nil。
+ * @return 事件类型、续接状态或字段不合规时返回错误；未知上一轮 ID 可用 errors.Is 匹配 errResponsesWebsocketPreviousResponseNotFound。
+ */
 func (s *responsesWebsocketSession) normalizeRequest(payload []byte) ([]byte, error) {
-	if !sonic.Valid(payload) {
-		return nil, errors.New("invalid websocket request JSON")
-	}
 	requestType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 	if requestType != responsesWebsocketRequestCreate && requestType != responsesWebsocketRequestAppend {
 		return nil, fmt.Errorf("unsupported websocket request type %q", requestType)
@@ -120,6 +123,11 @@ func (s *responsesWebsocketSession) normalizeFullReplacement(payload []byte) ([]
  * @note 连接是否可复用由上游会话在确定渠道、Key 和 URL 后决定。
  */
 func (s *responsesWebsocketSession) normalizeRequests(payload []byte) (replayRequest, incrementalRequest []byte, err error) {
+	if !sonic.Valid(payload) {
+		return nil, nil, errors.New("invalid websocket request JSON")
+	}
+	// 完整回放体与增量体都由 payload 生成，在此收敛一次即可让鉴权与上游读到同一个模型。
+	payload, _ = convergeJSONModel(payload)
 	requestType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 	previousID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String())
 	replacementReplay := s.replacementReplayRequired &&

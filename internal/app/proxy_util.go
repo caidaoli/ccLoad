@@ -701,6 +701,46 @@ func topLevelJSONMember(body []byte, name string) gjson.Result {
 	return member
 }
 
+/**
+ * @brief 把重复的顶层 model 成员收敛为一个，使鉴权、改写与上游读到同一个模型
+ * @param body 已通过语法校验的 JSON 正文
+ * @return 只含一个 model 成员的正文；没有重复或不是对象时原样返回 body
+ * @return 生效的 model 值，即不区分大小写的最后一个；缺失时为零值
+ * @note 返回值可能引用 body 底层内存；长期保留须先复制
+ */
+func convergeJSONModel(body []byte) ([]byte, gjson.Result) {
+	root := parseJSONBytesNoCopy(body)
+	if !root.IsObject() {
+		return body, gjson.Result{}
+	}
+	var member gjson.Result
+	count := 0
+	root.ForEach(func(key, value gjson.Result) bool {
+		if strings.EqualFold(key.Str, "model") {
+			member = value
+			count++
+		}
+		return true
+	})
+	if count <= 1 {
+		return body, member
+	}
+
+	converged := make([]byte, 0, len(body))
+	converged = append(converged, `{"model":`...)
+	converged = append(converged, member.Raw...)
+	root.ForEach(func(key, value gjson.Result) bool {
+		if !strings.EqualFold(key.Str, "model") {
+			converged = append(converged, ',')
+			converged = append(converged, key.Raw...)
+			converged = append(converged, ':')
+			converged = append(converged, value.Raw...)
+		}
+		return true
+	})
+	return append(converged, '}'), member
+}
+
 // ============================================================================
 // URL和请求构建工具函数
 // ============================================================================

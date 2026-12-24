@@ -12,8 +12,8 @@ import (
 )
 
 /**
- * @brief 预算拒绝后停止 HTTP/1 上传，避免 Body.Close 排空慢正文而延迟 503。
- * @param c 将返回预算错误的 HTTP 请求。
+ * @brief 拒绝请求后停止 HTTP/1 上传，避免 Body.Close 排空慢正文而延迟错误响应。
+ * @param c 正文未读完就将返回错误的 HTTP 请求。
  * @note HTTP/1 连接不再复用；HTTP/2 的正文关闭仅取消对应流，无需修改读取期限。
  */
 func stopRejectedRequestUpload(c *gin.Context) {

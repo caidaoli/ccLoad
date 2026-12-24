@@ -593,6 +593,68 @@ func TestParseIncomingRequest_MultipartModel(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证没有重复 model 时正文逐字节不变，有重复时其余成员保持原文和顺序。
+ * @param t Go 测试上下文。
+ */
+func TestParseIncomingRequest_ModelConvergencePreservesBody(t *testing.T) {
+	rest := `"seed":12345678901234567890, "messages":[ {"role":"user","content":"\u4f60<b>","model":"nested"} ],"temperature":1.0`
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"single model", "\n{ " + rest + `, "model" : "gpt-4" }` + "\n", "\n{ " + rest + `, "model" : "gpt-4" }` + "\n"},
+		{"duplicate model", `{"model":"other",` + rest + `,"Model":"gpt-4"}`, `{"model":"gpt-4",` + strings.Replace(rest, `, "messages"`, `,"messages"`, 1) + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			c, _ := newTestContext(t, req)
+			incoming, err := parseIncomingRequest(c, newRequestBodyLimits(config.DefaultMaxBodyBytes, config.DefaultMaxImageBodyBytes), testRequestBodyMemory(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if incoming.originalModel != "gpt-4" || string(incoming.body) != tc.want {
+				t.Fatalf("model=%q body=%q, want gpt-4 with %q", incoming.originalModel, incoming.body, tc.want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证 multipart 收敛只删除多余的 model，其余分段的头、顺序和二进制内容不变。
+ * @param t Go 测试上下文。
+ */
+func TestParseIncomingRequest_MultipartConvergencePreservesParts(t *testing.T) {
+	const boundary = "test-boundary"
+	modelPart := func(name string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + name + "\r\n"
+	}
+	filePart := func(field, filename string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + filename + "\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n\x1a\n\x00\xff" + filename + "\r\n"
+	}
+	first, second, mask := filePart("image[]", "一.png"), filePart("image[]", "b.png"), filePart("mask", "m.png")
+	end := "--" + boundary + "--\r\n"
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"single model", "preamble\r\n" + first + modelPart("gpt-image-1") + second + mask + end + "epilogue", "preamble\r\n" + first + modelPart("gpt-image-1") + second + mask + end + "epilogue"},
+		{"duplicate model", modelPart("other") + first + modelPart("another") + second + modelPart("gpt-image-1") + mask + end, first + second + modelPart("gpt-image-1") + mask + end},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+			c, _ := newTestContext(t, req)
+			incoming, err := parseIncomingRequest(c, newRequestBodyLimits(config.DefaultMaxBodyBytes, config.DefaultMaxImageBodyBytes), testRequestBodyMemory(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if incoming.originalModel != "gpt-image-1" || string(incoming.body) != tc.want {
+				t.Fatalf("model=%q body=%q, want gpt-image-1 with %q", incoming.originalModel, incoming.body, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseIncomingRequest_RejectsMalformedMultipartFraming(t *testing.T) {
 	req := newRequest(http.MethodPost, "/v1/images/edits", bytes.NewBufferString("not a multipart payload"))
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing")

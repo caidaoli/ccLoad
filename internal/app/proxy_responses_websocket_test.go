@@ -214,6 +214,59 @@ func TestResponsesWebsocketDeniesListedModel(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 WebSocket 首轮和续轮中重复的 model 按最后一个鉴权，且只向上游发送一个。
+ * @param t Go 测试上下文。
+ */
+func TestResponsesWebsocketConvergesDuplicateModel(t *testing.T) {
+	t.Parallel()
+	bodies := make(chan []byte, 4)
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")
+	}))
+	env := setupProxyTestEnv(t, []testChannel{{name: "restricted", upstreamProtocol: "codex", models: "good,bad"}}, map[int]string{0: upstream.URL})
+	plainToken := "duplicate-model-websocket-token"
+	restrictTokenToModel(t, env, plainToken, "good")
+	conn := dialResponsesWebsocketWithToken(t, env.engine, plainToken)
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		models  string
+		allowed bool
+	}{
+		{`"model":"good","model":"bad"`, false},
+		{`"model":"bad","MODEL":"good"`, true},
+		{`"model":"good","model":"bad"`, false},
+		{`"model":"good","model":"bad","MODEL":"good"`, true},
+	} {
+		frame := `{"type":"response.create",` + tc.models + `,"input":[{"type":"message","role":"user","content":"hi"}]}`
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := gjson.ParseBytes(raw)
+		if !tc.allowed {
+			if event.Get("type").String() != "error" || !strings.HasSuffix(event.Get("error.message").String(), "is not allowed for this token") || len(bodies) != 0 {
+				t.Fatalf("%s: event=%s upstream calls=%d", tc.models, raw, len(bodies))
+			}
+			continue
+		}
+		if event.Get("type").String() != "response.completed" {
+			t.Fatalf("%s: unexpected event %s", tc.models, raw)
+		}
+		if got := topLevelModelValues(<-bodies); !slices.Equal(got, []string{"good"}) {
+			t.Fatalf("%s: upstream models=%v, want [good]", tc.models, got)
+		}
+	}
+}
+
 func readResponsesWebsocketRetryAndClose(t testing.TB, conn *websocket.Conn) {
 	t.Helper()
 	seenRetry := false
@@ -3368,7 +3421,7 @@ func TestResponsesWebsocketRejectsOrphanToolCallOutputOnIncrementalTurn(t *testi
 func TestNativeCodexWebsocketReusesUpstreamConnection(t *testing.T) {
 	t.Parallel()
 	var handshakes atomic.Int32
-	requests := make(chan map[string]any, 2)
+	requests := make(chan map[string]any, 3)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" || !websocket.IsWebSocketUpgrade(r) {
@@ -3417,10 +3470,18 @@ func TestNativeCodexWebsocketReusesUpstreamConnection(t *testing.T) {
 		}
 		defer func() { _ = conn.Close() }()
 		handshakes.Add(1)
-		for turn := 1; turn <= 2; turn++ {
-			var request map[string]any
-			if err := conn.ReadJSON(&request); err != nil {
+		for turn := 1; turn <= 3; turn++ {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
 				t.Errorf("read native upstream request: %v", err)
+				return
+			}
+			if got := topLevelModelValues(raw); !slices.Equal(got, []string{"gpt-test"}) {
+				t.Errorf("native turn %d models=%v, want [gpt-test]", turn, got)
+			}
+			var request map[string]any
+			if err := json.Unmarshal(raw, &request); err != nil {
+				t.Errorf("decode native upstream request: %v", err)
 				return
 			}
 			requests <- request
@@ -3498,12 +3559,20 @@ func TestNativeCodexWebsocketReusesUpstreamConnection(t *testing.T) {
 		t.Fatalf("write second downstream turn: %v", err)
 	}
 	readWebsocketUntilType(t, downstream, "response.completed")
+	if err := downstream.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-test","model":"other","MODEL":"gpt-test","previous_response_id":"resp-native-2","input":[{"role":"user","content":"three"}]}`)); err != nil {
+		t.Fatalf("write third downstream turn: %v", err)
+	}
+	readWebsocketUntilType(t, downstream, "response.completed")
 
 	if handshakes.Load() != 1 {
 		t.Fatalf("native upstream handshakes=%d, want 1", handshakes.Load())
 	}
 	first := <-requests
 	second := <-requests
+	third := <-requests
+	if input, _ := third["input"].([]any); third["previous_response_id"] != "resp-native-2" || len(input) != 1 {
+		t.Fatalf("third native request=%#v, want an incremental turn", third)
+	}
 	if first["max_output_tokens"] != float64(128) {
 		t.Fatalf("API key output token limit changed: %#v", first)
 	}

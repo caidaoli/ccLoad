@@ -1213,6 +1213,192 @@ func TestProxy_NonResponsesGenerateFieldIsPreserved(t *testing.T) {
 }
 
 /**
+ * @brief 创建只允许使用一个模型的 API 令牌并加载到鉴权缓存。
+ * @param t 测试上下文。
+ * @param env 代理测试环境。
+ * @param plainToken 令牌明文。
+ * @param allowedModel 唯一允许的模型。
+ */
+func restrictTokenToModel(t testing.TB, env *proxyTestEnv, plainToken, allowedModel string) {
+	t.Helper()
+	if err := env.store.CreateAuthToken(context.Background(), &model.AuthToken{
+		Token:                model.HashToken(plainToken),
+		IsActive:             true,
+		AllowedModels:        []string{allowedModel},
+		ModelRestrictionMode: model.ModelRestrictionModeAllow,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.server.authService.ReloadAuthTokens(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+/**
+ * @brief 按出现顺序列出正文中全部顶层 model 值，键名不区分大小写。
+ * @param body JSON 正文。
+ * @return 全部 model 值；没有时为 nil。
+ */
+func topLevelModelValues(body []byte) []string {
+	var values []string
+	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
+		if strings.EqualFold(key.String(), "model") {
+			values = append(values, value.String())
+		}
+		return true
+	})
+	return values
+}
+
+/**
+ * @brief 验证受限令牌不能借重复的 model 让上游读到未授权模型。
+ * @param t 测试上下文。
+ */
+func TestProxy_DuplicateModelCannotBypassTokenRestriction(t *testing.T) {
+	t.Parallel()
+	upstreamModels := make(chan []string, 1)
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("upstream received invalid multipart: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("prompt") != "draw" {
+				t.Errorf("multipart fields changed: %+v", r.MultipartForm)
+			}
+			upstreamModels <- r.MultipartForm.Value["model"]
+		} else {
+			body, _ := io.ReadAll(r.Body)
+			upstreamModels <- topLevelModelValues(body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chat-1","data":[{"b64_json":"aGk="}],"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	env := setupProxyTestEnv(t, []testChannel{{name: "restricted", models: "good,bad"}}, map[int]string{0: upstream.URL})
+	plainToken := "duplicate-model-token"
+	restrictTokenToModel(t, env, plainToken, "good")
+
+	jsonBody := func(models string) (string, string) {
+		return "application/json", `{` + models + `,"messages":[{"role":"user","content":"hi"}]}`
+	}
+	multipartBody := func(preamble string, models ...string) (string, string) {
+		var buf bytes.Buffer
+		buf.WriteString(preamble)
+		writer := multipart.NewWriter(&buf)
+		for _, name := range models {
+			_ = writer.WriteField("model", name)
+		}
+		_ = writer.WriteField("prompt", "draw")
+		file, _ := writer.CreateFormFile("image", "a.png")
+		_, _ = file.Write([]byte("png"))
+		_ = writer.Close()
+		return writer.FormDataContentType(), buf.String()
+	}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		build   func() (string, string)
+		allowed bool
+	}{
+		{"json last denied", "/v1/chat/completions", func() (string, string) { return jsonBody(`"model":"good","model":"bad"`) }, false},
+		{"json mixed case", "/v1/chat/completions", func() (string, string) { return jsonBody(`"model":"good","model":"bad","MODEL":"good"`) }, true},
+		{"json non-string first", "/v1/chat/completions", func() (string, string) { return jsonBody(`"model":1,"model":"bad","MODEL":"good"`) }, true},
+		{"json escaped key", "/v1/chat/completions", func() (string, string) { return jsonBody(`"model":"good","\u006dodel":"bad","MODEL":"good"`) }, true},
+		{"multipart last denied", "/v1/images/edits", func() (string, string) { return multipartBody("", "good", "bad") }, false},
+		{"multipart last allowed", "/v1/images/edits", func() (string, string) { return multipartBody("", "bad", "good") }, true},
+		{"multipart JSON preamble", "/v1/images/edits", func() (string, string) { return multipartBody("{\"model\":\"good\",\"x\":\"\r\n", "bad") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contentType, body := tc.build()
+			req := newRequest(http.MethodPost, tc.path, strings.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			req.Header.Set("Authorization", "Bearer "+plainToken)
+			response := httptest.NewRecorder()
+			env.engine.ServeHTTP(response, req)
+			var got []string
+			select {
+			case got = <-upstreamModels:
+			default:
+			}
+			if !tc.allowed {
+				if response.Code != http.StatusForbidden || got != nil {
+					t.Fatalf("status=%d upstream models=%v, want 403 without upstream call", response.Code, got)
+				}
+				return
+			}
+			if response.Code != http.StatusOK || !slices.Equal(got, []string{"good"}) {
+				t.Fatalf("status=%d upstream models=%v, want 200 with [good]; body=%s", response.Code, got, response.Body.String())
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证上游可能读成其他模型的表单字段和路径在转发前以 400 拒绝，带点的模型名不受影响。
+ * @param t 测试上下文。
+ */
+func TestProxy_RejectsAmbiguousModelLocation(t *testing.T) {
+	t.Parallel()
+	upstreamPaths := make(chan string, 1)
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamPaths <- r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`)
+	}))
+	env := setupProxyTestEnv(t, []testChannel{
+		{name: "images", models: "image-1,bad"},
+		{name: "gemini", upstreamProtocol: "gemini", models: "good-1.5"},
+	}, map[int]string{0: upstream.URL, 1: upstream.URL})
+	restrictTokenToModel(t, env, "images-token", "image-1")
+	restrictTokenToModel(t, env, "gemini-token", "good-1.5")
+
+	form := func(headers string) string {
+		return "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nimage-1\r\n--b\r\n" + headers + "\r\n\r\nbad\r\n--b--\r\n"
+	}
+	const geminiBody = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	for _, tc := range []struct {
+		name, path, body string
+		want             int
+	}{
+		{"model file field", "/v1/images/edits", form(`Content-Disposition: form-data; name="model"; filename="a.txt"`), http.StatusBadRequest},
+		{"extended name", "/v1/images/edits", form(`Content-Disposition: form-data; name*=utf-8''model`), http.StatusBadRequest},
+		{"repeated name", "/v1/images/edits", form(`Content-Disposition: form-data; name="x"; name="model"`), http.StatusBadRequest},
+		{"repeated disposition", "/v1/images/edits", form("Content-Disposition: form-data; name=\"x\"\r\nContent-Disposition: form-data; name=\"model\""), http.StatusBadRequest},
+		{"missing disposition", "/v1/images/edits", form("Content-Type: text/plain"), http.StatusBadRequest},
+		{"parent segment", "/v1beta/models/good-1.5/../bad:generateContent", geminiBody, http.StatusBadRequest},
+		{"encoded parent segment", "/v1beta/models/good-1.5/%2e%2e/bad:generateContent", geminiBody, http.StatusBadRequest},
+		{"encoded slashes", "/v1beta/models/good-1.5%2f..%2fbad:generateContent", geminiBody, http.StatusBadRequest},
+		{"current segment", "/v1beta/models/./good-1.5:generateContent", geminiBody, http.StatusBadRequest},
+		{"dotted model", "/v1beta/models/good-1.5:generateContent", geminiBody, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			contentType, plainToken := "application/json", "gemini-token"
+			if strings.HasPrefix(tc.body, "--b") {
+				contentType, plainToken = "multipart/form-data; boundary=b", "images-token"
+			}
+			req.Header.Set("Content-Type", contentType)
+			req.Header.Set("Authorization", "Bearer "+plainToken)
+			response := httptest.NewRecorder()
+			env.engine.ServeHTTP(response, req)
+			var got string
+			select {
+			case got = <-upstreamPaths:
+			default:
+			}
+			wantPath := ""
+			if tc.want == http.StatusOK {
+				wantPath = tc.path
+			}
+			if response.Code != tc.want || got != wantPath {
+				t.Fatalf("status=%d upstream path=%q, want %d with %q; body=%s", response.Code, got, tc.want, wantPath, response.Body.String())
+			}
+		})
+	}
+}
+
+/**
  * @brief 创建独立代理测试环境，仅注册生产代理路由。
  * @param t 测试上下文。
  * @param channels 初始渠道。
