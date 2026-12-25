@@ -316,3 +316,24 @@ test('300 个渠道的令牌候选按完整匹配集全选，收窄搜索后保�
     assert.equal(document.getElementById('selectedModelsCount').textContent, 2399);
   });
 });
+
+test('token editor and model picker share the pending channel preload and retry empty results', async () => {
+  let resolveChannels;
+  const respond = url => url === '/admin/channels'
+    ? new Promise(resolve => { resolveChannels = resolve; })
+    : { tokens: [{ id: 7, description: 'token' }] };
+  await withTokensPage(respond, async ({ actions, document, requests }) => {
+    const channelRequests = () => requests.filter(request => request.url === '/admin/channels').length;
+    openTokenEditor(document, 7);
+    const first = actions['show-model-select-modal']();
+    assert.equal(channelRequests(), 1);
+    resolveChannels([]);
+    await first;
+    actions['close-model-select-modal']();
+    const retry = actions['show-model-select-modal']();
+    assert.equal(channelRequests(), 2);
+    resolveChannels([{ id: 1, enabled: true, models: [{ model: 'restored' }] }]);
+    await retry;
+    assert.equal(document.getElementById('availableModelsContainer').rowCount, 1);
+  });
+});

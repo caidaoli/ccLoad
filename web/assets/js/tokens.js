@@ -1192,9 +1192,24 @@
     // ============================================================================
 
     /**
-     * 加载渠道数据（用于模型选择）
+     * @brief 页面预加载、令牌编辑与选择弹窗共享同一次渠道明细请求。
      */
-    async function loadChannelsData() {
+    let pendingChannelsLoad = null;
+
+    /**
+     * @brief 合并并发加载；请求结束后释放，空列表和失败仍可重试。
+     * @return 渠道及可用模型缓存更新结束的 Promise。
+     */
+    function loadChannelsData() {
+      pendingChannelsLoad ??= fetchChannelsData().finally(() => { pendingChannelsLoad = null; });
+      return pendingChannelsLoad;
+    }
+
+    /**
+     * @brief 加载渠道明细并聚合令牌可选模型，失败时保留已有缓存。
+     * @return 处理完响应或记录错误后完成的 Promise。
+     */
+    async function fetchChannelsData() {
       try {
         const data = await fetchDataWithAuth(`${API_BASE}/channels`);
         // API 直接返回渠道数组
