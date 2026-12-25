@@ -1675,23 +1675,39 @@
 
 
     /**
-     * 显示模型选择对话框
+     * @brief 选择弹窗打开期间渠道限制和已添加项不变，搜索复用同一批候选。
+     */
+    let modelCandidates = [];
+    let hasSourceModels = false;
+    let disposeModelRows = null;
+
+    /**
+     * @brief 打开模型选择对话框并按当前渠道限制建立候选集。
+     * @return 渠道数据加载并显示弹窗后完成的 Promise。
      */
     async function showModelSelectModal() {
       if (allChannels.length === 0) {
         await loadChannelsData();
       }
       selectedModelsForAdd.clear();
+      const existing = new Set(editAllowedModels.map(m => m.toLowerCase()));
+      const source = getAvailableModelsForCurrentChannelRestriction();
+      hasSourceModels = source.length > 0;
+      modelCandidates = source.filter(model => !existing.has(model.toLowerCase()));
       document.getElementById('modelSearchInput').value = '';
       renderAvailableModels('');
       openModal('modelSelectModal', closeModelSelectModal);
     }
 
     /**
-     * 关闭模型选择对话框
+     * @brief 关闭模型选择对话框，释放候选和滚动监听。
      */
     function closeModelSelectModal() {
       hideModal('modelSelectModal');
+      disposeModelRows?.();
+      disposeModelRows = null;
+      modelCandidates = [];
+      currentVisibleModels = [];
       selectedModelsForAdd.clear();
       lastClickedModel = null;
     }
@@ -1705,7 +1721,8 @@
     }
 
     /**
-     * 渲染可用模型列表
+     * @brief 保留完整搜索结果用于全选和 Shift 连选，仅挂载视口附近的候选。
+     * @param searchText 搜索框文本。
      */
     function renderAvailableModels(searchText) {
       const container = document.getElementById('availableModelsContainer');
@@ -1714,16 +1731,11 @@
       const visibleModelsCount = document.getElementById('visibleModelsCount');
       if (!container) return;
 
-      // 过滤已添加的模型
-      const existingModels = new Set(editAllowedModels.map(m => m.toLowerCase()));
-      const sourceModels = getAvailableModelsForCurrentChannelRestriction();
-      let models = sourceModels.filter(m => !existingModels.has(m.toLowerCase()));
-
-      // 搜索过滤
+      disposeModelRows?.();
+      disposeModelRows = null;
+      container.scrollTop = 0;
       const search = normalizeRestrictionFilter(searchText);
-      if (search) {
-        models = models.filter(m => m.toLowerCase().includes(search));
-      }
+      const models = search ? modelCandidates.filter(model => model.toLowerCase().includes(search)) : modelCandidates;
 
       // 保存当前可见模型列表（用于全选功能）
       currentVisibleModels = models;
@@ -1732,10 +1744,9 @@
       if (countSpan) countSpan.textContent = selectedModelsForAdd.size;
 
       if (models.length === 0) {
-        const isEmptyCache = sourceModels.length === 0;
         const message = search
           ? t('tokens.noMatchingModel')
-          : isEmptyCache
+          : !hasSourceModels
             ? t('tokens.channelNoModel')
             : t('tokens.allModelsAdded');
         container.innerHTML = `
@@ -1762,14 +1773,17 @@
         visibleModelsCount.textContent = t('tokens.visibleModelsCount', { count: models.length });
       }
 
-      container.innerHTML = models.map(model => `
-        <label class="model-option-item">
+      disposeModelRows = window.renderModelRows(container, container, models.length, index => {
+        const model = models[index];
+        const label = document.createElement('label');
+        label.className = 'model-option-item';
+        label.innerHTML = `
           <input type="checkbox" class="model-option-checkbox" data-model="${escapeHtml(model)}"
             data-action="toggle-model-for-add"
             ${selectedModelsForAdd.has(model) ? 'checked' : ''}>
-          <span class="model-option-label">${escapeHtml(model)}</span>
-        </label>
-      `).join('');
+          <span class="model-option-label">${escapeHtml(model)}</span>`;
+        return label;
+      });
     }
 
     /**

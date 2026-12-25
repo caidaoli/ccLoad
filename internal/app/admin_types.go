@@ -776,6 +776,8 @@ type ChannelModelStats struct {
  * @details Loomy 签到日独立提供，避免额度读取失败导致签到状态丢失。
  */
 type ChannelWithCooldown struct {
+	ModelPreview []string `json:"model_preview,omitempty"` ///< 列表摘要中的前 12 个请求模型名，此时 models 不含配置。
+	ModelCount   int      `json:"model_count,omitempty"`   ///< 摘要对应的去重请求模型总数。
 	*model.Config
 	CodexRequiresReauthorization  bool                     `json:"codex_requires_reauthorization,omitempty"`
 	CodexPlanType                 string                   `json:"codex_plan_type,omitempty"`

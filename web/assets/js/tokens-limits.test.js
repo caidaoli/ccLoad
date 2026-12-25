@@ -48,6 +48,10 @@ async function withTokensPage(respond, run) {
   let checkFormChanges;
   const window = {
     t: key => key,
+    renderModelRows(viewport, list, count, createRow) {
+      list.rowCount = count;
+      list.rowAt = createRow;
+    },
     i18n: { onLocaleChange() {} },
     initPageBootstrap(config) { bootstrap = config.run; },
     initSavedDateRangeFilter() {},
@@ -286,5 +290,29 @@ test('model picker applies Shift ranges and bulk toggles to the current search r
     await actions['update-token']();
     const update = requests.find(request => request.options.method === 'PUT');
     assert.deepEqual(JSON.parse(update.options.body).allowed_models, ['a-1', 'b-1']);
+  });
+});
+
+test('300 个渠道的令牌候选按完整匹配集全选，收窄搜索后保留屏外选中状态', async () => {
+  const channels = Array.from({ length: 300 }, (_, i) => ({
+    id: i + 1, enabled: true, name: i ? `channel-${i}` : '444',
+    models: Array.from({ length: i < 3 ? 2400 - i * 100 : 100 + i * 137 % 401 }, (_, j) => ({
+      model: `provider-${i % 48}/gpt-model-${String(j).padStart(4, '0')}`
+    }))
+  }));
+  const respond = url => url === '/admin/channels' ? channels : { tokens: [{ id: 7, description: 'token' }] };
+  await withTokensPage(respond, async ({ actions, changes, inputs, document }) => {
+    openTokenEditor(document, 7);
+    await actions['show-model-select-modal']();
+    const list = document.getElementById('availableModelsContainer');
+    assert.equal(list.rowCount, 27624);
+    inputs['filter-available-models']({ value: 'PROVIDER-0/' });
+    assert.equal(list.rowCount, 2400);
+    changes['toggle-select-all-models']({ checked: true });
+    inputs['filter-available-models']({ value: 'model-2399' });
+    assert.equal(list.rowCount, 1);
+    assert.match(list.rowAt(0).innerHTML, /checked/);
+    changes['toggle-select-all-models']({ checked: false });
+    assert.equal(document.getElementById('selectedModelsCount').textContent, 2399);
   });
 });
