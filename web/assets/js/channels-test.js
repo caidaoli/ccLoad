@@ -53,11 +53,27 @@ let testingDecisionChannel = false;
 let testingTargetModel = '';
 let testingTargetGroup = '';
 
+/**
+ * @brief 使用完整请求名打开渠道测试，编辑草稿仍直接采用传入的模型。
+ * @param channel 渠道列表行或编辑草稿。
+ * @param initialModel 预选的请求模型。
+ * @param targetModel 决策渠道的目标模型。
+ * @return 是否成功打开测试弹窗的 Promise。
+ */
 async function testChannel(channel, initialModel = '', targetModel = '') {
   if (!channel) return false;
   const { id, name } = channel;
 
-  const modelNames = [...new Set((channel.models || [])
+  let models = channel.model_preview ?? channel.models ?? [];
+  if (channel.model_count > models.length) {
+    try {
+      models = await loadChannelModelNames(channel);
+    } catch {
+      window.showError(window.t('channels.loadChannelsFailed'));
+      return false;
+    }
+  }
+  const modelNames = [...new Set(models
     .map(entry => typeof entry === 'string' ? entry : entry.model)
     .map(model => String(model || '').trim())
     .filter(Boolean))];

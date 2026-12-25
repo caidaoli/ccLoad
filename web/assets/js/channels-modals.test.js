@@ -1010,6 +1010,10 @@ function installEditChannelGlobals(channel, {
   };
   const globals = {
     window: {
+      renderModelRows(viewport, list, count, createRow) {
+        list.rowCount = count;
+        list.rowAt = createRow;
+      },
       t: key => key,
       showError: message => errors.push(message),
       channelAvatarContentHTML: () => '',
@@ -1037,6 +1041,7 @@ function installEditChannelGlobals(channel, {
     redirectTableData: [],
     selectedModelIndices: new Set(),
     currentModelFilter: '',
+    fetchDataWithAuth: async url => (await global.fetchAPIWithAuthRaw(url)).payload.data,
     fetchAPIWithAuthRaw: async (url, options) => {
       if (options?.method === 'PUT') {
         const payload = await global.fetchAPIWithAuth(url, options);
@@ -1356,6 +1361,26 @@ test('editing a Codex channel loads its AT row and full credential into read-onl
       channel,
       credentialInfo
     });
+  } finally {
+    fixture.restore();
+  }
+});
+
+test('复制摘要渠道使用编辑快照中的完整模型、重定向和 Key', async () => {
+  const channel = {
+    id: 93, name: 'router', auth_type: 'api_key', urls: [{ url: 'https://example.com' }],
+    models: Array.from({ length: 20 }, (_, i) => ({ model: `m${i}`, redirect_model: `target${i}` }))
+  };
+  const keys = [{ key_index: 0, api_key: 'test' }];
+  const fixture = installEditChannelGlobals(channel, { editorKeys: keys });
+  try {
+    global.channels = [{ ...channel, models: null, model_preview: ['m0'], model_count: 20 }];
+    global.document.createDocumentFragment = () => ({ appendChild() {} });
+    await loadChannelsModals().copyChannel(channel.id, channel.name);
+    assert.deepEqual(fixture.requests, ['/admin/channels/93/editor']);
+    assert.deepEqual(fixture.loadedKeys, keys);
+    assert.equal(global.redirectTableData.length, 20);
+    assert.equal(global.redirectTableData.at(-1).redirect_model, 'target19');
   } finally {
     fixture.restore();
   }
@@ -3555,7 +3580,7 @@ test('quick add derives an empty channel name and applies the setup atomically',
   const redirectCount = { textContent: '' };
   const channelNameInput = { value: '   ' };
   const globals = {
-    window: { t: key => key },
+    window: { t: key => key, renderModelRows() {} },
     document: {
       getElementById: id => ({
         redirectTableBody: redirectBody,
@@ -3805,4 +3830,32 @@ test('Key sorting confirms priorities without rebuilding keys, cancels drafts, a
   context.openKeySortModal();
   assert.equal(dialog.open, false);
   assert.deepEqual(readRows(), expected);
+});
+
+test('444 渠道的 2400 行按完整配置匹配冷却，搜索重定向后保留原索引', async () => {
+  const models = Array.from({ length: 2400 }, (_, i) => ({ model: `model-${i}`, redirect_model: `target-${i}` }));
+  models[0].model = 'upstream(high)';
+  models[1].model = 'upstream';
+  models[1].disabled = true;
+  models[2].model = 'upstream';
+  models[2399].redirect_model = 'upstream';
+  const fixture = installEditChannelGlobals({
+    id: 444, name: '444', urls: [{ url: 'https://example.com' }], models,
+    model_cooldowns: [{ model: 'target-2', cooldown_remaining_ms: 30000 }]
+  });
+  try {
+    const { editChannel, filterModelsByKeyword } = loadChannelsModals();
+    global.TemplateEngine.render = (id, data) => id === 'tpl-redirect-row' ? { ...data, querySelector: () => null } : null;
+    await editChannel(444);
+    const body = fixture.getElement('redirectTableBody');
+    assert.equal(body.rowCount, 2400);
+    assert.equal(global.redirectTableData[2399].cooldown_remaining_ms, 30000);
+    filterModelsByKeyword('TARGET-2398');
+    assert.equal(body.rowCount, 1);
+    assert.equal(body.rowAt(0).index, 2398);
+    filterModelsByKeyword('');
+    assert.equal(body.rowCount, 2400);
+  } finally {
+    fixture.restore();
+  }
 });

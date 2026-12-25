@@ -3052,6 +3052,11 @@ html[data-resolved-theme="dark"] .time-range-selector {
   z-index: var(--z-dropdown);
 }
 
+/* 虚拟窗口自行维护滚动锚点。 */
+.filter-dropdown--virtual {
+  overflow-anchor: none;
+}
+
 .filter-dropdown-item {
   display: flex;
   align-items: center;

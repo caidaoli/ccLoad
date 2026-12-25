@@ -57,6 +57,53 @@ func setupAdminTestServer(t *testing.T) (*Server, storage.Store, func()) {
 	return server, store, cleanup
 }
 
+/**
+ * @brief 验证模型摘要不影响尾部模型筛选、默认列表和重定向配置。
+ * @param t 测试上下文。
+ */
+func TestChannelListModelPreview(t *testing.T) {
+	server, store, cleanup := setupAdminTestServer(t)
+	defer cleanup()
+	cfg := &model.Config{Name: "router", URLs: model.ChannelURLs{{URL: "https://example.com"}}, Enabled: true}
+	for i := range 2000 {
+		cfg.ModelEntries = append(cfg.ModelEntries, model.ModelEntry{Model: fmt.Sprintf("provider/chat-model-%04d", i)})
+	}
+	cfg.ModelEntries = append(cfg.ModelEntries, model.ModelEntry{Model: cfg.ModelEntries[0].Model, RedirectModel: "other"})
+	if _, err := store.CreateConfig(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	list := func(query string) (ChannelWithCooldown, int) {
+		c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels?limit=20&model=provider/chat-model-1999"+query, nil))
+		server.HandleChannels(c)
+		var resp struct {
+			Data []ChannelWithCooldown `json:"data"`
+		}
+		mustUnmarshalJSON(t, w.Body.Bytes(), &resp)
+		if w.Code != http.StatusOK || len(resp.Data) != 1 {
+			t.Fatalf("status=%d rows=%d", w.Code, len(resp.Data))
+		}
+		return resp.Data[0], w.Body.Len()
+	}
+	preview, small := list("&models=preview")
+	full, large := list("")
+	t.Logf("list bytes: full=%d preview=%d", large, small)
+	if len(preview.ModelEntries) != 0 || preview.ModelCount != 2000 || len(preview.ModelPreview) != 12 || preview.ModelPreview[11] != "provider/chat-model-0011" || small >= large/10 {
+		t.Fatalf("invalid preview: count=%d names=%v", preview.ModelCount, preview.ModelPreview)
+	}
+	if len(full.ModelEntries) != 2001 || !slices.ContainsFunc(full.ModelEntries, func(entry model.ModelEntry) bool { return entry.RedirectModel == "other" }) || full.ModelCount != 0 {
+		t.Fatal("default response lost model configuration")
+	}
+	c, w := newTestContext(t, newRequest(http.MethodGet, "/admin/channels/1?models=names", nil))
+	server.handleGetChannel(c, full.ID)
+	var detail struct {
+		Data []string `json:"data"`
+	}
+	mustUnmarshalJSON(t, w.Body.Bytes(), &detail)
+	if len(detail.Data) != 2000 || !slices.Equal(detail.Data[:12], preview.ModelPreview) || detail.Data[1999] != "provider/chat-model-1999" {
+		t.Fatal("name list differs from preview or lost tail")
+	}
+}
+
 // TestHandleListChannels 测试列表查询
 func TestHandleListChannels(t *testing.T) {
 	server, store, cleanup := setupAdminTestServer(t)

@@ -708,9 +708,9 @@ test('点击模型标签复制请求模型名，失败时提示手动复制', as
     showError: msg => toasts.push(['error', msg])
   };
   try {
-    await copyChannelModelName({ dataset: { model: 'alias' } });
+    await copyChannelModelName('alias');
     fail = true;
-    await copyChannelModelName({ dataset: { model: 'gpt-5' } });
+    await copyChannelModelName('gpt-5');
     assert.deepEqual(copied, ['alias']);
     assert.deepEqual(toasts, [['success', 'channels.modelCopied:alias'], ['error', 'channels.keyCopyFailed:']]);
   } finally {

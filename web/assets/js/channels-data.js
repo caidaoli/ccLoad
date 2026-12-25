@@ -21,12 +21,42 @@ function buildChannelsListParams() {
   return params;
 }
 
+/**
+ * @brief 按行对象共享弹层和渠道测试的名称请求；列表刷新后自动失效。
+ */
+const channelModelNameRequests = new WeakMap();
+
+/**
+ * @brief 补齐大渠道的请求名，不加载重定向、定价或 Key。
+ * @param channel 带模型摘要的管理端列表行。
+ * @return 完整请求名数组的 Promise；失败时清除缓存并向调用方抛错。
+ */
+function loadChannelModelNames(channel) {
+  if (!channelModelNameRequests.has(channel)) {
+    const request = fetchDataWithAuth(`/admin/channels/${channel.id}?models=names`).then(names => {
+      if (!Array.isArray(names)) throw new Error('Invalid channel model names');
+      return names;
+    }).catch(error => {
+      channelModelNameRequests.delete(channel);
+      throw error;
+    });
+    channelModelNameRequests.set(channel, request);
+  }
+  return channelModelNameRequests.get(channel);
+}
+
+/**
+ * @brief 拉取当前页；仅管理列表请求模型摘要，令牌视图沿用独立权限契约。
+ * @param options 刷新额度和错误传播选项。
+ * @return 列表刷新完成的 Promise，过期请求不更新页面。
+ */
 async function loadChannels(options = {}) {
   const loadSequence = ++channelsLoadSequence;
   const usageStates = typeof snapshotOAuthUsageStates === 'function' ? snapshotOAuthUsageStates() : null;
   try {
     const params = buildChannelsListParams();
     const listBase = channelsReadURL('/admin/channels', '/dashboard/channels');
+    if (listBase === '/admin/channels') params.set('models', 'preview');
     params.set('range', channelStatsRange);
     const url = listBase + '?' + params.toString();
     const resp = await fetchAPIWithAuth(url);
@@ -251,5 +281,5 @@ function toPositiveNumber(value) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { loadChannels, loadChannelsFilterOptions, loadChannelStats };
+  module.exports = { loadChannelModelNames, loadChannels, loadChannelsFilterOptions, loadChannelStats };
 }

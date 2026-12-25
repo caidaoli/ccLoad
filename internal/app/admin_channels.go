@@ -255,8 +255,15 @@ func (s *Server) handleListChannels(c *gin.Context) {
 		out = append(out, channel)
 	}
 
-	// 填充空的重定向模型为请求模型（方便前端编辑时显示）
+	const previewLimit = 12
+	preview := c.Query("models") == "preview"
 	for i := range out {
+		if preview && len(out[i].ModelEntries) > previewLimit {
+			// ListConfigs 返回本次请求独有的配置；在所有筛选、统计完成后再移除模型明细。
+			out[i].ModelPreview, out[i].ModelCount = channelRequestNames(out[i].ModelEntries, previewLimit)
+			out[i].ModelEntries = nil
+			continue
+		}
 		fillChannelRedirectModels(out[i].Config)
 	}
 
@@ -613,6 +620,29 @@ func (metadata channelOAuthMetadata) channelView(cfg *model.Config) ChannelWithC
 	}
 }
 
+/**
+ * @brief 按渠道配置顺序去重请求名，与列表标签一致，不暴露重定向目标。
+ * @param entries 完整模型配置。
+ * @param limit 最多返回的名称数，列表与 CHANNEL_INLINE_MODEL_LIMIT 保持一致。
+ * @return 前 limit 个不同请求名。
+ * @return 不受 limit 限制的请求名总数。
+ */
+func channelRequestNames(entries []model.ModelEntry, limit int) ([]string, int) {
+	names := make([]string, 0, min(limit, len(entries)))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.Model)
+		if _, exists := seen[name]; name == "" || exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		if len(names) < limit {
+			names = append(names, name)
+		}
+	}
+	return names, len(seen)
+}
+
 func fillChannelRedirectModels(cfg *model.Config) {
 	for i := range cfg.ModelEntries {
 		if cfg.ModelEntries[i].RedirectModel == "" {
@@ -948,11 +978,20 @@ func (s *Server) HandleChannelByID(c *gin.Context) {
 	}
 }
 
-// 获取单个渠道（包含key_strategy信息）
+/**
+ * @brief 按 ID 获取管理端渠道详情；models=names 仅返回去重请求名，跳过 Key 与额度查询。
+ * @param c 管理接口上下文。
+ * @param id 渠道 ID。
+ */
 func (s *Server) handleGetChannel(c *gin.Context, id int64) {
 	cfg, err := s.store.GetConfig(c.Request.Context(), id)
 	if err != nil {
 		RespondError(c, http.StatusNotFound, fmt.Errorf("channel not found"))
+		return
+	}
+	if c.Query("models") == "names" {
+		names, _ := channelRequestNames(cfg.ModelEntries, len(cfg.ModelEntries))
+		RespondJSON(c, http.StatusOK, names)
 		return
 	}
 	keys, err := s.getAPIKeys(c.Request.Context(), id)

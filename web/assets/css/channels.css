@@ -3469,6 +3469,20 @@
       outline-offset: 2px;
     }
 
+    /* 以窗口为行高定位基准，避免弹层内边距参与滚动锚点计算。 */
+    .ch-model-window {
+      position: relative;
+      min-width: 0;
+      overflow-anchor: none;
+    }
+
+    .ch-model-window .ch-model-chip {
+      display: block;
+      min-height: calc(var(--model-row-height) - 4px);
+      margin-bottom: 4px;
+      white-space: normal;
+    }
+
     .ch-model-popover {
       position: absolute;
       top: calc(100% + 6px);
