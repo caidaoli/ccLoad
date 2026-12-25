@@ -620,6 +620,7 @@ func (s *Session) walk(value gjson.Result, restore bool, ctx jsonContext, p *jso
 		// 入口、出站和重试共享会话历史，未变的消息只检查一次。工具负载中同名字段仍按普通数据处理。
 		reuseItems := p.requestView != nil && depth == 1 && messageArrays[ctx.key] && !ctx.data && !ctx.definition
 		var err error
+		var flag string
 		value.ForEach(func(_, child gjson.Result) bool {
 			reuse := reuseItems && child.IsObject()
 			var key checkedJSON
@@ -631,7 +632,14 @@ func (s *Session) walk(value gjson.Result, restore bool, ctx jsonContext, p *jso
 				}
 			}
 			last, reasoningBytes, toolCiphertexts := p.last, p.reasoningBytes, p.toolCiphertexts
-			err = s.walk(child, restore, ctx, p, depth+1)
+			item := ctx
+			if ctx.data && !restore {
+				if strings.HasPrefix(flag, "-") && pairedSecret(flag, child.Str) {
+					item.key = flag
+				}
+				flag = child.Str
+			}
+			err = s.walk(child, restore, item, p, depth+1)
 			if reuse && err == nil && p.last == last && p.reasoningBytes == reasoningBytes && p.toolCiphertexts == toolCiphertexts {
 				s.markChecked(key)
 			}
@@ -680,7 +688,7 @@ func (s *Session) walkObject(members []jsonMember, restore bool, parent jsonCont
 			continue
 		}
 		if p.decoded != nil {
-			s.normalizeRawMatches(member.keyValue, p)
+			s.normalizeRawMatches(member.keyValue, "", p)
 		}
 		if restore && parent.textKeys {
 			if out := s.restore(key, false); out != key {
@@ -712,6 +720,18 @@ func (s *Session) walkObject(members []jsonMember, restore bool, parent jsonCont
 		// System One 的题名可与协议字段同名。Decisions 的选项值还会成为概率表的键。
 		if restore && parent.root && key == "answers" && child.IsObject() {
 			ctx.data, ctx.textKeys = true, true
+		}
+		if ctx.data && !restore && key == "value" && child.Type == gjson.String {
+			// {"name":"DB_PASSWORD","value":"…"} 的字段名在相邻成员中，HAR 的 cookies 条目由数组名说明用途。
+			name := lastString(members, "name")
+			if name == "" {
+				name = lastString(members, "key")
+			}
+			if pairedSecret(name, child.Str) {
+				ctx.key = name
+			} else if parent.key == "cookies" && actualHeaderCredential(child.Str) {
+				ctx.key = parent.key
+			}
 		}
 		questionName := depth == 1 && parent.key == "questions" && child.IsObject()
 		if !ctx.data && !questionName && (protocolKeys[key] || identifierKey(key)) {
@@ -841,7 +861,7 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 	switch {
 	case arguments && json.Valid([]byte(item)):
 		out, err = s.transformDocument(item, restore, jsonContext{data: true})
-	case ctx.toolResult && json.Valid([]byte(item)):
+	case ctx.toolResult && json.Valid([]byte(item)) && strings.ContainsAny(strings.TrimLeft(item, " \t\r\n")[:1], "{[\""): // 数字等标量没有内部结构，按字段名检查。
 		if restore {
 			out, err = s.transformDocument(item, true, jsonContext{data: true, textKeys: true})
 		} else {
@@ -850,7 +870,11 @@ func (s *Session) walkString(value gjson.Result, restore bool, ctx jsonContext, 
 	case restore:
 		out = s.restore(item, arguments)
 	default:
-		out, err = s.maskText(item, ctx.data && s.policy.namedSecret(ctx.key, item))
+		field := ""
+		if ctx.data {
+			field = ctx.key
+		}
+		out, err = s.maskText(item, field)
 	}
 	if err != nil || out == value.Str {
 		return err
@@ -1120,7 +1144,7 @@ func clipJSONMatch(text string, m jsonTextMatch, start int) jsonTextMatch {
 }
 
 func (s *Session) collectDecodedMatches(value gjson.Result, key string, p *jsonPatcher) error {
-	s.normalizeRawMatches(value, p)
+	s.normalizeRawMatches(value, key, p)
 	text := value.Str
 	if p.known && !strings.ContainsRune(value.Raw, '\\') && utf8.ValidString(value.Raw) {
 		return nil // already covered by the raw scope-value scan
@@ -1135,9 +1159,9 @@ func (s *Session) collectDecodedMatches(value gjson.Result, key string, p *jsonP
 	if err != nil {
 		return err
 	}
-	found = append([]match(nil), found...)
-	if !p.known && s.policy.namedSecret(key, text) {
-		found = append(found, match{0, len(text), "SECRET", "", false})
+	found = s.policy.withoutExcluded(slices.Clone(found), key, text)
+	if !p.known {
+		found = append(found, s.policy.fieldSecrets(key, text)...)
 	}
 	if len(found) > maxMatches {
 		return errTooManyMatches
@@ -1165,10 +1189,15 @@ func (s *Session) collectDecodedMatches(value gjson.Result, key string, p *jsonP
 	return nil
 }
 
-// Raw rules still see JSON syntax, keys and numeric values. When their hit is
-// inside a string, store the decoded value and cover complete escape sequences
-// so replacing part of a \\uXXXX or \\n cannot leave a broken JSON escape.
-func (s *Session) normalizeRawMatches(value gjson.Result, p *jsonPatcher) {
+/**
+ * @brief 把字符串内的原文命中换算为解码后的值，并去掉只有解码后才能排除的命中。
+ * @param value 命中所在的 JSON 字符串。
+ * @param key 解码后的字段名。
+ * @param p 当前文档的替换记录，已处理的原文命中就地改写，排除的命中 value 置空。
+ * @details 原文规则还会看到 JSON 语法、键名和数字。命中在字符串内时须覆盖完整的转义序列，
+ *          否则只替换 \uXXXX 或 \n 的一部分会破坏 JSON。
+ */
+func (s *Session) normalizeRawMatches(value gjson.Result, key string, p *jsonPatcher) {
 	end := value.Index + len(value.Raw) - 1
 	type boundary struct {
 		offset, index int
@@ -1215,7 +1244,7 @@ func (s *Session) normalizeRawMatches(value gjson.Result, p *jsonPatcher) {
 		m := &p.rawMatches[index]
 		m.value = text[spans[i][0]:spans[i][1]]
 		m.syntax = false
-		if s.policy.allowed(m.value) {
+		if s.policy.allowed(m.value) || s.policy.excluded(m.match, m.value == text, key, text) {
 			m.value = ""
 		}
 	}

@@ -210,6 +210,7 @@ func TestMaskAccuracy(t *testing.T) {
 	const fieldValue = "buildTier42Nightly"
 	const bearer = "opaque-token-value"
 	const cookie = "aX28yWHvV9gPk"
+	const card = "41111111" + "11111111"
 	const masked = "<masked>"
 	placeholder := regexp.MustCompile(`\{\{CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}\}\}`)
 	cases := []struct{ name, text, want string }{
@@ -262,6 +263,116 @@ func TestMaskAccuracy(t *testing.T) {
 		{"sort-key", "SORT_KEY=" + fieldValue, ""},
 		{"public-key", "PUBLIC_KEY=" + fieldValue, ""},
 		{"generic-key", "SIGNING_KEY=" + fieldValue, "SIGNING_KEY=" + masked},
+		{"flag-spaced", `tool --password ` + cookie + ` --verbose`, `tool --password ` + masked + ` --verbose`},
+		{"flag-quoted", `tool --api-key "` + cookie + `" run`, `tool --api-key "` + masked + `" run`},
+		{"mysql-attached-password", `mysql -h db -uroot -p` + cookie + ` app`, `mysql -h db -uroot -p` + masked + ` app`},
+		{"sshpass", `sshpass -p ` + cookie + ` ssh host`, `sshpass -p ` + masked + ` ssh host`},
+		{"curl-user", `curl -u admin:` + cookie + ` https://example.com`, `curl -u admin:` + masked + ` https://example.com`},
+		{"sql-identified-by", `CREATE USER app IDENTIFIED BY '` + cookie + `';`, `CREATE USER app IDENTIFIED BY '` + masked + `';`},
+		{"named-json-value", `{"name": "DB_PASSWORD", "value": "` + cookie + `"}`, `{"name": "DB_PASSWORD", "value": "` + masked + `"}`},
+		{"named-yaml-value", "- name: DB_PASSWORD\n  value: " + cookie + "\n", "- name: DB_PASSWORD\n  value: " + masked + "\n"},
+		{"go-short-assignment", `apiKey := "` + cookie + `"`, `apiKey := "` + masked + `"`},
+		{"map-index-assignment", `config["password"] = "` + cookie + `"`, `config["password"] = "` + masked + `"`},
+		{"getenv-default", `os.getenv("DB_PASSWORD", "` + cookie + `")`, `os.getenv("DB_PASSWORD", "` + masked + `")`},
+		{"xml-element", `<password>` + cookie + `</password>`, `<password>` + masked + `</password>`},
+		{"markdown-bold-label", `**Password:** ` + cookie + ` for staging`, `**Password:** ` + masked + ` for staging`},
+		{"markdown-code-value", "Password: `" + cookie + "`", "Password: `" + masked + "`"},
+		{"markdown-row", `| Password | ` + cookie + ` |`, `| Password | ` + masked + ` |`},
+		{"markdown-column", "| user | password |\n| --- | --- |\n| app | " + cookie + " |\n", "| user | password |\n| --- | --- |\n| app | " + masked + " |\n"},
+		{"password-prose", `the password for staging is ` + cookie + `.`, `the password for staging is ` + masked + `.`},
+		{"password-leading-symbol", `password=` + "$" + cookie + "#7", `password=` + masked},
+		{"password-variable", "password=$" + cookie, ""},
+		{"password-leading-percent", `password=` + "%" + cookie, `password=` + masked},
+		{"proxy-authorization", `Proxy-Authorization: Bearer ` + cookie, `Proxy-Authorization: Bearer ` + masked},
+		{"har-header", `{"name":"Authorization","value":"Bearer ` + cookie + `"}`, `{"name":"Authorization","value":"Bearer ` + masked + `"}`},
+		{"har-cookie", `"cookies":[{"name":"sid","value":"` + cookie + `"}]`, `"cookies":[{"name":"sid","value":"` + masked + `"}]`},
+		{"url-password-containing-at", "postgres://app:p@ss@" + cookie + "@db.internal/app", "postgres://app:" + masked + "@db.internal/app"},
+		{"google-access-token", "use ya29." + strings.Repeat("aB3_", 12) + " now", "use " + masked + " now"},
+		{"google-refresh-token", "use 1//0" + strings.Repeat("aB3_", 12) + " now", "use " + masked + " now"},
+		{"aws-sso-token", "use aoaAAAA" + strings.Repeat("aB3x", 20) + " now", "use " + masked + " now"},
+		{"flag-variable", `tool --password "$DB_PASSWORD" --verbose`, ""},
+		{"flag-followed-by-flag", `tool --token --verbose`, ""},
+		{"mysql-database-name", `mysql -u root -p production2024`, ""},
+		{"header-name-list", `[]string{"Authorization", "X-Api-Key"}`, ""},
+		{"named-json-reference", `{"name": "DB_PASSWORD", "value": "${DB_PASSWORD}"}`, ""},
+		{"getenv", `password := os.Getenv("DB_PASSWORD")`, ""},
+		{"markdown-description", `| password | required, 8-64 characters |`, ""},
+		{"password-policy-prose", `the password is required before 2026`, ""},
+		{"character-class", "token=A-Za-z" + "0-9+/=", ""},
+		{"character-class-quoted", `"token": "A-Za-z` + `0-9_-"`, ""},
+		{"encoding-alphabet", `secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"`, ""},
+		{"page-cursor", `"nextPageToken": "` + cookie + `"`, ""},
+		{"page-cursor-query", `sort=api_key&page_token=` + cookie, ""},
+		{"token-price", `cost_per_token = 1.5e-06*1000`, ""},
+		{"token-decimals", `tokenAmount = 10^decimals`, ""},
+		{"order-number", `订单号：` + card, ""},
+		{"tracking-number", `tracking number: ` + card, ""},
+		{"card-number", "card " + card, "card " + masked},
+		{"tokenizer-api-key", "tokenizer_api_key=" + cookie, "tokenizer_api_key=" + masked},
+		{"tokenizer-name", "tokenizer=" + cookie, ""},
+		{"async-token", "async_token=" + cookie, "async_token=" + masked},
+		{"async-token-camel", `"asyncToken": "` + cookie + `"`, `"asyncToken": "` + masked + `"`},
+		{"sync-token", `"nextSyncToken": "` + cookie + `"`, ""},
+		{"quoted-trailing-symbols", `config["password"] = "` + cookie + `!)"`, `config["password"] = "` + masked + `"`},
+		{"quoted-trailing-stars", `os.getenv("DB_PASSWORD", "` + cookie + `***")`, `os.getenv("DB_PASSWORD", "` + masked + `")`},
+		{"command-stops-at-separator", `mysql -uroot -p` + cookie + `;echo done`, `mysql -uroot -p` + masked + `;echo done`},
+		{"command-quoted-separator", `curl -H 'Accept: a; b' -H"X-Mode: c&d" -u admin:` + cookie + ` https://example.com`, `curl -H 'Accept: a; b' -H"X-Mode: c&d" -u admin:` + masked + ` https://example.com`},
+		{"command-continued-crlf", "Run curl first.\ndocker login \\\r\n  -u app \\\r\n  -p " + cookie + "\r\nthen -p other", "Run curl first.\ndocker login \\\r\n  -u app \\\r\n  -p " + masked + "\r\nthen -p other"},
+		{"command-separate-lines", "说明\n无关段\ncurl \\\r\n -u admin:" + cookie + "\n无关段\nmysql -p" + fieldValue + "\n结束", "说明\n无关段\ncurl \\\r\n -u admin:" + masked + "\n无关段\nmysql -p" + masked + "\n结束"},
+		{"command-continued-line", "docker login \\\n  -u app \\\n  -p " + cookie, "docker login \\\n  -u app \\\n  -p " + masked},
+		{"port-after-login", `docker login && docker run -p 8080:80 nginx`, ""},
+		{"port-after-login-prose", `run docker login then docker run -p 127.0.0.1:8080:80 nginx`, ""},
+		{"directory-after-mysql", `mysql -h db && mkdir -p build/out1`, ""},
+		{"option-after-redis", `redis-cli ping && ls -a somedir1`, ""},
+		{"user-after-curl", `curl https://example.com && docker run -u root:wheel1 img`, ""},
+		{"markdown-header-neighbor", "| Password | Region2026 |\n| --- | --- |\n| " + cookie + " | west |\n", "| Password | Region2026 |\n| --- | --- |\n| " + masked + " | west |\n"},
+		{"markdown-header-without-values", "| Password | Region2026 |\n| --- | --- |\n| ask the owner | west |\n", ""},
+		{"known-card-as-order", "card " + card + "\norder_id: " + card, "card " + masked + "\norder_id: " + card},
+		{"url-password-punctuation", "postgres://app:" + cookie + "@x,y(z)@db.internal/app", "postgres://app:" + masked + "@db.internal/app"},
+		{"url-host-list", "mongodb://app:" + cookie + "@db1:27017,db2:27017/app", "mongodb://app:" + masked + "@db1:27017,db2:27017/app"},
+		{"cookie-leading-dollar", `Cookie: theme=dark; sid=$` + cookie + `!`, `Cookie: ` + masked + `; sid=` + masked},
+		{"cookie-short-paired", `{"name":"Cookie","value":"SID=A9"}`, `{"name":"Cookie","value":"` + masked + `"}`},
+		{"password-inner-dollar", `password='` + cookie + `-$ABC9x2!'`, `password='` + masked + `'`},
+		{"variable-join", `cache_token=go1-$RUNNER_OS-$RUNNER_ARCH`, ""},
+		{"tokenizer-query", `sort=api_key&tokenizer=cl100k_base`, ""},
+		{"flag-stops-at-separator", `docker login --password ` + cookie + `;echo done`, `docker login --password ` + masked + `;echo done`},
+		{"curl-quoted-space", `curl -u 'admin:` + cookie + ` more42' https://example.com`, `curl -u 'admin:` + masked + `' https://example.com`},
+		{"curl-quoted-password", `curl -u admin:'` + cookie + `' https://example.com`, `curl -u admin:'` + masked + `' https://example.com`},
+		{"curl-password-apostrophe", `curl -u "admin:Mary's` + cookie + `!" https://example.com`, `curl -u "admin:` + masked + `" https://example.com`},
+		{"curl-email-user", `curl -u 'dev` + `@corp-mail.io:` + cookie + `'`, `curl -u '` + masked + `:` + masked + `'`},
+		{"option-quoted-space", `docker login --password "` + cookie + ` more42"`, `docker login --password "` + masked + `"`},
+		{"option-leading-dash", `docker login --password -a` + cookie + `x`, `docker login --password ` + masked},
+		{"option-leading-dash-symbol", `docker login --password "-` + `summer2026!"`, `docker login --password "` + masked + `"`},
+		{"option-quoted-apostrophe", `docker login --password "` + cookie + `'s more!"`, `docker login --password "` + masked + `"`},
+		{"option-quoted-usage", `run with --token "use 16 chars or more"`, ""},
+		{"yaml-quoted-space", "- name: DB_PASSWORD\n  value: \"Blue " + cookie + "\"\n", "- name: DB_PASSWORD\n  value: \"" + masked + "\"\n"},
+		{"yaml-flag-quoted-space", "args:\n  - --password\n  - \"" + cookie + " more42\"\n", "args:\n  - --password\n  - \"" + masked + "\"\n"},
+		{"yaml-flag-next-option", "args:\n  - --password\n  - \"--port=3306\"\n", ""},
+		{"har-cookie-escaped-slash", `{"cookies":[{"name":"sid","value":"` + cookie + `\/x"}]}`, `{"cookies":[{"name":"sid","value":"` + masked + `"}]}`},
+		{"mongo-single-port", `docker run --name mongo -p 27017 mongo`, ""},
+		{"option-equals-quoted-space", `docker login --password="Blue ` + cookie + `"`, `docker login --password="` + masked + `"`},
+		{"code-quoted-space", `password := "Blue ` + cookie + `"`, `password := "` + masked + `"`},
+		{"code-quoted-apostrophe", `config["password"] = "` + cookie + `'sWorld!"`, `config["password"] = "` + masked + `"`},
+		{"json-pair-quoted-space", `{"name":"DB_PASSWORD","value":"Blue ` + cookie + `"}`, `{"name":"DB_PASSWORD","value":"` + masked + `"}`},
+		{"password-hint-text", `{"password": "At least 8 characters", "newPassword": "Use 8–64 letters & digits"}`, ""},
+		{"password-hint-range", `{"password": "Must be 12-128 characters", "newPassword": "请输入 8-16位字母和数字"}`, ""},
+		{"password-hint-name", `{"password": "Enter your Windows11, OAuth2.0 or 16-byte password"}`, ""},
+		{"yaml-flag-quoted-short", "args:\n  - --password\n  - \"" + "Pass" + "123\"\n", "args:\n  - --password\n  - \"" + masked + "\"\n"},
+		{"yaml-value-leading-dash", "- name: DB_PASSWORD\n  value: \"-" + "summer2026\"\n", "- name: DB_PASSWORD\n  value: \"" + masked + "\"\n"},
+		{"cookie-template", `Cookie: sid={{tokenBase64}}; lang={v2Beta64}`, ""},
+		{"option-user-mysql", `docker login -u mysql --password ` + cookie, `docker login -u mysql --password ` + masked},
+		{"option-array-next-option", `["mysql","--password","--port=3306","app"]`, ""},
+		{"mongo-password", `mongo -u app -p ` + cookie, `mongo -u app -p ` + masked},
+		{"mongo-port-range", `docker run --name mongo -p 27017-27019:27017-27019 mongo`, ""},
+		{"password-inner-variable", `password='` + cookie + `-$USA_2026!'`, `password='` + masked + `'`},
+		{"har-cookie-unicode-escape", `"{\"cookies\":[{\"name\":\"a\",\"value\":\"first\u0026second\"},{\"name\":\"sid\",\"value\":\"` + cookie + `\"}]}"`, `"{\"cookies\":[{\"name\":\"a\",\"value\":\"` + masked + `\"},{\"name\":\"sid\",\"value\":\"` + masked + `\"}]}"`},
+		{"yaml-flag-value", "args:\n  - --password\n  - " + cookie + "\n", "args:\n  - --password\n  - " + masked + "\n"},
+		{"har-cookie-bracket", `{"cookies":[{"name":"a","value":"x]"},{"name":"sid","value":"` + cookie + `]X"}],"n":["value"]}`, `{"cookies":[{"name":"a","value":"x]"},{"name":"sid","value":"` + masked + `"}],"n":["value"]}`},
+		{"har-cookie-escaped", `"{\"cookies\":[{\"name\":\"a]\\\"b\",\"value\":\"` + cookie + `\"}],\"n\":[{\"value\":\"` + fieldValue + `\"}]}"`, `"{\"cookies\":[{\"name\":\"a]\\\"b\",\"value\":\"` + masked + `\"}],\"n\":[{\"value\":\"` + fieldValue + `\"}]}"`},
+		{"markdown-escaped-pipe", "| user | password |\n| --- | --- |\n| dev\\|Region2026 | " + cookie + " |\n", "| user | password |\n| --- | --- |\n| dev\\|Region2026 | " + masked + " |\n"},
+		{"markdown-cell-symbols", "| password |\n| --- |\n| `*" + cookie + "!` |\n", "| password |\n| --- |\n| `" + masked + "` |\n"},
+		{"html-trailing-stars", `Password: <code>` + cookie + `***</code>`, `Password: <code>` + masked + `</code>`},
+		{"url-password-semicolon", "postgres://app:ab@cd;ef12@db/app", "postgres://app:" + masked + "@db/app"},
 		{"known-ascii-boundary", "Value: " + learned, "Value: " + masked},
 	}
 	cfg := enabled()
@@ -696,6 +807,31 @@ func TestCapacityFailsClosed(t *testing.T) {
 	if err == nil || out != "" {
 		t.Fatal("capacity exhaustion returned plaintext")
 	}
+
+	// 无效匹配占满上限时，其后的凭据未经检查，不能原样外发。
+	const count = 65537
+	secret := "Q3zg" + "N92v"
+	placeholder := regexp.MustCompile(`\{\{CCLOAD_[A-Z_]+_[0-9a-f]{16}\}\}`)
+	words := enabled()
+	words.Words, words.WordsWhole, words.WordsAnyCase = []string{"é"}, true, true
+	for _, tc := range []struct {
+		name string
+		cfg  privacy.Config
+		text string
+		want string ///< 占位符统一替换为 X 后的结果，空表示应拒绝外发。
+	}{
+		{"url-passwords", enabled(), strings.Repeat("postgres://u:@h\n", count) + "postgres://u:" + secret + "@h", ""},
+		{"har-cookies", enabled(), `{"cookies":[` + strings.Repeat(`{"value":"********"},`, count) + `{"value":"` + secret + secret + `"}]}`, ""},
+		{"partial-words", words, strings.Repeat("née ", count) + "é", strings.Repeat("née ", count) + "X"},
+		{"overlapping-names", enabled(), strings.Repeat("ENV API_KEY "+"R9n7zZkQ2v8x\n", 33000), strings.Repeat("ENV API_KEY X\n", 33000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := newSession(t, privacy.NewEngine(), "limit", tc.cfg).MaskText(tc.text)
+			if (err != nil) != (tc.want == "") || placeholder.ReplaceAllString(got, "X") != tc.want {
+				t.Fatalf("unexpected result: %d bytes, %v", len(got), err)
+			}
+		})
+	}
 }
 
 func normalizeArguments(t *testing.T, value any) {
@@ -800,6 +936,176 @@ func TestToolCallPrivacyBoundaries(t *testing.T) {
 		inner := gjson.GetBytes(masked, tc.field).Str
 		if err != nil || gjson.Get(inner, "token_expires_at").Str != expiry || !strings.HasPrefix(gjson.Get(inner, "token").Str, "{{CCLOAD_") {
 			t.Errorf("%s: %s, %v", tc.field, inner, err)
+		}
+	}
+}
+
+/**
+ * @brief 验证工具负载中名称与值分开存放时，凭据被遮蔽而业务编号和游标保持原样。
+ * @param t 测试上下文。
+ */
+func TestToolPayloadPairsNamesWithValues(t *testing.T) {
+	const secret = "aX28yWHv" + "V9gPk"
+	const card = "41111111" + "11111111"
+	const order = "55555555" + "55554444"
+	payload := `{"command":["mysql","--password","` + secret + `","--host","db"],` +
+		`"env":[{"name":"DB_PASSWORD","value":"` + secret + `x"},{"name":"REGION","value":"ap-southeast-1"},{"name":"APP_PASSWORD","value":"` + secret + `!)"}],` +
+		`"headers":[{"name":"Proxy-Authorization","value":"Bearer ` + secret + `y"},{"name":"Set-Cookie","value":"sid=` + secret + `z; Path=/"},{"name":"Cookie","value":"a=${A}; sid=` + secret + `v"}],` +
+		`"cookies":[{"name":"sid","value":"` + secret + `u"},{"name":"theme","value":"dark"}],` +
+		`"argv":["psql","--no-password","release2026"],"gap":["--password",null,"release2026"],` +
+		`"tokenizer_api_key":"` + secret + `t","asyncToken":"` + secret + `s","tokenizer":"` + secret + `r",` +
+		`"order_id":"` + order + `","nextPageToken":"` + secret + `w","card":"` + card + `"}`
+	const shape = "<masked>"
+	placeholder := regexp.MustCompile(`\{\{CCLOAD_[A-Z][A-Z0-9_]{0,23}_[a-f0-9]{16}\}\}`)
+	hidden := map[string]string{
+		"command.2": shape, "env.0.value": shape, "env.2.value": shape, "card": shape,
+		"headers.0.value": "Bearer " + shape, "headers.1.value": "sid=" + shape + "; Path=/", "headers.2.value": "a=${A}; sid=" + shape,
+		"cookies.0.value": shape, "tokenizer_api_key": shape, "asyncToken": shape,
+	}
+	kept := []string{"command.0", "command.1", "command.3", "command.4", "env.0.name", "env.1.value", "headers.0.name", "headers.1.name", "order_id", "nextPageToken", "cookies.1.value", "argv.2", "gap.2", "tokenizer"}
+	for _, tc := range []struct{ event, field string }{{"function_call", "arguments"}, {"function_call_output", "output"}, {"mcp_tool_use", "input"}} {
+		t.Run(tc.event, func(t *testing.T) {
+			value := any(payload)
+			if tc.event == "mcp_tool_use" {
+				value = json.RawMessage(payload)
+			}
+			body, err := json.Marshal(map[string]any{"type": tc.event, tc.field: value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := newSession(t, privacy.NewEngine(), "pairs", enabled())
+			masked, err := session.MaskJSON(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner := gjson.GetBytes(masked, tc.field)
+			if inner.Type == gjson.String {
+				inner = gjson.Parse(inner.Str)
+			}
+			for path, want := range hidden {
+				if got := placeholder.ReplaceAllString(inner.Get(path).Str, shape); got != want {
+					t.Errorf("%s = %q, want %q", path, got, want)
+				}
+			}
+			for _, path := range kept {
+				if got, want := inner.Get(path).Str, gjson.Get(payload, path).Str; got != want {
+					t.Errorf("%s = %q, want %q", path, got, want)
+				}
+			}
+			restored, err := session.RestoreJSON(masked)
+			if err != nil || string(restored) != string(body) {
+				t.Fatalf("round trip: %s, %v", restored, err)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证结构化字段与正文登记相同的原值：允许名单和拦截规则按完整凭据判断，已知号码在业务编号字段中保持原样。
+ * @param t 测试上下文。
+ */
+func TestToolPayloadSecretsShareTextValues(t *testing.T) {
+	const secret = "aX28yW" + "HvV9gPk"
+	const card = "41111111" + "11111111"
+	call := func(payload string) []byte {
+		body, err := json.Marshal(map[string]any{"type": "function_call", "arguments": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	header := call(`{"headers":[{"name":"Authorization","value":"Bearer ` + secret + `"}]}`)
+
+	cfg := enabled()
+	cfg.Allow, cfg.BlockKinds = []string{secret, secret + "***"}, []string{"SECRET", "PASSWORD"}
+	allowed := newSession(t, privacy.NewEngine(), "allowed", cfg)
+	for _, body := range [][]byte{header, call(`{"code":"config[\"password\"] = \"` + secret + `***\""}`)} {
+		if got, err := allowed.MaskJSON(body); err != nil || string(got) != string(body) {
+			t.Fatalf("allowed credential: %s, %v", got, err)
+		}
+	}
+	cfg.Allow = nil
+	if _, err := newSession(t, privacy.NewEngine(), "blocked", cfg).MaskJSON(header); !errors.Is(err, privacy.ErrBlocked) {
+		t.Fatalf("blocked credential: %v", err)
+	}
+
+	session := newSession(t, privacy.NewEngine(), "known", enabled())
+	if _, err := session.MaskJSON(header); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := session.MaskText("use " + secret + " again"); err != nil || strings.Contains(got, secret) {
+		t.Fatalf("learned header credential: %q, %v", got, err)
+	}
+	if got, err := session.MaskText("card " + card); err != nil || strings.Contains(got, card) {
+		t.Fatalf("card: %q, %v", got, err)
+	}
+	result := func(output string) []byte {
+		body, err := json.Marshal(map[string]any{"type": "function_call_output", "output": output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for _, order := range [][]byte{call(`{"order_id":"` + card + `"}`), result(`{"\u8ba2\u5355\u53f7":"` + card + `"}`)} {
+		if got, err := session.MaskJSON(order); err != nil || string(got) != string(order) {
+			t.Errorf("order number: %s, %v", got, err)
+		}
+	}
+
+	cfg.Allow = []string{"Bearer " + secret, "theme=dark", "token=" + secret + "x"}
+	headers := newSession(t, privacy.NewEngine(), "headers", cfg)
+	learned := enabled()
+	learned.Allow = cfg.Allow
+	known := newSession(t, privacy.NewEngine(), "known-header", learned)
+	if got, err := known.MaskText("password=" + secret); err != nil || strings.Contains(got, secret) {
+		t.Fatalf("learned password: %q, %v", got, err)
+	}
+	for _, payload := range []string{
+		`{"Authorization":"Bearer ` + secret + `"}`,
+		`{"Authorization":"\u0042earer ` + secret + `"}`,
+		`{"Cookie":"token=` + secret + `x"}`,
+		`{"Cookie":"SID=${SESSION}; lang=","Authorization":"Bearer ${TOKEN}"}`,
+	} {
+		for _, body := range [][]byte{call(payload), result(payload)} {
+			for name, session := range map[string]*privacy.Session{"blocking": headers, "learned": known} {
+				if got, err := session.MaskJSON(body); err != nil || string(got) != string(body) {
+					t.Errorf("%s allowed header: %s, %v", name, got, err)
+				}
+			}
+		}
+	}
+	for _, body := range [][]byte{
+		call(`{"Cookie":"theme=dark; sid=` + secret + `"}`),
+		call(`{"Cookie":"theme=dark; sid=` + secret + `,x"}`),
+		call(`{"headers":[{"name":"Cookie","value":"SID=A9"}]}`),
+		call(`{"headers":[{"name":"Cookie","value":"sid=` + secret + `,x"}]}`),
+		call(`{"Authorization":" Bearer ` + secret + `y"}`),
+		result(`{"Cookie":"sid={550e8400-e29b-41d4-a716-446655440000}"}`),
+		call(`{"cookies":[{"name":"sid","value":"{550e8400-e29b-41d4-a716-446655440000}"}]}`),
+		call(`{"cookies":[{"name":"sid","value":"%2FbRk4%2Fqw%3D%3D"}]}`),
+		call(`{"Cookie":"session={%22sid%22:%22River9345%22}"}`),
+		call(`{"argv":["docker","login","--password","Pass` + `123"]}`),
+		call(`{"argv":["docker","login","--password","-aB7Qx9` + `wR4kPs"]}`),
+		result(`{"argv":["docker","login","--password","-aB7Qx9` + `wR4kPs"]}`),
+		[]byte(`{"parts":[{"functionResponse":{"name":"get_env","response":{"env":[{"name":"DB_PASSWORD","value":"82945327"}]}}}]}`),
+	} {
+		if got, err := headers.MaskJSON(body); !errors.Is(err, privacy.ErrBlocked) {
+			t.Errorf("credential was not blocked: %s, %v", got, err)
+		}
+	}
+	text := "token=" + secret + "x"
+	preview, err := privacy.Preview(cfg, text)
+	if _, sent := headers.MaskText(text); err != nil || preview.Blocked != errors.Is(sent, privacy.ErrBlocked) {
+		t.Errorf("preview differs from request: %+v, %v, %v", preview, err, sent)
+	}
+	for _, body := range [][]byte{
+		call(`{"argv":["mysql","--password","--port=3306","app"]}`),
+		result(`{"argv":["mysql","--password","--port=3306","app"]}`),
+		call(`{"cookies":[{"name":"sid","value":"XXXXXXXXXXXXXXXX"},{"name":"b","value":"%SESSION_ID%"},{"name":"c","value":"{{sessionId}}"}]}`),
+		call(`{"Cookie":"sid={{tokenBase64}}; b=%SESSION_ID%"}`),
+	} {
+		if got, err := headers.MaskJSON(body); err != nil || string(got) != string(body) {
+			t.Errorf("value without a credential changed: %s, %v", got, err)
 		}
 	}
 }

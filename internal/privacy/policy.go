@@ -3,6 +3,7 @@ package privacy
 import (
 	"crypto/sha256"
 	"errors"
+	"iter"
 	"regexp"
 	"regexp/syntax"
 	"runtime"
@@ -171,6 +172,7 @@ type scanText struct {
 	lower       string       ///< 等长的 ASCII 小写文本。
 	unusualFold bool         ///< 包含可折叠为 s 或 k 的非 ASCII 字符。
 	triples     [1024]uint32 ///< 长文本中出现过的三字节组合，每个字节只取低五位。
+	overflow    bool         ///< 某条规则过滤前的匹配数超过 maxMatches，其后的文本未检查，不能外发。
 }
 
 /**
@@ -221,7 +223,7 @@ func (src *scanText) mayContain(lit string) bool {
  * @param text 待扫描的解码文本。
  * @param record 预览记录来源的回调，生产扫描传 nil。
  * @return 检测候选，尚未合并会话已知值。
- * @return 命中数量超限时返回 errTooManyMatches。
+ * @return 命中数量或单条规则过滤前的匹配数超限时返回 errTooManyMatches。
  */
 func (p *Policy) scan(text string, record func(matches []match, source string, index int)) ([]match, error) {
 	var src scanText
@@ -241,7 +243,7 @@ func (p *Policy) scan(text string, record func(matches []match, source string, i
 			customIndex++
 		}
 		found = append(found, matches...)
-		if len(found) > maxMatches {
+		if src.overflow || len(found) > maxMatches {
 			return nil, errTooManyMatches
 		}
 	}
@@ -295,12 +297,13 @@ func (w wordMatcher) find(src *scanText, wholeOnly bool, out []match) []match {
 		return len(out) <= maxMatches
 	}
 	if w.re != nil && (!w.fold || src.unusualFold) {
-		for _, span := range w.re.FindAllStringIndex(text, maxMatches+1) {
-			if !add(span[0], span[1]) {
-				break
+		for offset := 0; ; {
+			span := w.re.FindStringIndex(text[offset:])
+			if span == nil || !add(offset+span[0], offset+span[1]) {
+				return out
 			}
+			offset += span[1]
 		}
-		return out
 	}
 	if !src.mayContain(w.text) {
 		return out
@@ -367,15 +370,72 @@ func asciiLower(s string) string {
  * @brief 根据正则语法定位必含字面量，跳过不可能匹配的区段。
  */
 type gate struct {
-	lits       []literal  ///< 每次匹配至少包含其中一个字面量，空表示无法预筛。
-	foldLits   []literal  ///< 含特殊折叠字符时，额外检查可出现在必含字面量中的字符。
-	prefix     bool       ///< 规则以行首或一个边界字符开头，窗口保留左侧分隔符。
-	separators *[256]bool ///< 正则无法跨过的 ASCII 分隔符，仅在存在字面量时使用。
+	lits       []literal   ///< 每次匹配至少包含其中一个字面量，空表示无法预筛。
+	set        *literalSet ///< 一次扫描同时查找 lits，字面量较少或过短时为 nil。
+	foldLits   []literal   ///< 含特殊折叠字符时，额外检查可出现在必含字面量中的字符。
+	prefix     bool        ///< 规则以行首或一个边界字符开头，窗口保留左侧分隔符。
+	separators *[256]bool  ///< 正则无法跨过的 ASCII 分隔符，仅在存在字面量时使用。
+	lines      bool        ///< 同 detector.lines，换行也作为分隔符，反斜杠续行除外。
 }
 
 type literal struct {
 	text string // ASCII-lowercased when fold
 	fold bool
+}
+
+/**
+ * @brief 改用 literalSet 的最少字面量个数，更少时逐个调用 strings.Index 更快。
+ */
+const minSetLiterals = 4
+
+/**
+ * @brief 一次扫描同时查找多个字面量，避免逐个搜索全文。
+ */
+type literalSet struct {
+	starts     [1024]uint32  ///< 各字面量的前三个字节，格式同 scanText.triples。
+	candidates [32][]literal ///< 按第三个字节的低五位分组的字面量。
+}
+
+/**
+ * @brief 为一组字面量建立查找表。
+ * @param lits 各至少三个字节的字面量。
+ * @return 可并发使用的只读查找表。
+ */
+func newLiteralSet(lits []literal) *literalSet {
+	s := new(literalSet)
+	for _, l := range lits {
+		third := l.text[2] & 31
+		s.starts[pairIndex(l.text, 2)] |= 1 << third
+		s.candidates[third] = append(s.candidates[third], l)
+	}
+	return s
+}
+
+/**
+ * @brief 按起始位置升序遍历所有出现的字面量，结果可以重叠。
+ * @param src 本次扫描的原文和共享索引。
+ * @return 起始字节下标与对应的字面量。
+ */
+func (s *literalSet) all(src *scanText) iter.Seq2[int, literal] {
+	return func(yield func(int, literal) bool) {
+		text := src.lower
+		triple := uint32(0)
+		for i := range len(text) {
+			triple = triple<<5 | uint32(text[i]&31)
+			if s.starts[triple>>5&1023]&(1<<(triple&31)) == 0 || i < 2 {
+				continue
+			}
+			for _, l := range s.candidates[triple&31] {
+				haystack := text
+				if !l.fold {
+					haystack = src.text
+				}
+				if strings.HasPrefix(haystack[i-2:], l.text) && !yield(i-2, l) {
+					return
+				}
+			}
+		}
+	}
 }
 
 /**
@@ -421,7 +481,11 @@ func newGate(re *regexp.Regexp) gate {
 	if slices.ContainsFunc(minimal, func(l literal) bool { return l.fold && strings.Contains(l.text, "k") }) {
 		foldLits = append(foldLits, literal{text: "\u212A"})
 	}
-	return gate{lits: minimal, foldLits: foldLits, separators: &separators, prefix: prefix}
+	g := gate{lits: minimal, foldLits: foldLits, separators: &separators, prefix: prefix}
+	if len(minimal) >= minSetLiterals && len(minimal[0].text) >= 3 {
+		g.set = newLiteralSet(minimal)
+	}
+	return g
 }
 
 /**
@@ -519,6 +583,16 @@ func excludeMatchedBytes(re *syntax.Regexp, separators *[256]bool) {
 }
 
 /**
+ * @brief 判断匹配能否跨过指定字节。
+ * @param text 待扫描的原文。
+ * @param i 字节下标。
+ * @return 该字节可作为窗口边界时为 true。
+ */
+func (g gate) separates(text string, i int) bool {
+	return g.separators[text[i]] || g.lines && text[i] == '\n' && !strings.HasSuffix(strings.TrimSuffix(text[:i], "\r"), `\`)
+}
+
+/**
  * @brief 仅搜索包含必要字面量的完整区段，按原文顺序合并重叠窗口。
  * @param src 本次扫描的原文和共享索引。
  * @return 原文中的候选字节范围，空表示不可能匹配。
@@ -533,6 +607,40 @@ func (g gate) windows(src *scanText) [][2]int {
 		lits = g.foldLits
 	}
 	var windows [][2]int
+	// 展开字面量所在的窗口，已占满全文或窗口过多时返回 false。
+	add := func(i int, l literal) bool {
+		start, end := i, i+len(l.text)
+		for start > 0 && !g.separates(text, start-1) {
+			start--
+		}
+		for end < len(text) && !g.separates(text, end) {
+			end++
+		}
+		if g.prefix && start > 0 {
+			start--
+		}
+		windows = append(windows, [2]int{start, end})
+		return (start > 0 || end < len(text)) && len(windows) <= maxMatches
+	}
+	possible := 0
+	if g.set != nil && !src.unusualFold {
+		for _, l := range lits {
+			if src.mayContain(l.text) {
+				possible++
+			}
+		}
+	}
+	if possible >= minSetLiterals {
+		for i, l := range g.set.all(src) {
+			if n := len(windows); n > 0 && i < windows[n-1][1] {
+				continue
+			}
+			if !add(i, l) {
+				return [][2]int{{0, len(text)}}
+			}
+		}
+		lits = nil
+	}
 	for _, l := range lits {
 		if !src.mayContain(l.text) {
 			continue
@@ -546,22 +654,10 @@ func (g gate) windows(src *scanText) [][2]int {
 			if i < 0 {
 				break
 			}
-			i += from
-			start, end := i, i+len(l.text)
-			for start > 0 && !g.separators[text[start-1]] {
-				start--
-			}
-			for end < len(text) && !g.separators[text[end]] {
-				end++
-			}
-			if g.prefix && start > 0 {
-				start--
-			}
-			if start == 0 && end == len(text) || len(windows) >= maxMatches {
+			if !add(from+i, l) {
 				return [][2]int{{0, len(text)}}
 			}
-			windows = append(windows, [2]int{start, end})
-			from = end + 1
+			from = windows[len(windows)-1][1] + 1
 		}
 	}
 	slices.SortFunc(windows, func(a, b [2]int) int { return a[0] - b[0] })

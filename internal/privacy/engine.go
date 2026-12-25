@@ -243,7 +243,7 @@ func (s *Session) MaskText(text string) (string, error) {
 		return text, nil
 	}
 	defer s.addMaskTime(time.Now())
-	return s.maskText(text, false)
+	return s.maskText(text, "")
 }
 
 /**
@@ -277,20 +277,17 @@ func (s *Session) addMaskTime(start time.Time) {
 /**
  * @brief 对普通文本和工具密钥字段应用拦截及替换规则。
  * @param text 明文。
- * @param namedSecret 是否按工具字段名遮蔽整个值。
+ * @param field 工具字段名，用于遮蔽密钥字段的整个值和排除业务编号；普通文本为空。
  * @return 遮蔽后文本，出错时为空。
  * @return 命中拦截类型返回可匹配 ErrBlocked 的 BlockedError，检测或字典容量超限返回对应错误。
  */
-func (s *Session) maskText(text string, namedSecret bool) (string, error) {
+func (s *Session) maskText(text, field string) (string, error) {
 	if len(text) > maxTextBytes {
 		return "", errors.New("privacy text exceeds 64 MiB")
 	}
-	var found []match
-	if namedSecret {
-		found = []match{{0, len(text), "SECRET", "", false}}
-		if len(s.policy.config.BlockKinds) == 0 {
-			return s.apply(text, found)
-		}
+	found := s.policy.fieldSecrets(field, text)
+	if len(found) == 1 && found[0].end-found[0].start == len(text) && len(s.policy.config.BlockKinds) == 0 {
+		return s.apply(text, found)
 	}
 	detected, err := s.policy.find(text)
 	if err != nil {
@@ -307,7 +304,7 @@ func (s *Session) maskText(text string, namedSecret bool) (string, error) {
 		return text, nil
 	}
 	found = slices.Grow(found, len(detected)+len(known))
-	found = append(append(found, detected...), known...)
+	found = s.policy.withoutExcluded(append(append(found, detected...), known...), field, text)
 	return s.apply(text, found)
 }
 
@@ -763,7 +760,7 @@ func (k *knownIndex) find(text string) []match {
 }
 
 /**
- * @brief 获取当前位置最长的可遮蔽已知值，且继续校验手机号的当前语境。
+ * @brief 获取当前位置最长的可遮蔽已知值，且继续校验手机号、身份证和银行卡的当前语境。
  * @param text 待扫描文本。
  * @param i 候选值首字节，左侧为普通分隔符或汉字。
  * @param afterHan 左侧为汉字时仅接受强 ASCII 凭据。
@@ -777,7 +774,7 @@ func (k *knownIndex) at(text string, i int, afterHan bool) *entry {
 		if beforeWord && !unicode.Is(unicode.Han, next) || (afterHan || beforeWord) && !item.allowsHanBoundary() {
 			return false
 		}
-		return item.kind != "PHONE" || phoneAt(text, i, end)
+		return item.category != "personal" || personalNumberAt(item.kind, text, i, end)
 	}
 	if i+1 < len(text) {
 		for _, g := range k.pairs[uint16(text[i])<<8|uint16(text[i+1])] {

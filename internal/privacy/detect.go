@@ -1,5 +1,6 @@
 // Detection patterns and validators are adapted from yetone/magpie at
-// c74b932c8288e8aa103d0a231b57f3d71bd75b6d (MIT). See LICENSE.magpie.
+// c74b932c8288e8aa103d0a231b57f3d71bd75b6d, with later rules from
+// 2244b6b34 (MIT). See LICENSE.magpie.
 package privacy
 
 import (
@@ -29,10 +30,10 @@ type detector struct {
 	check          func(string) bool
 	at             func(string, int, int) bool
 	groups         []string
-	field          bool ///< 捕获组 1 是赋值右侧；空赋值后从下一字段重新匹配。
-	url            bool ///< 捕获组 1 是 HTTP(S) 链接的路径与查询部分，可含多个凭据。
-	header         bool ///< 捕获可选的 shell 引号与正文中的鉴权头名称。
-	gate           gate ///< 由正则表达式推导的只读预筛选条件。
+	lines          bool                              ///< 匹配不跨行，反斜杠续行除外；用于正则因续行而无法自动在换行处切分的规则。
+	field          bool                              ///< 捕获组 1 是赋值右侧；空赋值后从下一字段重新匹配。
+	gate           gate                              ///< 由正则表达式推导的只读预筛选条件。
+	finder         func(detector, *scanText) []match ///< 由专用扫描确定取值范围的规则，re 仅用于定位起点，也可为 nil；finder 为 nil 表示按捕获组取值。
 }
 
 /**
@@ -43,7 +44,7 @@ const (
 	tokenChars      = alnum + "_-"
 	secretNames     = `password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|token|credential`
 	secretSeparator = `(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|は[ \t]*|는[ \t]*)["'“「]?` ///< 多语言密钥标签和值之间的分隔与可选引号。
-	secretChars     = `[A-Za-z0-9_\-./+=~!@#%^&*]`
+	secretChars     = `[A-Za-z0-9_\-./+=~!@#$%^&*]`
 	labelSep        = `["']?[ \t]*(?:[:#=：][ \t]*)?`
 	months          = `(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`
 )
@@ -66,18 +67,24 @@ var builtinRules = []detector{
 	pattern("API_KEY", "", `cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}|v1\.0-[A-Za-z0-9]{16,}-[A-Za-z0-9]{40,}`, tokenChars, nil),
 	pattern("TOKEN", "", `eyJhIjoi[A-Za-z0-9+/_-]{40,}={0,2}`, tokenChars, cloudflareTunnel),
 	{kind: "SECRET", field: true, mayMatch: assignmentValue.MatchString, re: regexp.MustCompile(`(?i)\bx-auth-(?:user-service-)?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9._-]{16,})`), check: realValue},
-	pattern("PASSWORD", "", `[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s@/?#"'<>]{3,})@`, "", realValue),
-	{kind: "SECRET", url: true, re: regexp.MustCompile(`\b(?i:https?)://[\p{L}\p{M}\p{N}._~%!$&+,;=:@\[\]-]+([/?][\p{L}\p{M}\p{N}._~%!$&()+,;=:@/?#-]*)`)},
+	pattern("PASSWORD", "", `[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s@/?#"'<>]*(?:@[A-Za-z0-9_\-.+=~!@$%^&*:;,()]*)*)@`, "", urlPassword),
+	pattern("TOKEN", "", `ya29\.[A-Za-z0-9_.-]{19,}[A-Za-z0-9_-]|aoaAAAA[A-Za-z0-9_-]{40,}(?::[A-Za-z0-9+/=]{20,})?|aorAAAA[A-Za-z0-9_-]{40,}(?::[A-Za-z0-9+/=]{20,})?`, tokenChars, nil),
+	pattern("TOKEN", "", `(?:^|[^A-Za-z0-9_:/.-])(1//0[A-Za-z0-9_-]{20,})`, tokenChars, nil),
+	{kind: "SECRET", finder: detector.findURLSecrets, re: regexp.MustCompile(`\b(?i:https?)://[\p{L}\p{M}\p{N}._~%!$&+,;=:@\[\]-]+([/?][\p{L}\p{M}\p{N}._~%!$&()+,;=:@/?#-]*)`)},
 	{kind: "SECRET", field: true, mayMatch: hasSecretAssignment, re: regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(?:` + secretNames + `)[A-Za-z0-9_.-]*["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
 	{kind: "SECRET", field: true, mayMatch: assignmentValue.MatchString, re: regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_.-]*_(?:KEY|PASS)["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{8,})`), check: secretValue, at: secretAt},
-	{kind: "SECRET", header: true, re: regexp.MustCompile(`(?m)(?:^[ \t]*(?:[<>][ \t]*)?|(?:^|[ \t])(?:-H[ \t]*|--header(?:[ \t]+|=))(["']))((?i:authorization|(?:set-)?cookie))[ \t]*:[ \t]*`)},
+	{kind: "SECRET", finder: detector.findHeaderSecrets, re: regexp.MustCompile(`(?m)(?:^[ \t]*(?:[<>][ \t]*)?|(?:^|[ \t])(?:-H[ \t]*|--header(?:[ \t]+|=))(["']))((?i:(?:proxy-)?authorization|(?:set-)?cookie))[ \t]*:[ \t]*`)},
 	{kind: "SECRET", field: true, mayMatch: assignmentValue.MatchString, re: regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])["']?key["']?[ \t]*[:=][ \t]*["']?(` + secretChars + `{16,})`), check: secretValue, at: secretAt},
-	{kind: "PASSWORD", field: true, re: regexp.MustCompile(`(?i)(?:密码|密碼|口令|PIN[ ]?[码碼]|安全[码碼]|パスワード|暗証番号|비밀번호|암호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|は[ \t]*|는[ \t]*)?["'“「]?(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#%^&*])`), check: realValue},
-	{kind: "SECRET", field: true, mayMatch: hasSecretSeparator, re: regexp.MustCompile(`(?i)(?:密[钥鑰]|秘[钥鑰]|私[钥鑰]|金[钥鑰]|令牌|[权權]杖|授[权權][码碼]|秘密鍵|トークン|シークレット|APIキー|アクセスキー|토큰|비밀키|API[ ]?키|` + secretNames + `|api key|key)[ \t]*` + secretSeparator + `(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#%^&*])`), check: secretValue, at: secretAt},
+	{kind: "PASSWORD", field: true, re: regexp.MustCompile(`(?i)(?:密码|密碼|口令|PIN[ ]?[码碼]|安全[码碼]|パスワード|暗証番号|비밀번호|암호|비번)[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|は[ \t]*|는[ \t]*)?["'“「]?(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#$%^&*])`), check: realValue},
+	{kind: "SECRET", field: true, mayMatch: hasSecretSeparator, re: regexp.MustCompile(`(?i)(?:密[钥鑰]|秘[钥鑰]|私[钥鑰]|金[钥鑰]|令牌|[权權]杖|授[权權][码碼]|秘密鍵|トークン|シークレット|APIキー|アクセスキー|토큰|비밀키|API[ ]?키|` + secretNames + `|api key|key)[ \t]*` + secretSeparator + `(` + secretChars + `{3,63}[A-Za-z0-9_\-/+=~!@#$%^&*])`), check: secretValue, at: secretAt},
+	{kind: "SECRET", finder: detector.findContextSecrets},
+	{kind: "SECRET", finder: detector.findHARCookies, re: regexp.MustCompile(`\\?"cookies\\?"\s*:\s*\[`)},
+	{kind: "PASSWORD", lines: true, re: regexp.MustCompile(commandSecret), check: argumentPassword},
+	pattern("PASSWORD", "", `(?i)\b(?:identified(?:[ \t]+with[ \t]+\S+)?[ \t]+by|password)[ \t]+'([^'\s]{4,})'`, "", argumentPassword),
 	{kind: "EMAIL", category: "personal", re: regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), bound: alnum + "_%+-", check: realEmail},
 	{kind: "PHONE", category: "personal", re: regexp.MustCompile(`(?:\+?86[- ]?)?1[3-9]\d{9}`), bound: alnum, mayMatch: digitRun(11, false), at: phoneAt},
-	{kind: "ID_CARD", category: "personal", re: regexp.MustCompile(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, mayMatch: digitRun(17, false), check: chineseID},
-	{kind: "BANK_CARD", category: "personal", re: regexp.MustCompile(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, mayMatch: digitRun(12, true), check: luhn},
+	{kind: "ID_CARD", category: "personal", re: regexp.MustCompile(`[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`), bound: alnum, mayMatch: digitRun(17, false), check: chineseID, at: notRecordNumber},
+	{kind: "BANK_CARD", category: "personal", re: regexp.MustCompile(`[3-6]\d{3}(?:[ -]?\d{4}){2,3}(?:[ -]?\d{1,3})?`), bound: alnum, mayMatch: digitRun(12, true), check: luhn, at: notRecordNumber},
 	pattern("SSN", "ssn", `\d{3}-\d{2}-\d{4}`, alnum+"-", ssnOK),
 	pattern("SSN", "ssn", `(?i:\bssn|\bsocial[ \t]+security(?:[ \t]+(?:number|no\.?|#))?)`+labelSep+`(?:(?i:is)[ \t]+)?["']?(\d{9}|\d{3} \d{2} \d{4})`, alnum, ssnOK),
 	pattern("PASSPORT", "passport", `(?:(?i:\bpassport(?:[ \t]*(?:no\.?|number|num|#))?|\breisepass(?:nummer)?)|护照(?:号码|号)?|護照(?:號碼|号码|番号)?|パスポート(?:番号)?)`+labelSep+`(?:(?i:is|was)[ \t]+|是[ \t]*|は[ \t]*)?["']?([A-Z0-9]{6,9})`, alnum, passportOK),
@@ -102,7 +109,10 @@ var builtinRules = []detector{
  */
 func init() {
 	for i := range builtinRules {
-		builtinRules[i].gate = newGate(builtinRules[i].re)
+		if re := builtinRules[i].re; re != nil {
+			builtinRules[i].gate = newGate(re)
+			builtinRules[i].gate.lines = builtinRules[i].lines
+		}
 	}
 }
 
@@ -230,6 +240,7 @@ func hasMACSeparators(text string) bool {
  * @brief 在规则允许的文本窗口内查找匹配；空赋值不消耗后续字段。
  * @param src 本次扫描的原文和共享索引。
  * @return 原文中的匹配及捕获组字节下标，至多超过命中上限一项。
+ * @note 匹配数超过命中上限时停止查找并设置 src.overflow，由策略拒绝外发，避免其后的凭据漏检。
  */
 func (r detector) matches(src *scanText) [][]int {
 	text := src.text
@@ -271,6 +282,7 @@ func (r detector) matches(src *scanText) [][]int {
 			break
 		}
 	}
+	src.overflow = src.overflow || len(out) > maxMatches
 	return out
 }
 
@@ -333,11 +345,8 @@ func cloudflareTunnel(value string) bool {
  */
 func (r detector) find(src *scanText) []match {
 	text := src.text
-	if r.url {
-		return r.findURLSecrets(src)
-	}
-	if r.header {
-		return r.findHeaderSecrets(src)
+	if r.finder != nil {
+		return r.finder(r, src)
 	}
 	var out []match
 	for _, indices := range r.matches(src) {
@@ -514,12 +523,58 @@ func urlBase64Secret(value string) bool {
 	return err == nil
 }
 
+/**
+ * @brief 排除变量、模板、通配符和掩码示例，保留恰以 $、%、* 开头的密码。
+ * @param v 候选值。
+ * @return 值本身可能是凭据时为 true。
+ */
 func realValue(v string) bool {
-	return v != "" && !strings.ContainsAny(v[:1], "$%{<[*") && strings.Trim(v, "*xX.") != ""
+	if v == "" || strings.ContainsAny(v[:1], "{<[") || strings.Trim(v, "*xX.") == "" {
+		return false
+	}
+	return !strings.ContainsAny(v[:1], "$%*") || symbolPassword(v)
+}
+
+/**
+ * @brief 由分隔符拼接大写环境变量的模板，例如 go-$RUNNER_OS-$RUNNER_ARCH。
+ */
+var variableJoin = regexp.MustCompile(`[-_./:]\$[A-Z][A-Z_]{2,}(?:[-./:$]|$)`)
+
+/**
+ * @brief 变量名、格式串、密码哈希和指针引用都不会出现的符号。
+ */
+const passwordSymbols = "!@#^~?"
+
+/**
+ * @brief 判断以 $、%、* 开头的值是密码，而非 $VAR、%s、%TOKEN%、$2b$ 哈希、*ptr 或 **** 掩码。
+ * @param v 以上述符号之一开头的候选值。
+ * @return 去掉首字符后仍含字母、数字及不会用于引用的符号；% 开头时允许只含字母数字。
+ */
+func symbolPassword(v string) bool {
+	rest := v[1:]
+	if len(v) < 8 || strings.IndexByte(rest, v[0]) >= 0 || strings.ContainsAny(rest, "(){}[]") ||
+		!strings.ContainsAny(rest, "0123456789") || strings.IndexFunc(rest, unicode.IsLetter) < 0 {
+		return false
+	}
+	return strings.ContainsAny(rest, passwordSymbols) || v[0] == '%' && strings.Trim(rest, alnum) == ""
+}
+
+/**
+ * @brief 检查连接串中的密码，允许未编码的 @ 和以百分号编码开头的值。
+ * @param v 用户名冒号之后、主机名前最后一个 @ 之前的内容。
+ * @return 至少三个字符且不是变量或掩码时为 true。
+ */
+func urlPassword(v string) bool {
+	if len(v) >= 3 && v[0] == '%' {
+		if decoded, err := url.PathUnescape(v); err == nil && decoded != v {
+			return true
+		}
+	}
+	return len(v) >= 3 && realValue(v)
 }
 
 func secretValue(v string) bool {
-	if !realValue(v) || pathValue(v) || versionPattern.MatchString(v) || namesCode(v) {
+	if !realValue(v) || variableJoin.MatchString(v) || pathValue(v) || versionPattern.MatchString(v) || namesCode(v) || mathValue(v) || characterSet(v) {
 		return false
 	}
 	return strings.IndexFunc(v, unicode.IsLetter) >= 0 && (strings.ContainsAny(v, "0123456789") || len(v) >= 16) || len(v) >= 6 && strings.Trim(v, "0123456789") == ""
@@ -609,7 +664,9 @@ func secretAt(text string, a, b int) bool {
 	before := strings.TrimRight(text[:a], " \t\"'\\:=")
 	start := strings.LastIndexAny(before, " \t\n\"'") + 1
 	name := strings.ToLower(before[start:])
-	if strings.ContainsAny(name, "/\\") || plainKeyName(name) || strings.Contains(name, "_path") || strings.Contains(name, "_file") || strings.Contains(name, "max_token") || strings.Contains(name, "tokenizer") {
+	// 正文没有空白时 name 含有前面的其他内容，按名称分类只看末尾的字段名。
+	field := before[start+strings.LastIndexFunc(before[start:], func(r rune) bool { return !strings.ContainsRune(tokenChars+".", r) })+1:]
+	if strings.ContainsAny(name, "/\\") || plainKeyName(field) || strings.Contains(name, "_path") || strings.Contains(name, "_file") || strings.Contains(name, "max_token") || strings.Contains(strings.ToLower(field), "tokenizer") && !secretName(field) {
 		return false
 	}
 	for _, ext := range []string{".go", ".js", ".ts", ".py", ".md", ".rs", ".java"} {
@@ -721,8 +778,10 @@ func headerValueEnd(value string, quote byte) int {
  */
 func (r detector) appendHeaderSecrets(out []match, start int, header, value string) []match {
 	value = strings.TrimRight(value, " \t")
-	if strings.EqualFold(header, "Authorization") {
-		if a, b := authorizationSecretSpan(value); a < b {
+	if strings.EqualFold(header, "Authorization") || strings.EqualFold(header, "Proxy-Authorization") {
+		trimmed := strings.TrimSpace(value)
+		start += strings.Index(value, trimmed)
+		if a, b := authorizationSecretSpan(trimmed); a < b {
 			out = append(out, match{start + a, start + b, r.kind, r.category, false})
 		}
 		return out
@@ -841,12 +900,29 @@ func stripHeaderQuotes(value, quotes string) string {
 }
 
 /**
+ * @brief 以括号开头的实际会话值（带花括号的 GUID 或 JSON 数据），以及 Windows 环境变量引用。
+ */
+var (
+	bracketedSession = regexp.MustCompile(`^(?:\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$|[\[{]+(?:"|%22))`)
+	percentVariable  = regexp.MustCompile(`^%[A-Za-z_][A-Za-z0-9_]*%$`)
+)
+
+/**
  * @brief 排除头字段中的常见变量、占位符及掩码示例。
  * @param value 已去掉两端空白和成对引号的值。
- * @return 含实际值时返回 true。
+ * @return 含实际值时返回 true，包括带花括号的 GUID 和 JSON 会话数据。
  */
 func actualHeaderCredential(value string) bool {
-	return value != "" && value[0] != '$' && !strings.ContainsAny(value[:1], "{<[") && strings.Trim(value, "*") != "" && !namedPlaceholder(value)
+	if strings.Trim(value, "*xX.") == "" || percentVariable.MatchString(value) || namedPlaceholder(value) {
+		return false
+	}
+	switch value[0] {
+	case '$':
+		return symbolPassword(value)
+	case '{', '<', '[':
+		return bracketedSession.MatchString(value)
+	}
+	return true
 }
 
 /**
@@ -868,13 +944,13 @@ func namedPlaceholder(value string) bool {
 }
 
 /**
- * @brief 识别用于排序、缓存或传输公钥的字段名，允许业务前缀。
+ * @brief 识别用于排序、缓存、传输公钥或翻页的字段名，允许业务前缀。
  * @param key 字段名原文，可含大小写和连字符。
  * @return 字段名按约定描述非密钥用途时返回 true。
  */
 func plainKeyName(key string) bool {
 	name := "_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
-	return strings.HasSuffix(name, "_sort_key") || strings.HasSuffix(name, "_cache_key") || strings.HasSuffix(name, "_public_key")
+	return strings.HasSuffix(name, "_sort_key") || strings.HasSuffix(name, "_cache_key") || strings.HasSuffix(name, "_public_key") || cursorToken(key)
 }
 
 /**
@@ -1125,8 +1201,59 @@ var secretNameSeparators = strings.NewReplacer("_", "", "-", "")
  * @return 是否应把整个值作为密钥遮蔽。
  */
 func (p *Policy) namedSecret(key, value string) bool {
-	return p.config.Secrets && len(value) >= 8 && secretName(key) && realValue(value) &&
+	return p.config.Secrets && len(value) >= 8 && secretName(key) && realValue(value) && !mathValue(value) && !characterSet(value) &&
 		fieldTimestamp.FindString(value) != value && !versionPattern.MatchString(value) && !p.allowed(value)
+}
+
+/**
+ * @brief 取工具密钥字段中应遮蔽的部分，鉴权头只取凭据，与正文写法登记相同的原值。
+ * @param key 字段名原文。
+ * @param value 解码后的字段值。
+ * @return 命中范围；鉴权头中有无法识别的部分时另含覆盖整个值的命中，不是密钥字段时为 nil。
+ */
+func (p *Policy) fieldSecrets(key, value string) []match {
+	var found []match
+	if p.config.Secrets && authHeader(key) && !p.allowed(value) {
+		found = detector{kind: "SECRET"}.appendHeaderSecrets(nil, 0, key, value)
+		if !unparsedHeader(key, value) {
+			return found
+		}
+	}
+	// HAR 的 cookies 条目和命令选项与正文写法使用相同的判断，前者可以是 %2F 等编码，后者可以少于 8 字节。
+	sameAsText := key == "cookies" && len(value) >= 8 && actualHeaderCredential(value) || strings.HasPrefix(key, "-") && pairedSecret(key, value)
+	if sameAsText && p.config.Secrets && !p.allowed(value) || p.namedSecret(key, value) {
+		found = append(found, match{0, len(value), "SECRET", "", false})
+	}
+	return found
+}
+
+/**
+ * @brief 判断鉴权头中是否有写法不规范、无法单独取出的凭据。
+ * @param header 鉴权头名称。
+ * @param value 头字段值。
+ * @return 有未识别的内容，且不是空值、变量、占位符或掩码示例时为 true。
+ */
+func unparsedHeader(header, value string) bool {
+	if strings.HasSuffix(strings.ToLower(header), "authorization") {
+		value = strings.TrimSpace(value)
+		a, b := authorizationSecretSpan(value)
+		return a == b && actualHeaderCredential(value[strings.LastIndexAny(value, " \t")+1:])
+	}
+	if strings.EqualFold(header, "Set-Cookie") {
+		value, _, _ = strings.Cut(value, ";")
+	}
+	for pair := range strings.SplitSeq(value, ";") {
+		if a, b := cookieSecretSpan(pair); a == b {
+			_, content, ok := strings.Cut(pair, "=")
+			if !ok {
+				content = pair
+			}
+			if actualHeaderCredential(stripHeaderQuotes(strings.TrimSpace(content), "\"")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 /**
@@ -1138,7 +1265,8 @@ func secretName(key string) bool {
 	if plainKeyName(key) {
 		return false
 	}
-	lower := strings.ToLower(secretNameSeparators.Replace(key))
+	// tokenizer 不含凭据，但 tokenizer_api_key 等仍按其余部分判断。
+	lower := strings.ReplaceAll(strings.ToLower(secretNameSeparators.Replace(key)), "tokenizer", "")
 	if lower == "xauthkey" || lower == "xauthuserservicekey" {
 		return true
 	}

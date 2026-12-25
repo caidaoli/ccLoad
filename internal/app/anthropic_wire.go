@@ -35,7 +35,7 @@ import (
 
 const (
 	// anthropicCLIVersion 与下方 SDK/Node 常量由 scripts/claude_profile.py --apply 从同一份本机 Claude Code 成组提取。
-	anthropicCLIVersion = "2.1.357"
+	anthropicCLIVersion = "2.1.358"
 	// anthropicNativeCLIMinVersion 是原生请求保留自身软件组合的最低版本：同一脚本写入官方 stable 通道版本，不高于 anthropicCLIVersion。
 	anthropicNativeCLIMinVersion = "2.1.352"
 	anthropicBillingSalt         = "59cf53e54c78"
