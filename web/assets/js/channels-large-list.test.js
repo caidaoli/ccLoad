@@ -22,10 +22,12 @@ function channelFilters(longName) {
       this.children.push(...nodes);
     },
     appendChild(node) {
+      node.parentElement = this;
       node.offsetTop = Number(node.dataset.index || 0) * 40;
       node.offsetHeight = 40;
       this.children.push(node);
     },
+    remove() { this.parentElement.children = this.parentElement.children.filter(node => node !== this); },
     offsetWidth: 160, clientWidth: 158,
     closest(selector) { return selector === '.filter-dropdown-item' ? this.parentElement : null; },
     querySelector: () => null,
@@ -33,7 +35,10 @@ function channelFilters(longName) {
       if (selector === '.filter-dropdown-item__label') return this.children.map(row => row.children[0]);
       return [];
     },
-    getBoundingClientRect: () => ({ width: 160, left: 0, bottom: 40 })
+    getBoundingClientRect() {
+      const width = this.style.cssText ? Math.max(...this.textContent.split('\n').map(line => line.length * 8)) : 160;
+      return { width, left: 0, bottom: 40 };
+    }
   });
   const ids = ['modelFilter', 'modelFilterDropdown', 'searchInput', 'searchInputDropdown', 'statusFilter'];
   const nodes = Object.fromEntries(ids.map(id => [id, element(id)]));
@@ -85,7 +90,7 @@ test('大渠道筛选只挂载窗口内的行，滚动、输入与键盘仍可�
   }
 });
 
-test('滚动遇到长名不重新量宽或移动菜单，筛选按标题重新量宽', () => {
+test('打开时按屏外最长标题量宽和定位，滚动不移动菜单，筛选重新量宽', () => {
   const name = 'provider/' + 'long-'.repeat(50) + 'unique-suffix';
   const { nodes, filters } = channelFilters(name);
   const input = nodes.modelFilter;
@@ -96,14 +101,14 @@ test('滚动遇到长名不重新量宽或移动菜单，筛选按标题重新�
     return { width: 160, left: 800, bottom: 40 };
   };
   input.events.mousedown();
-  assert.equal(menu.style.width, '160px');
-  assert.equal(menu.style.left, '800px');
+  assert.equal(menu.style.width, '1012px');
+  assert.equal(menu.style.left, '6px');
   menu.scrollTop = 4990 * 40;
   menu.events.scroll();
   assert.equal(menu.children.at(-1).dataset.value, name);
   assert.equal(reads, 1);
-  assert.equal(menu.style.width, '160px');
-  assert.equal(menu.style.left, '800px');
+  assert.equal(menu.style.width, '1012px');
+  assert.equal(menu.style.left, '6px');
   input.value = 'UNIQUE-SUFFIX';
   input.events.input();
   assert.equal(reads, 2);

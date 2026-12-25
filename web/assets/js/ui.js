@@ -2396,6 +2396,33 @@ window.renderModelRows = function (viewport, list, count, createRow) {
     });
 
     /**
+     * @brief 用两种字重的多行文本量取全部纯文本候选，不为屏外选项创建独立节点。
+     * @return 最宽候选行的像素宽度，含行内边距，不含菜单边框与滚动条。
+     */
+    function measureVirtualRows() {
+      const normal = [];
+      const selected = [];
+      for (const item of matches) {
+        // 与标题的 nowrap 一致，折叠 HTML 空白，再用换行分隔不同标题。
+        const label = String(item.label).replace(/[ \t\r\n\f]+/g, ' ').replace(/^ | $/g, '');
+        (item.value === currentValue ? selected : normal).push(label);
+      }
+      const probes = [];
+      for (const labels of [normal, selected]) {
+        if (!labels.length) continue;
+        const probe = document.createElement('div');
+        probe.className = 'filter-dropdown-item' + (labels === selected ? ' selected' : '');
+        probe.style.cssText = 'position:absolute;visibility:hidden;display:block;width:max-content;white-space:pre;line-height:0';
+        probe.textContent = labels.join('\n');
+        dropdown.appendChild(probe);
+        probes.push(probe);
+      }
+      const width = Math.max(...probes.map(probe => probe.getBoundingClientRect().width));
+      for (const probe of probes) probe.remove();
+      return width;
+    }
+
+    /**
      * @brief 将菜单限制在当前视口内，并优先在输入框下方展开。
      */
     function positionDropdown() {
@@ -2410,14 +2437,18 @@ window.renderModelRows = function (viewport, list, count, createRow) {
       // 只按标题扩宽，说明文字仍可折行；计入图标、内边距和滚动条。
       const chromeWidth = dropdown.offsetWidth - dropdown.clientWidth;
       let contentWidth = baseWidth;
-      dropdown.querySelectorAll('.filter-dropdown-item__label').forEach((label) => {
-        const row = label.closest('.filter-dropdown-item');
-        // scrollWidth 会取整，少于一个像素的缺口也会触发 ellipsis。
-        const textRange = document.createRange();
-        textRange.selectNodeContents(label);
-        contentWidth = Math.max(contentWidth, textRange.getBoundingClientRect().width +
-          row.getBoundingClientRect().width - label.getBoundingClientRect().width + chromeWidth);
-      });
+      if (virtualRows && matches.length > windowSize) {
+        contentWidth = Math.max(contentWidth, measureVirtualRows() + chromeWidth);
+      } else {
+        dropdown.querySelectorAll('.filter-dropdown-item__label').forEach((label) => {
+          const row = label.closest('.filter-dropdown-item');
+          // scrollWidth 会取整，少于一个像素的缺口也会触发 ellipsis。
+          const textRange = document.createRange();
+          textRange.selectNodeContents(label);
+          contentWidth = Math.max(contentWidth, textRange.getBoundingClientRect().width +
+            row.getBoundingClientRect().width - label.getBoundingClientRect().width + chromeWidth);
+        });
+      }
       const width = Math.min(Math.ceil(contentWidth), availableWidth);
       const left = Math.max(margin, Math.min(rect.left, viewportWidth - margin - width));
       dropdown.style.left = `${Math.round(left)}px`;
