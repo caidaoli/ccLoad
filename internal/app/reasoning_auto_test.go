@@ -1565,6 +1565,7 @@ func TestReasoningAutoHistoricalMediaAndUnknownTypesStayJudged(t *testing.T) {
 					map[string]any{"type": "input_text", "text": "Why does this layout overflow?"},
 					map[string]any{"type": "input_image", "image_url": image},
 				}},
+				map[string]any{"type": "reasoning", "summary": []any{}, "content": nil, "encrypted_content": "opaque"},
 				map[string]any{"type": "function_call", "name": "screenshot", "call_id": "call-1", "arguments": "{}"},
 				map[string]any{"type": "function_call_output", "call_id": "call-1", "output": []any{
 					map[string]any{"type": "input_text", "text": "Captured."},

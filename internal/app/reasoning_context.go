@@ -235,10 +235,10 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 		w.placeholder(&text, kind, false)
 	}
 	content := item.Get("content")
-	// Chat tool calls may explicitly carry null instead of omitting content.
-	toolOnly := client == protocol.OpenAI && role == "assistant" && content.Type == gjson.Null &&
-		item.Get("tool_calls").IsArray() && item.Get("tool_calls.#").Int() > 0
-	if (role == "" && kind == "") || (content.Exists() && content.Type != gjson.String && !content.IsArray() && !toolOnly) {
+	// Chat tool calls and Codex reasoning may explicitly carry null instead of omitting content.
+	nullable := content.Type == gjson.Null && (kind == "reasoning" ||
+		(client == protocol.OpenAI && role == "assistant" && item.Get("tool_calls").IsArray() && item.Get("tool_calls.#").Int() > 0))
+	if (role == "" && kind == "") || (content.Exists() && content.Type != gjson.String && !content.IsArray() && !nullable) {
 		w.incomplete = true
 	}
 	if content.Type == gjson.String && w.withText {

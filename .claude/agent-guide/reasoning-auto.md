@@ -57,7 +57,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 - **占位**：历史中的媒体和未知 item/block/part 类型都投影为 `[类型]`，照常判断，以免整段会话被一张旧截图或一个新类型永久作废。Fernet 密文（`gAAAAA…`，Codex agent 消息与 reasoning 密文，含 JSON 参数和 code-mode 源码）统一替换为 `[encrypted]`；Anthropic thinking 签名与 Gemini thoughtSignature 本就不进投影。
 - **Codex 多代理 v2**：`agent_message`（派发任务、代理间消息与最终回报）是会话内容，加密的 `encrypted_content` 部分投影为 `[encrypted]`。子代理线程的 user 消息只有注入上下文，没有真实用户任务时，以父代理的 NEW_TASK 及同一发送方后续消息作为截断摘要中的原始任务与最新要求；主线程只收到发给自己的回报，不受影响。
 - **上下文不完整**只有三种：
-  - 请求结构损坏（JSON 无效、未知 role、content 形状错误）；
+  - 请求结构损坏（JSON 无效、未知 role、content 形状错误；Chat 工具调用与 Codex `reasoning` 的 `content: null` 属正常形状）；
   - 仍带 `previous_response_id`（WS 与本进程 HTTP 续接已先用内存历史补全，剩下的说明历史只在上游）；
   - 最新一段输入（最后一个模型产出之后，含工具结果的数组或字符串化内容）带图片/文件，复用轮也须检查。
 
