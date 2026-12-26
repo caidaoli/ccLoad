@@ -1227,3 +1227,20 @@ func (h *HybridStore) UpdateModelStateAndAPIKeyScopesIfSnapshotMatches(ctx conte
 	}
 	return matched, err
 }
+
+/**
+ * @brief 仅当设置仍为读到的旧值时更新，防止恢复码并发重复消费。
+ * @param ctx 数据库操作上下文
+ * @param key 内部设置名
+ * @param old 预期旧值
+ * @param value 新值
+ * @return 更新成功为真，设置已变化或不存在为假
+ * @return 更新或读取影响行数失败时返回数据库错误
+ */
+func (h *HybridStore) CompareAndSwapSetting(ctx context.Context, key, old, value string) (bool, error) {
+	ok, err := h.sqlite.CompareAndSwapSetting(ctx, key, old, value)
+	if err == nil && ok {
+		h.primarySync.enqueue("setting/"+key, "setting", func(syncCtx context.Context) error { return h.primary.UpdateSetting(syncCtx, key, value) })
+	}
+	return ok, err
+}

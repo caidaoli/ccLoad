@@ -214,6 +214,7 @@ ccLoad uses token-based authentication for simple and efficient secure access co
 
 **Auth Methods**:
 - **Web Interface**: Login with an admin password or API token and receive a 24-hour Web-session token
+- **Two-step verification**: Off by default. Scan and confirm in Settings, save the recovery codes shown once, and when `totpRequired` is returned, resubmit the password to `/login` with `code` (a 6-digit authenticator code or a single-use recovery code).
 - **API Endpoints**: Support `Authorization: Bearer <token>` header auth
 
 **Core Features**:

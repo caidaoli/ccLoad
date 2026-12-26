@@ -113,3 +113,22 @@ func (s *SQLStore) BatchUpdateSettings(ctx context.Context, updates map[string]s
 		return nil
 	})
 }
+
+/**
+ * @brief 仅当设置仍为读到的旧值时更新，防止恢复码并发重复消费。
+ * @param ctx 数据库操作上下文
+ * @param key 内部设置名
+ * @param old 预期旧值
+ * @param value 新值
+ * @return 更新成功为真，设置已变化或不存在为假
+ * @return 更新或读取影响行数失败时返回数据库错误
+ */
+func (s *SQLStore) CompareAndSwapSetting(ctx context.Context, key, old, value string) (bool, error) {
+	k, v := s.quoteIdent("key"), s.quoteIdent("value")
+	result, err := s.ExecContext(ctx, `UPDATE system_settings SET `+v+`=?,updated_at=? WHERE `+k+`=? AND `+v+`=?`, value, timeToUnix(time.Now()), key, old)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
+}
