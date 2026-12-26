@@ -125,17 +125,7 @@
 
           <!-- Codex CLI -->
           <div class="www-tab-panel">
-            <p data-i18n-html="www.usage.clients.codex.step1">1. Log in with your ccLoad token. This replaces any existing ChatGPT login in Codex; the same command works in Windows PowerShell.</p>
-            <div class="www-code-block">
-              <div class="www-code-header">
-                <span class="www-code-lang">bash</span>
-                <button class="www-code-copy" data-i18n="www.common.copy">Copy</button>
-              </div>
-              <div class="www-code-content">
-                <pre><code>echo your-api-token | codex login --with-api-key</code></pre>
-              </div>
-            </div>
-            <p data-i18n-html="www.usage.clients.codex.step2">2. Edit <code>~/.codex/config.toml</code> (<code>%USERPROFILE%\.codex\config.toml</code> on Windows). If the file does not exist, create it and paste everything below. If it already has content, add the two parts separately: the <code>model_provider = "ccload"</code> line at the <strong>very top of the file</strong> (before any <code>[...]</code> section, or it will not take effect), and the whole <code>[model_providers.ccload]</code> block at the <strong>end of the file</strong>.</p>
+            <p data-i18n-html="www.usage.clients.codex.step1">1. Edit <code>~/.codex/config.toml</code> (<code>%USERPROFILE%\.codex\config.toml</code> on Windows). If the file does not exist, create it and paste the example below. In an existing file, set <code>model_provider = "ccload"</code> before any <code>[...]</code> section. Replace the <code>[model_providers.ccload]</code> block if it exists, or add it at the end of the file.</p>
             <div class="www-code-block">
               <div class="www-code-header">
                 <span class="www-code-lang">toml</span>
@@ -148,13 +138,13 @@
 name = "OpenAI"
 base_url = "http://localhost:8080/v1"
 wire_api = "responses"
-requires_openai_auth = true
+experimental_bearer_token = "your-api-token"
 supports_websockets = true</code></pre>
               </div>
             </div>
-            <p data-i18n-html="www.usage.clients.codex.step2note"><code>base_url</code> must include <code>/v1</code>. <code>requires_openai_auth = true</code> makes Codex use the token from step 1, and <code>supports_websockets = true</code> enables Responses WebSocket.</p>
-            <p class="www-mt-4" data-i18n-html="www.usage.clients.codex.step3">3. Verify: run <code>codex exec --skip-git-repo-check "hello"</code>; a reply means it works.</p>
-            <div class="www-callout www-mt-4" data-i18n-html="www.usage.clients.codex.daemon"><strong>If you use the app-server daemon</strong> (for example <code>codex agents</code> or <code>codex remote-control</code>), not every change applies right away: sessions already open keep the old <code>config.toml</code> settings, and after <code>codex login</code> with a new token the daemon keeps the old token until it restarts. After changing the config or logging in again, run <code>codex app-server daemon restart</code>. If <code>codex app-server daemon version</code> reports <code>failed to connect</code>, the daemon is not running and needs no restart.</div>
+            <p data-i18n-html="www.usage.clients.codex.step1note">Include <code>/v1</code> in <code>base_url</code> and replace <code>your-api-token</code> with your ccLoad token. Codex uses the token directly without a login. The token is stored in plaintext in <code>config.toml</code>. <code>supports_websockets = true</code> enables Responses WebSocket.</p>
+            <p class="www-mt-4" data-i18n-html="www.usage.clients.codex.step2">2. Run <code>codex exec --skip-git-repo-check "hello"</code> to verify the connection.</p>
+            <div class="www-callout www-mt-4" data-i18n-html="www.usage.clients.codex.daemon"><strong>If you use the app-server daemon</strong> (for example <code>codex agents</code> or <code>codex remote-control</code>), open sessions keep their previous settings. After editing <code>config.toml</code>, run <code>codex app-server daemon restart</code> to apply the updated configuration. You can check the daemon status with <code>codex app-server daemon version</code>. A <code>failed to connect</code> error means the daemon is stopped.</div>
           </div>
         </div>
       </div>

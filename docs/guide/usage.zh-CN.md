@@ -52,12 +52,7 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 
 **Codex CLI 接入（推荐配置）**：
 
-为 ccLoad 定义自定义 provider，并用 `model_provider` 选中它：
-
-```bash
-# 以 API Key 方式登录，Key 填 ccLoad 的 API 令牌
-printenv CCLOAD_API_TOKEN | codex login --with-api-key
-```
+为 ccLoad 定义自定义 provider，并用 `model_provider` 选中它。
 
 ```toml
 # ~/.codex/config.toml
@@ -67,11 +62,11 @@ model_provider = "ccload"   # 顶层配置，必须写在任何 [...] 段落之�
 name = "OpenAI"
 base_url = "http://localhost:8080/v1"
 wire_api = "responses"
-requires_openai_auth = true
+experimental_bearer_token = "your-api-token"
 supports_websockets = true
 ```
 
-`requires_openai_auth = true` 让该 provider 使用 `codex login --with-api-key` 保存的 Key。自定义 provider 默认不启用 WebSocket，必须显式设置 `supports_websockets = true`；它也不发送 `version` 头，Codex 后端因此不会按模型的 `minimal_client_version` 拦截这些请求。
+把 `your-api-token` 换成 ccLoad 令牌，Codex 会直接使用该令牌，无需登录。令牌以明文保存在 `config.toml` 中。设置 `supports_websockets = true` 为自定义 provider 启用 Responses WebSocket。自定义 provider 不发送 `version` 头，Codex 后端因此不会按模型的 `minimal_client_version` 拦截这些请求。
 
 在 Codex 的 `/model` 中选择工作模式。Ultra 需要客户端 0.144.0 及以上，GPT-6.3 Astra 的 Persistent 需要 0.177.0 及以上。只有同一模型名下的所有可用路由都支持该模式时，目录才会显示它。可使用支持该模式的 Codex OAuth 账号，或把兼容中转的上游协议明确设为 `codex`。直连 `api.openai.com` 的 API Key 使用另一种 Persistent 请求格式，目录不显示该模式。
 

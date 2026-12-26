@@ -173,13 +173,7 @@ curl -X POST http://localhost:8080/v1/messages \
 
 **Codex CLI**：
 
-1. 用 ccLoad 令牌登录（会替换掉 Codex 原有的 ChatGPT 登录状态；Windows PowerShell 同样可用）：
-
-   ```bash
-   echo your-api-token | codex login --with-api-key
-   ```
-
-2. 编辑 `~/.codex/config.toml`（Windows 为 `%USERPROFILE%\.codex\config.toml`），文件不存在就新建并直接粘贴下面全部内容。文件已有内容时分两处加：`model_provider = "ccload"` 这一行加到**文件最开头**（任何 `[...]` 段落之前，否则不生效），`[model_providers.ccload]` 整段加到**文件末尾**：
+1. 编辑 `~/.codex/config.toml`（Windows 为 `%USERPROFILE%\.codex\config.toml`）。文件不存在时，新建并粘贴下方示例。文件已存在时，在所有 `[...]` 段落之前设置 `model_provider = "ccload"`。已有 `[model_providers.ccload]` 段落就替换，否则在文件末尾添加。
 
    ```toml
    model_provider = "ccload"
@@ -188,21 +182,17 @@ curl -X POST http://localhost:8080/v1/messages \
    name = "OpenAI"
    base_url = "http://localhost:8080/v1"
    wire_api = "responses"
-   requires_openai_auth = true
+   experimental_bearer_token = "your-api-token"
    supports_websockets = true
    ```
 
-   `base_url` 必须带 `/v1`。`requires_openai_auth = true` 让 Codex 使用上一步登录的令牌，`supports_websockets = true` 启用 Responses WebSocket。
+   `base_url` 必须带 `/v1`。把 `your-api-token` 换成 ccLoad 令牌，Codex 会直接使用该令牌，无需登录。令牌以明文保存在 `config.toml` 中。`supports_websockets = true` 启用 Responses WebSocket。
 
-3. 验证：运行 `codex exec --skip-git-repo-check "hello"`，有回复即成功。
+2. 运行 `codex exec --skip-git-repo-check "hello"` 验证连接。
 
-   > **用了 app-server daemon 时**（例如 `codex agents`、`codex remote-control`）：daemon 是常驻进程，改了配置不会全部立即生效。修改 `config.toml` 后，已打开的会话仍沿用旧配置，只有新会话会读到新配置；重新执行 `codex login` 换了令牌，daemon 重启前会一直用旧令牌。所以改完配置或重新登录后，执行：
+   > **使用 app-server daemon 时**（例如 `codex agents`、`codex remote-control`），已打开的会话会沿用原配置。修改 `config.toml` 后，运行 `codex app-server daemon restart` 应用更新。
    >
-   > ```bash
-   > codex app-server daemon restart
-   > ```
-   >
-   > 不确定 daemon 有没有在运行，可以执行 `codex app-server daemon version`：报 `failed to connect` 说明没在运行，不用重启。
+   > 可运行 `codex app-server daemon version` 查看状态。报 `failed to connect` 表示 daemon 未运行。
 
 **其他 OpenAI 兼容工具**（Cherry Studio、各类 SDK 等）：Base URL 填 `http://localhost:8080/v1`，API Key 填 ccLoad 令牌。
 

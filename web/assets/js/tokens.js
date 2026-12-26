@@ -1,6 +1,185 @@
 (function(window) {
     'use strict';
 
+    /**
+     * @brief 生成 macOS / Linux 配置脚本，避免令牌经过 shell 展开或命令行参数。
+     * @param path Python 中的客户端配置路径表达式
+     * @param merge 将原文合并为新配置的 Python 代码
+     * @return 可直接粘贴到 POSIX shell 的脚本
+     */
+    function buildPosixScript(path, merge) {
+      return String.raw`python3 -I - <<'CCLOAD'
+import os, tempfile
+from pathlib import Path
+
+path = (${path}).resolve()
+original = path.read_bytes() if path.exists() else None
+text = original.decode("utf-8-sig") if original is not None else ""
+${merge}
+path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+data = updated.encode("utf-8")
+if original != data:
+    if original is not None:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".bak.", delete=False) as backup:
+            backup.write(original)
+        print("Backup:", backup.name)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_bytes(data)
+        staged.chmod(0o600)
+        staged.replace(path)
+print("Configured:", path)
+CCLOAD`;
+    }
+
+    /**
+     * @brief 生成只依赖系统自带 PowerShell 5.1 的 Windows 配置脚本。
+     * @param target 配置目录的环境变量、默认目录名、文件名，以及文件不存在时的初始内容
+     * @param data 合并代码通过 $data 读取的数据，含令牌
+     * @param merge 就地更新 $text 的 PowerShell 代码，换行统一为 $nl；无法安全合并时抛错
+     * @return 可直接粘贴到 PowerShell 的脚本
+     * @details 整体放在一个脚本块里，逐行粘贴时出错也不会继续执行后面的语句。
+     */
+    function buildPowerShellScript({ env, dir, file, initial }, data, merge) {
+      // 弯引号在 PowerShell 中等同单引号，因此引号与非 ASCII 字符一律用 JSON 转义。
+      const json = JSON.stringify(data).replace(/[^\x20-\x26\x28-\x7e]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+      return String.raw`& {
+  $ErrorActionPreference = 'Stop'
+  $nl = [string][char]10
+  $crlf = [string][char]13 + $nl
+  $data = '${json}' | ConvertFrom-Json
+  $dir = if ($env:${env}) { $env:${env} } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '${dir}' }
+  $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $dir '${file}'))
+  $utf8 = New-Object Text.UTF8Encoding $false, $true
+  $exists = [IO.File]::Exists($path)
+  if ($exists -and (Get-Item -LiteralPath $path -Force).LinkType -eq 'SymbolicLink') { throw '${file} is a symbolic link. Use manual setup.' }
+  $original = if ($exists) { [IO.File]::ReadAllText($path, $utf8) } else { '' }
+  $text = if ($exists) { $original.Replace($crlf, $nl) } else { '${initial}' }
+${merge}
+  if ($original.Contains($crlf)) { $text = $text.Replace($nl, $crlf) }
+  if (-not $text.Equals($original)) {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    $temp = $path + '.tmp.' + [guid]::NewGuid().ToString('N')
+    try {
+      [IO.File]::WriteAllText($temp, $text, $utf8)
+      if ($exists) {
+        $backup = $path + '.bak.' + (Get-Date -Format 'yyyyMMddHHmmssfff')
+        [IO.File]::Replace($temp, $path, $backup)
+        "Backup: $backup"
+      } else {
+        [IO.File]::Move($temp, $path)
+      }
+    } finally {
+      if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+  }
+  "Configured: $path"
+}`;
+    }
+
+    /**
+     * @brief 将 $data.env 写入 settings.json 的 env 对象，其余内容逐字保留
+     * @details 在原文中定位后修改，不经 ConvertTo-Json：它会改写缩进、转义 & 等字符并转换日期字符串。
+     */
+    const claudePowerShellMerge = String.raw`  $null = $text | ConvertFrom-Json
+  foreach ($entry in $data.env) {
+    $tokens = [regex]::Matches($text, '"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+')
+    if ($tokens.Count -eq 0 -or $tokens[0].Value -ne '{') { throw 'settings.json is not a JSON object.' }
+    $depth = 0; $inEnv = $false; $open = $null; $old = $null
+    for ($i = 0; $i -lt $tokens.Count; $i++) {
+      $token = $tokens[$i].Value
+      if ($token -notmatch '^(?:["{}\[\],:]|-?\d|(?:true|false|null)$)') { throw 'settings.json contains comments or invalid JSON. Use manual setup.' }
+      if ($token -eq '{' -or $token -eq '[') { $depth++ }
+      elseif ($token -eq '}' -or $token -eq ']') { $depth--; if ($depth -eq 1) { $inEnv = $false } }
+      elseif ($i + 2 -lt $tokens.Count -and $tokens[$i + 1].Value -eq ':') {
+        if ($depth -eq 1 -and $token -ceq '"env"') {
+          if ($tokens[$i + 2].Value -ne '{') { throw 'env in settings.json is not an object.' }
+          $inEnv = $true; $open = $i + 2; $old = $null
+        } elseif ($depth -eq 2 -and $inEnv -and $token -ceq $entry.key) { $old = $tokens[$i + 2] }
+      }
+    }
+    if ($old) {
+      if ($old.Value -match '^[{\[]') { throw ($entry.key + ' in settings.json is not a string.') }
+      $text = $text.Remove($old.Index, $old.Length).Insert($old.Index, $entry.value)
+      continue
+    }
+    $line = '    ' + $entry.key + ': ' + $entry.value
+    $end = $nl + '  '
+    if ($null -eq $open) { $open = 0; $line = '  "env": {' + $nl + $line + $nl + '  }'; $end = $nl }
+    if ($tokens[$open + 1].Value -ne '}') { $end = ',' }
+    $text = $text.Insert($tokens[$open].Index + 1, $nl + $line + $end)
+  }`;
+
+    /**
+     * @brief 将 config.toml 的当前 provider 切换为 ccload，并写入 $data.provider 中的设置
+     * @details PowerShell 没有 TOML 解析器：先遮住字符串和注释再识别表头与键，遇到无法确定的写法一律中止。
+     */
+    const codexPowerShellMerge = String.raw`  $manual = 'Cannot safely merge config.toml. Use manual setup.'
+  $mask = [regex]::Replace($text, '(?s)("""(?:\\.|[^\\])*?"{3,5}|''''''.*?''{3,5}|"(?:\\[^\n]|[^"\\\n])*"|''[^''\n]*'')|#[^\n]*', { param($m) if ($m.Groups[1].Success) { '_' * $m.Length } else { ' ' * $m.Length } })
+  if ($mask -match '["'']') { throw $manual }
+  $names = { param($source) @([regex]::Matches($source, '"((?:\\.|[^"\\])*)"|''([^'']*)''|([\w-]+)') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value + $_.Groups[3].Value }) -join $nl }
+  $own = 'model_providers' + $nl + 'ccload' + $nl
+  $managed = @($data.provider | ForEach-Object { ($_ -split ' = ')[0] }) + 'requires_openai_auth'
+  $values = New-Object Collections.Hashtable
+  $lines = New-Object Collections.Generic.List[string]
+  $table = ''; $depth = 0; $at = 0; $drop = $false; $hasRoot = $false; $hasOwn = $false
+  foreach ($line in $mask.Split([char]10)) {
+    $raw = $text.Substring($at, $line.Length)
+    $at += $line.Length + 1
+    $header = $false
+    if ($depth -eq 0) {
+      $drop = $false
+      $match = [regex]::Match($line, '^\s*(?:\[([\w\s.-]+)\]|\[\[([\w\s.-]+)\]\])\s*$')
+      if ($match.Success) {
+        $header = $true
+        $group = if ($match.Groups[1].Success) { $match.Groups[1] } else { $match.Groups[2] }
+        $table = (& $names $raw.Substring($group.Index, $group.Length)) + $nl
+        $full = $table
+        if ($match.Groups[2].Success -and $table.StartsWith('model_providers' + $nl, [StringComparison]::Ordinal)) { throw $manual }
+      } elseif ($line.Trim()) {
+        if ($line -notmatch '^[\w\s.-]+=') { throw $manual }
+        $equals = $line.IndexOf('=')
+        $key = $table + (& $names $raw.Substring(0, $equals))
+        $full = $key + $nl
+        $values[$key] = & $names $raw.Substring($equals + 1, $line.TrimEnd().Length - $equals - 1)
+        if ($key -ceq 'model_providers') { throw $manual }
+        if ($full.StartsWith($own, [StringComparison]::Ordinal) -and -not $table.StartsWith($own, [StringComparison]::Ordinal)) { throw $manual }
+        if ($key -ceq 'model_provider') { $drop = $true; $hasRoot = $true; $lines.Add($data.root) }
+        elseif ($table -ceq $own -and $managed -ccontains $key.Substring($own.Length)) { $drop = $true }
+      } else { $full = '' }
+      if ($full -cmatch ('^' + $own + '(?:env_key|auth|gateway_oauth)' + $nl)) { throw 'The ccload provider has its own credentials. Use manual setup.' }
+    }
+    if (-not $drop) { $lines.Add($raw) }
+    if ($header -and $table -ceq $own) {
+      if ($hasOwn) { throw $manual }
+      $hasOwn = $true
+      foreach ($setting in $data.provider) { $lines.Add($setting) }
+    }
+    $depth += ($line -replace '[^\[{]').Length - ($line -replace '[^\]}]').Length
+    if ($depth -lt 0) { throw $manual }
+  }
+  if ($depth -ne 0) { throw $manual }
+  if ($values['profile']) {
+    $active = 'profiles' + $nl + $values['profile']
+    $selected = $values[$active + $nl + 'model_provider']
+    if ($values.ContainsKey('profiles') -or $values.ContainsKey($active)) { throw $manual }
+    if ($selected -and $selected -cne 'ccload') { throw 'The active Codex profile selects another provider. Use manual setup.' }
+  }
+  if (-not $hasRoot) { $lines.Insert(0, $data.root) }
+  if (-not $hasOwn) {
+    if ($lines[$lines.Count - 1]) { $lines.Add('') }
+    $lines.Add('[model_providers.ccload]')
+    foreach ($setting in $data.provider) { $lines.Add($setting) }
+    $lines.Add('')
+  }
+  $text = $lines -join $nl`;
+
+    /**
+     * @brief 手动配置与自动合并脚本共用当前网关地址、令牌及 provider 设置。
+     * @param origin 管理页面来源
+     * @param token 当前 API 令牌
+     * @return 按复制按钮标识索引的配置内容
+     */
     function buildClientConfigSnippets(origin, token) {
       const baseUrl = String(origin).replace(/\/+$/, '');
       const claudeCode = JSON.stringify({ env: {
@@ -15,12 +194,68 @@
         'name = "OpenAI"',
         `base_url = ${tomlString(baseUrl + '/v1')}`,
         'wire_api = "responses"',
-        'requires_openai_auth = true',
+        `experimental_bearer_token = ${tomlString(String(token))}`,
         'supports_websockets = true'
       ].join('\n');
-      const shellToken = "'" + String(token).replace(/'/g, "'\\''") + "'";
-      const codexLogin = `printf '%s\\n' ${shellToken} | codex login --with-api-key`;
-      return { claudeCode, codexToml, codexLogin };
+      const claudeScript = buildPosixScript(
+        'Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"',
+        String.raw`import json
+settings = json.loads(text) if original is not None else {}
+settings.setdefault("env", {}).update(json.loads(${JSON.stringify(claudeCode)})["env"])
+updated = json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+`);
+      const codexScript = buildPosixScript(
+        'Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"',
+        String.raw`import re, tomllib
+snippet = ${JSON.stringify(codexToml)}
+target = tomllib.loads(snippet)
+expected = tomllib.loads(text)
+profile = expected.get("profiles", {}).get(expected.get("profile"), {})
+if profile.get("model_provider", "ccload") != "ccload":
+    raise SystemExit("The active Codex profile selects another provider. Use manual setup.")
+current = expected.setdefault("model_providers", {}).setdefault("ccload", {})
+if {"env_key", "auth", "gateway_oauth"}.intersection(current):
+    raise SystemExit("The ccload provider has its own credentials. Use manual setup.")
+current.pop("requires_openai_auth", None)
+expected["model_provider"] = target["model_provider"]
+provider = target["model_providers"]["ccload"]
+current.update(provider)
+
+def without_keys(body, keys):
+    pattern = rf"""(?m)^[ \t]*["']?(?:{'|'.join(keys)})["']?[ \t]*=.*\n?"""
+    return re.sub(pattern, "", body)
+
+root, block = snippet.split("\n\n")
+sections = re.split(r"(?m)(?=^[ \t]*\[)", text.replace("\r\n", "\n"))
+sections[0] = root + "\n" + without_keys(sections[0], ["model_provider"])
+for i, section in enumerate(sections):
+    header, _, body = section.partition("\n")
+    if "model_providers" in header and tomllib.loads(header) == {"model_providers": {"ccload": {}}}:
+        rest = without_keys(body, [*provider, "requires_openai_auth"])
+        sections[i] = header + "\n" + block.partition("\n")[2] + "\n" + rest
+        break
+else:
+    sections.append("\n" + block + "\n")
+updated = "".join(sections)
+if "\r\n" in text:
+    updated = updated.replace("\n", "\r\n")
+if tomllib.loads(updated) != expected:
+    raise SystemExit("Cannot safely merge config.toml. Use manual setup.")
+`);
+      const claudePowerShell = buildPowerShellScript(
+        { env: 'CLAUDE_CONFIG_DIR', dir: '.claude', file: 'settings.json', initial: '{}' },
+        // 新键逐个插到 env 开头，倒序传入后与手动配置的顺序一致。
+        { env: Object.entries(JSON.parse(claudeCode).env).reverse()
+          .map(([key, value]) => ({ key: JSON.stringify(key), value: JSON.stringify(value) })) },
+        claudePowerShellMerge
+      );
+      const [root, block] = codexToml.split('\n\n');
+      const codexPowerShell = buildPowerShellScript(
+        { env: 'CODEX_HOME', dir: '.codex', file: 'config.toml', initial: '' },
+        { root, provider: block.split('\n').slice(1) },
+        codexPowerShellMerge
+      );
+      return { claudeCode, codexToml, claudeScript, claudePowerShell, codexScript, codexPowerShell };
     }
 
     function buildRpmLimitPayload(rawValue) {
@@ -950,7 +1185,6 @@
     function showClientConfigModal(token) {
       clientConfigSnippets = buildClientConfigSnippets(window.location.origin, token);
       document.getElementById('clientConfigClaudeCode').textContent = clientConfigSnippets.claudeCode;
-      document.getElementById('clientConfigCodexLogin').textContent = clientConfigSnippets.codexLogin;
       document.getElementById('clientConfigCodexToml').textContent = clientConfigSnippets.codexToml;
       setClientConfigTab('claude');
       openModal('clientConfigModal', closeClientConfigModal);
@@ -959,7 +1193,7 @@
     function closeClientConfigModal() {
       hideModal('clientConfigModal');
       clientConfigSnippets = null;
-      ['clientConfigClaudeCode', 'clientConfigCodexLogin', 'clientConfigCodexToml'].forEach((id) => {
+      ['clientConfigClaudeCode', 'clientConfigCodexToml'].forEach((id) => {
         document.getElementById(id).textContent = '';
       });
     }

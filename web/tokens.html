@@ -211,35 +211,65 @@
         </div>
 
         <div id="clientConfigPaneClaude" class="client-config-pane" role="tabpanel" aria-labelledby="clientConfigTabClaude">
-          <div class="client-config-block">
-            <div class="client-config-block__head">
-              <span class="client-config-block__title" data-i18n="tokens.clientConfigClaudeTarget">合并到 ~/.claude/settings.json</span>
-              <button type="button" class="btn btn-secondary btn-sm" data-action="copy-client-config" data-snippet="claudeCode" data-i18n="common.copy">复制</button>
+          <section class="client-config-section">
+            <h3 class="client-config-section__title" data-i18n="tokens.clientConfigQuickSetup">一键配置</h3>
+            <p class="client-config-hint" data-i18n="tokens.clientConfigQuickHint">选择系统复制脚本，粘贴到终端执行。脚本含令牌，注意 shell 历史记录。</p>
+            <div class="client-config-platforms">
+              <button type="button" class="client-config-platform" data-action="copy-client-config" data-snippet="claudeScript">
+                <span class="client-config-platform__name">macOS / Linux</span>
+                <span class="client-config-platform__env">POSIX shell · Python 3.8+</span>
+                <span class="client-config-platform__copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="tokens.clientConfigCopyScript">复制脚本</span></span>
+              </button>
+              <button type="button" class="client-config-platform" data-action="copy-client-config" data-snippet="claudePowerShell">
+                <span class="client-config-platform__name">Windows</span>
+                <span class="client-config-platform__env">PowerShell 5.1+</span>
+                <span class="client-config-platform__copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="tokens.clientConfigCopyScript">复制脚本</span></span>
+              </button>
             </div>
-            <pre class="client-config-code"><code id="clientConfigClaudeCode"></code></pre>
-          </div>
+            <p class="client-config-hint" data-i18n="tokens.clientConfigClaudeScriptHint">执行前会备份现有配置。</p>
+          </section>
+          <section class="client-config-section">
+            <h3 class="client-config-section__title" data-i18n="tokens.clientConfigManualSetup">手动配置</h3>
+            <div class="client-config-file">
+              <div class="client-config-file__head">
+                <span data-i18n="tokens.clientConfigClaudeTarget">合并到 ~/.claude/settings.json</span>
+                <button type="button" class="client-config-file__copy" data-action="copy-client-config" data-snippet="claudeCode"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="common.copy">复制</span></button>
+              </div>
+              <pre class="client-config-code"><code id="clientConfigClaudeCode"></code></pre>
+            </div>
+          </section>
         </div>
 
         <div id="clientConfigPaneCodex" class="client-config-pane" role="tabpanel" aria-labelledby="clientConfigTabCodex" hidden>
-          <div class="client-config-block">
-            <div class="client-config-block__head">
-              <span class="client-config-block__title" data-i18n="tokens.clientConfigCodexLogin">1. 用令牌登录 Codex（POSIX shell）</span>
-              <button type="button" class="btn btn-secondary btn-sm" data-action="copy-client-config" data-snippet="codexLogin" data-i18n="common.copy">复制</button>
+          <section class="client-config-section">
+            <h3 class="client-config-section__title" data-i18n="tokens.clientConfigQuickSetup">一键配置</h3>
+            <p class="client-config-hint" data-i18n="tokens.clientConfigQuickHint">选择系统复制脚本，粘贴到终端执行。脚本含令牌，注意 shell 历史记录。</p>
+            <div class="client-config-platforms">
+              <button type="button" class="client-config-platform" data-action="copy-client-config" data-snippet="codexScript">
+                <span class="client-config-platform__name">macOS / Linux</span>
+                <span class="client-config-platform__env">POSIX shell · Python 3.11+</span>
+                <span class="client-config-platform__copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="tokens.clientConfigCopyScript">复制脚本</span></span>
+              </button>
+              <button type="button" class="client-config-platform" data-action="copy-client-config" data-snippet="codexPowerShell">
+                <span class="client-config-platform__name">Windows</span>
+                <span class="client-config-platform__env">PowerShell 5.1+</span>
+                <span class="client-config-platform__copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="tokens.clientConfigCopyScript">复制脚本</span></span>
+              </button>
             </div>
-            <pre class="client-config-code"><code id="clientConfigCodexLogin"></code></pre>
-          </div>
-          <div class="client-config-block">
-            <div class="client-config-block__head">
-              <span class="client-config-block__title" data-i18n="tokens.clientConfigCodexTarget">2. 合并到 ~/.codex/config.toml</span>
-              <button type="button" class="btn btn-secondary btn-sm" data-action="copy-client-config" data-snippet="codexToml" data-i18n="common.copy">复制</button>
+            <p class="client-config-hint" data-i18n="tokens.clientConfigCodexScriptHint">执行前会备份现有配置。脚本会启用 WebSocket 并保留原有登录，令牌明文保存在 config.toml 中。</p>
+          </section>
+          <section class="client-config-section">
+            <h3 class="client-config-section__title" data-i18n="tokens.clientConfigManualSetup">手动配置</h3>
+            <p class="client-config-hint" data-i18n="tokens.clientConfigCodexHint">在首个 [section] 之前设置 model_provider。添加或更新 [model_providers.ccload] 段，移除该段原有的 requires_openai_auth。</p>
+            <div class="client-config-file">
+              <div class="client-config-file__head">
+                <span data-i18n="tokens.clientConfigCodexTarget">合并到 ~/.codex/config.toml</span>
+                <button type="button" class="client-config-file__copy" data-action="copy-client-config" data-snippet="codexToml"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span data-i18n="common.copy">复制</span></button>
+              </div>
+              <pre class="client-config-code"><code id="clientConfigCodexToml"></code></pre>
             </div>
-            <p class="client-config-hint" data-i18n="tokens.clientConfigCodexHint">model_provider 放在文件顶部、任何 [section] 之前；[model_providers.ccload] 段追加到文件末尾。</p>
-            <pre class="client-config-code"><code id="clientConfigCodexToml"></code></pre>
-          </div>
+          </section>
         </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" data-action="close-client-config-modal" class="btn btn-primary" data-i18n="common.close">关闭</button>
       </div>
     </div>
   </div>

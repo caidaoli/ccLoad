@@ -48,12 +48,7 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 
 **Codex CLI (recommended configuration)**:
 
-Define a custom provider for ccLoad and select it with `model_provider`:
-
-```bash
-# Log in with an API key; use your ccLoad API token as the key
-printenv CCLOAD_API_TOKEN | codex login --with-api-key
-```
+Define a custom provider for ccLoad and select it with `model_provider`.
 
 ```toml
 # ~/.codex/config.toml
@@ -63,11 +58,11 @@ model_provider = "ccload"   # top-level key: keep it before any [...] section
 name = "OpenAI"
 base_url = "http://localhost:8080/v1"
 wire_api = "responses"
-requires_openai_auth = true
+experimental_bearer_token = "your-api-token"
 supports_websockets = true
 ```
 
-`requires_openai_auth = true` makes the provider use the API key stored by `codex login --with-api-key`. Custom providers do not use WebSocket unless `supports_websockets = true` is set. They also omit the `version` header, so the Codex backend does not apply per-model `minimal_client_version` gating to these requests.
+Replace `your-api-token` with your ccLoad token. Codex uses the token directly without a login. The token is stored in plaintext in `config.toml`. Set `supports_websockets = true` to enable Responses WebSocket for the custom provider. Custom providers omit the `version` header, so the Codex backend does not apply per-model `minimal_client_version` gating to these requests.
 
 Select a mode in Codex with `/model`. Ultra requires Codex 0.144.0 or later. Persistent on GPT-6.3 Astra requires 0.177.0 or later. A mode appears only when every available route for the model name supports it. Use an eligible Codex OAuth account or set the upstream protocol of a compatible relay to `codex`. Direct API key routes to `api.openai.com` use a different Persistent request format, so the catalog omits that mode.
 
