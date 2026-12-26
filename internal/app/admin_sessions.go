@@ -16,7 +16,7 @@ import (
  * @brief 管理员刷新族从密码登录起固定到期，轮转不延长绝对期限。
  */
 const (
-	adminAccessTTL  = 15 * time.Minute    ///< 访问凭据期限
+	adminAccessTTL  = time.Hour           ///< 访问凭据期限
 	adminRefreshTTL = 30 * 24 * time.Hour ///< 整族期限
 	refreshCookie   = "ccload_refresh"    ///< 只发送至续期路径
 )

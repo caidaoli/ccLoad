@@ -31,7 +31,7 @@ func TestAdminSessionFamilies(t *testing.T) {
 		resp := w.Result()
 		defer func() { _ = resp.Body.Close() }()
 		cookies := resp.Cookies()
-		if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].MaxAge != 2592000 || data.ExpiresIn != 900 || !svc.isValidToken(data.Token) || svc.isValidToken(cookies[0].Value) {
+		if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].MaxAge != 2592000 || data.ExpiresIn != 3600 || !svc.isValidToken(data.Token) || svc.isValidToken(cookies[0].Value) {
 			t.Fatalf("invalid pair: %s", w.Body.String())
 		}
 		return data.Token, cookies[0]
