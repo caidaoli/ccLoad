@@ -187,3 +187,19 @@ test('hidden-channel requests discard stale and manually supplied channel filter
   assert.equal(visible.get('channel_name'), 'private-exact');
   assert.equal(visible.get('channel_name_like'), 'private');
 });
+
+test('concurrent refreshes rotate once and late 401s use the new access token', async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/refresh');
+    assert.equal(options.headers['X-CCLoad-Refresh'], '1');
+    return { ok: true, json: async () => ({ data: { token: 'new', expiresIn: 900, refreshable: true } }) };
+  });
+  const rotate = () => WebAuth.refreshSession(storage, 'old');
+  assert.deepEqual(await Promise.all([rotate(), rotate()]), ['new', 'new']);
+  assert.equal(await rotate(), 'new');
+  assert.equal(request.mock.callCount(), 1);
+  WebAuth.clearWebSession(storage);
+  assert.equal(await rotate(), null);
+});

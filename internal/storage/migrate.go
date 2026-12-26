@@ -156,6 +156,12 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 		if _, err := db.ExecContext(ctx, buildDDL(tb, dialect)); err != nil {
 			return fmt.Errorf("create %s table: %w", tb.Name(), err)
 		}
+		if tb.Name() == "web_sessions" {
+			const column = "VARCHAR(64) NOT NULL DEFAULT ''"
+			if err := ensureColumn(ctx, db, dialect, tb.Name(), "family_id", column, column); err != nil {
+				return err
+			}
+		}
 		if tb.Name() == "codex_refresh_journal" {
 			if err := ensureColumn(ctx, db, dialect, tb.Name(), "claim_owner", "VARCHAR(32) NULL", "VARCHAR(32) NULL"); err != nil {
 				return fmt.Errorf("migrate refresh journal claim owner: %w", err)
@@ -586,6 +592,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 	settings := []struct {
 		key, value, valueType, desc, defaultVal string
 	}{
+		{config.AdminPasswordHashSettingKey, "", "string", "Admin password verifier", ""},
 		{config.APITokenLoginEnabledSettingKey, "false", "bool", "允许 API Token 登录网页（保存后重启生效，不影响 API 调用）", "false"},
 		{config.APITokenShowChannelsSettingKey, "false", "bool", "API Token 登录时显示渠道名和实际模型名（默认禁用，保存后重启生效；不开放渠道配置）", "false"},
 		{config.CodexBaseURLSettingKey, "", "string", "Codex OAuth 完整 Responses URL(留空使用渠道URL；填写后覆盖渠道URL)", ""},

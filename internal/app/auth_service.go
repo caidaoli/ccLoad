@@ -27,6 +27,7 @@ import (
  * @brief 管理 Web 会话和 API 令牌的认证、访问策略与使用限额。
  */
 type AuthService struct {
+	adminSessionMu       sync.Mutex ///< 串行化管理员会话持久化及缓存变更
 	apiTokenLoginEnabled bool
 	apiTokenShowChannels bool
 	// Token 认证（管理界面使用的动态 Token）
@@ -198,6 +199,9 @@ func NewAuthService(
 		s.apiTokenShowChannels = webConfig[0].GetBool(config.APITokenShowChannelsSettingKey, false)
 	}
 
+	if err := s.checkAdminPassword(password); err != nil {
+		log.Fatalf("[FATAL] 初始化管理员会话失败: %v", err)
+	}
 	// 启动 last_used_at 更新 worker
 	s.wg.Add(1)
 	go s.lastUsedWorker()
@@ -341,6 +345,16 @@ func (s *AuthService) webSession(token string) (model.WebSession, bool, error) {
 		return model.WebSession{}, false, nil
 	}
 
+	if session.FamilyID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if _, ok, err := s.store.GetWebSession(ctx, token); err != nil || !ok {
+			if err == nil {
+				s.deleteWebSession(tokenHash)
+			}
+			return model.WebSession{}, false, err
+		}
+	}
 	validIdentity := session.Role == model.WebRoleAdmin && session.AuthTokenID == 0
 	if session.Role == model.WebRoleAPIToken {
 		if !s.apiTokenLoginEnabled {
@@ -783,8 +797,10 @@ func adminLoginRateKey(clientIP string) string {
 	return "admin:" + clientIP
 }
 
-// HandleLogin 处理登录请求
-// 集成登录速率限制，防暴力破解
+/**
+ * @brief 限流并校验登录凭据，仅为管理员签发刷新凭据。
+ * @param c 管理密码或 API Token 登录请求
+ */
 func (s *AuthService) HandleLogin(c *gin.Context) {
 	clientIP := c.ClientIP()
 
@@ -818,7 +834,8 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 			return
 		}
 		s.loginRateLimiter.RecordSuccess(adminRateKey)
-		session.Role = model.WebRoleAdmin
+		s.issueAdminSession(c, "")
+		return
 	case model.WebRoleAPIToken:
 		if !s.apiTokenLoginEnabled {
 			RespondErrorMsg(c, http.StatusForbidden, "未开启API Token登陆，请联系管理员")
@@ -850,7 +867,8 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 		return
 	}
 
-	// 生成Token
+	// 切换为只读身份时，浏览器不再保留管理员刷新凭据。
+	c.SetCookie(refreshCookie, "", -1, "/refresh", "", false, true)
 	token, err := s.generateToken()
 	if err != nil {
 		log.Printf("[ERROR] 令牌生成失败: %v", err)
@@ -890,31 +908,38 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 	})
 }
 
-// HandleLogout 处理登出请求
+/**
+ * @brief 退出当前浏览器；即使访问凭据已过期也可用刷新凭据吊销整族。
+ * @param c 携带访问凭据或刷新 Cookie 的请求
+ */
 func (s *AuthService) HandleLogout(c *gin.Context) {
-	// 从Authorization头提取Token
-	authHeader := c.GetHeader("Authorization")
-	const prefix = "Bearer "
-	if after, ok := strings.CutPrefix(authHeader, prefix); ok {
-		token := after
-
-		// [INFO] 安全修复：计算tokenHash删除(2025-12)
-		tokenHash := model.HashToken(token)
-
-		// 删除内存中的TokenHash
-		s.deleteWebSession(tokenHash)
-
-		// [INFO] 修复：同步删除数据库中的会话（SQLite本地删除极快，微秒级，无需异步）
-		// 原因：异步goroutine未受控，关机时可能写入已关闭的连接
-		// [FIX] P0-4: 使用 defer cancel() 防止 context 泄漏
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-
-		if err := s.store.DeleteWebSession(ctx, token); err != nil {
-			log.Printf("[WARN]  删除数据库会话失败: %v", err)
+	s.adminSessionMu.Lock()
+	defer s.adminSessionMu.Unlock()
+	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	if !ok {
+		token = ""
+	}
+	if raw, _ := c.Cookie(refreshCookie); raw != "" && c.GetHeader("X-CCLoad-Refresh") == "1" {
+		token = raw
+		c.SetCookie(refreshCookie, "", -1, "/refresh", "", false, true)
+	}
+	if token != "" {
+		ctx := c.Request.Context()
+		session, ok, err := s.store.GetWebSession(ctx, token)
+		if err == nil && ok && session.FamilyID != "" {
+			err = s.store.RevokeAdminSessions(ctx, session.FamilyID)
+			if err == nil {
+				s.replaceAdminSession(session.FamilyID, model.WebSession{})
+			}
+		} else if err == nil {
+			err = s.store.DeleteWebSession(ctx, token)
+			s.deleteWebSession(model.HashToken(token))
+		}
+		if err != nil {
+			RespondErrorMsg(c, 503, "authorization backend unavailable")
+			return
 		}
 	}
-
 	RespondJSON(c, http.StatusOK, gin.H{"message": "已登出"})
 }
 

@@ -3,6 +3,11 @@ package config
 
 import "time"
 
+/**
+ * @brief 启动时检测管理员密码变更的内部 bcrypt 校验值。
+ */
+const AdminPasswordHashSettingKey = "admin_password_hash"
+
 // OAuth 上游地址设置键。键名是用户可见配置契约，保持既有大小写。
 const (
 	APITokenLoginEnabledSettingKey = "api_token_login_enabled"

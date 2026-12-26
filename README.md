@@ -317,7 +317,7 @@ The website has the same topics as guided pages: [Install](https://ccload.xyz/in
 - Give clients ccLoad API tokens, never upstream keys. Tokens are managed at `/web/tokens.html`.
 - Upstream API keys and account credentials are stored in the database and included in CSV exports. Protect the database and delete exported files after use.
 - To keep keys or personal data away from upstreams, turn on **Settings → Privacy redaction**. It handles recognizable text only, can miss or over-match, and does not replace access control.
-- The browser stores only a random web-session token that expires after 24 hours.
+- Admin sessions renew automatically for up to 30 days; API token web sessions last 24 hours.
 - Put the service behind an HTTPS reverse proxy, and set `TRUSTED_PROXIES` so forwarded client addresses cannot be spoofed.
 
 ## Contributing

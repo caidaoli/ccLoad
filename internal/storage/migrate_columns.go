@@ -22,6 +22,7 @@ var sqliteMigratableTables = map[string]bool{
 	"debug_logs":              true,
 	"schema_migrations":       true,
 	"codex_refresh_journal":   true,
+	"web_sessions":            true,
 }
 
 type sqliteColumnDef struct {

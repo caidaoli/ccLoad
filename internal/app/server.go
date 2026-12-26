@@ -1955,11 +1955,14 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 
 	// 登录相关（公开访问）
 	r.POST("/login", s.authService.HandleLogin)
+	r.POST("/refresh", s.authService.handleRefresh)
+	r.POST("/refresh/logout", s.authService.HandleLogout)
 	r.POST("/logout", s.authService.HandleLogout)
 
 	// 需要身份验证的admin APIs（使用Token认证）
 	admin := r.Group("/admin", ZstdMiddleware())
 	admin.Use(s.authService.RequireAdminAuth())
+	admin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
 	{
 		// 渠道管理
 		admin.GET("/channels", s.HandleChannels)

@@ -36,10 +36,10 @@ func (s *SQLStore) GetWebSession(ctx context.Context, token string) (model.WebSe
 	var session model.WebSession
 	var expiresUnix int64
 	err := s.QueryRowContext(ctx, `
-		SELECT token_hash, role, auth_token_id, expires_at
+		SELECT token_hash, role, auth_token_id, expires_at, family_id
 		FROM web_sessions
 		WHERE token_hash = ?
-	`, tokenHash).Scan(&session.TokenHash, &session.Role, &session.AuthTokenID, &expiresUnix)
+	`, tokenHash).Scan(&session.TokenHash, &session.Role, &session.AuthTokenID, &expiresUnix, &session.FamilyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.WebSession{}, false, nil
 	}
@@ -71,9 +71,9 @@ func (s *SQLStore) CleanExpiredWebSessions(ctx context.Context) error {
 // LoadWebSessions loads all unexpired browser sessions keyed by token hash.
 func (s *SQLStore) LoadWebSessions(ctx context.Context) (map[string]model.WebSession, error) {
 	rows, err := s.QueryContext(ctx, `
-		SELECT token_hash, role, auth_token_id, expires_at
+		SELECT token_hash, role, auth_token_id, expires_at, family_id
 		FROM web_sessions
-		WHERE expires_at > ?
+		WHERE expires_at > ? AND role IN ('admin','api_token')
 	`, timeToUnix(time.Now()))
 	if err != nil {
 		return nil, err
@@ -84,11 +84,77 @@ func (s *SQLStore) LoadWebSessions(ctx context.Context) (map[string]model.WebSes
 	for rows.Next() {
 		var session model.WebSession
 		var expiresUnix int64
-		if err := rows.Scan(&session.TokenHash, &session.Role, &session.AuthTokenID, &expiresUnix); err != nil {
+		if err := rows.Scan(&session.TokenHash, &session.Role, &session.AuthTokenID, &expiresUnix, &session.FamilyID); err != nil {
 			return nil, err
 		}
 		session.ExpiresAt = unixToTime(expiresUnix)
 		sessions[session.TokenHash] = session
 	}
 	return sessions, rows.Err()
+}
+
+/**
+ * @brief 首次签发或原子轮换管理员会话；复用时提交整族删除
+ * @param ctx 数据库操作上下文
+ * @param previous 旧刷新摘要，首次签发为空
+ * @param access 新访问摘要
+ * @param refresh 新刷新摘要
+ * @param accessUntil 访问期限
+ * @param refreshUntil 首次签发时的整族期限
+ * @return 新会话，拒绝时仅复用场景返回族标识
+ * @return 事务失败时返回数据库错误
+ */
+func (s *SQLStore) RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time) (model.WebSession, error) {
+	var session model.WebSession
+	err := s.WithTransaction(ctx, func(tx *sql.Tx) error {
+		session = model.WebSession{}
+		now := time.Now().Unix()
+		family, deadline := access, refreshUntil.Unix()
+		if previous != "" {
+			result, err := s.execTx(ctx, tx, `UPDATE web_sessions SET role='used' WHERE token_hash=? AND role='refresh' AND expires_at>?`, previous, now)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			err = s.queryRowTx(ctx, tx, `SELECT family_id, expires_at FROM web_sessions WHERE token_hash=? AND role='used'`, previous).Scan(&family, &deadline)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			session.FamilyID = family
+			if n == 0 {
+				_, err = s.execTx(ctx, tx, `DELETE FROM web_sessions WHERE family_id=?`, family)
+				return err
+			}
+			if _, err = s.execTx(ctx, tx, `DELETE FROM web_sessions WHERE family_id=? AND role='admin'`, family); err != nil {
+				return err
+			}
+		}
+		expiry := min(accessUntil.Unix(), deadline)
+		_, err := s.execTx(ctx, tx, `INSERT INTO web_sessions (token_hash,role,family_id,expires_at,created_at) VALUES (?,'admin',?,?,?),(?,'refresh',?,?,?)`, access, family, expiry, now, refresh, family, deadline, now)
+		session = model.WebSession{Role: model.WebRoleAdmin, TokenHash: access, FamilyID: family, ExpiresAt: unixToTime(expiry)}
+		return err
+	})
+	return session, err
+}
+
+/**
+ * @brief 删除管理员访问、刷新和已消费记录
+ * @param ctx 数据库操作上下文
+ * @param family 会话族，空值表示全部管理员会话
+ * @return 删除失败时返回数据库错误
+ */
+func (s *SQLStore) RevokeAdminSessions(ctx context.Context, family string) error {
+	query := `DELETE FROM web_sessions WHERE role IN ('admin','refresh','used')`
+	if family != "" {
+		_, err := s.ExecContext(ctx, query+` AND family_id=?`, family)
+		return err
+	}
+	_, err := s.ExecContext(ctx, query)
+	return err
 }
