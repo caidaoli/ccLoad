@@ -779,6 +779,7 @@ func TestReasoningAutoCodexPersistentHTTP(t *testing.T) {
 	const enable = `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`
 	const invalid = `{"type":"configuration_update","reasoning":{"effort":42}}`
 	const ordinary = `{"type":"configuration_update","reasoning":{"effort":"medium"}}`
+	const withFormat = `{"type":"configuration_update","reasoning":{"effort":"medium"},"text":{"format":{"type":"text"}}}`
 	steps := []struct {
 		name, model, reasoning, previousID string
 		updates                            []string
@@ -789,7 +790,7 @@ func TestReasoningAutoCodexPersistentHTTP(t *testing.T) {
 		{name: "experimental", model: "gpt-6.3-astra", reasoning: persistent},
 		{name: "alias update", model: "gpt-5.6-sol", updates: []string{enable, invalid}},
 		{name: "inherits update", model: "gpt-5.6-sol", previousID: "resp-auto-3"},
-		{name: "ordinary update cancels Persistent", model: "gpt-5.6-sol", previousID: "resp-auto-4", updates: []string{ordinary}, wantEffort: "xhigh", wantCalls: 1},
+		{name: "ordinary update cancels Persistent", model: "gpt-5.6-sol", previousID: "resp-auto-4", updates: []string{ordinary, withFormat}, wantEffort: "xhigh", wantCalls: 1},
 		{name: "unsupported model", model: "gpt-5.6-luna", reasoning: disabled, wantEffort: "high", wantCalls: 2},
 		{name: "auto suffix clears baseline", model: "gpt-6.3-astra(auto)", reasoning: disabled, wantEffort: "low", wantCalls: 3},
 	}
@@ -826,7 +827,13 @@ func TestReasoningAutoCodexPersistentHTTP(t *testing.T) {
 		if step.model == "gpt-5.6-sol" && actual.Get("model").Str != "gpt-6.3-astra" {
 			t.Fatalf("alias did not route to the Persistent-capable model: %s", sent[i])
 		}
-		if len(step.updates) > 0 {
+		if step.wantCalls > 0 && len(step.updates) > 0 {
+			// The judged level replaces every client effort update, replayed ones included.
+			updates := actual.Get(`input.#(type=="configuration_update")#`).Raw
+			if want := `[{"type":"configuration_update","text":{"format":{"type":"text"}}}]`; updates != want {
+				t.Fatalf("%s: updates=%s, want %s", step.name, updates, want)
+			}
+		} else {
 			for j, update := range step.updates {
 				field := fmt.Sprintf("input.%d.reasoning.effort", j+1)
 				if got, want := actual.Get(field).Value(), gjson.Get(update, "reasoning.effort").Value(); got != want {
@@ -836,10 +843,10 @@ func TestReasoningAutoCodexPersistentHTTP(t *testing.T) {
 		}
 	}
 	entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
-		return entry.ReasoningDecision != nil && entry.ReasoningDecision.Reason == "configuration_update"
+		return entry.ReasoningDecision != nil && entry.ReasoningDecision.SuggestedEffort == "xhigh"
 	})
-	if entry == nil || entry.ThinkingEffort != "medium" || entry.ReasoningDecision.AppliedEffort != "medium" {
-		t.Fatalf("ordinary update did not take precedence over the automatic baseline: %+v", entry)
+	if entry == nil || entry.ThinkingEffort != "xhigh" || entry.ReasoningDecision.AppliedEffort != "xhigh" || entry.ReasoningDecision.Reason != "" {
+		t.Fatalf("automatic level did not replace the ordinary update: %+v", entry)
 	}
 }
 
@@ -2763,14 +2770,15 @@ func TestReasoningAutoWebsocketPersistentUpdateSurvivesReplay(t *testing.T) {
 	if replay := gjson.ParseBytes(bodies[4]); replay.Get("previous_response_id").Exists() || replay.Get(updateEffort).Str != "disabled" {
 		t.Fatalf("replayed turn lost Persistent configuration: %s", bodies[4])
 	}
-	if got := gjson.GetBytes(bodies[5], updateEffort).Str; got != "medium" {
-		t.Fatalf("turn did not send the original ordinary update: %s", bodies[5])
+	// The upstream history still holds "disabled", which a baseline alone cannot override.
+	if got := gjson.GetBytes(bodies[5], `input.#(type=="configuration_update")#.reasoning.effort`).Raw; got != `["low"]` {
+		t.Fatalf("turn did not replace the ordinary update with the automatic level: %s", bodies[5])
 	}
 	entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
-		return entry.ReasoningDecision != nil && entry.ReasoningDecision.Reason == "configuration_update"
+		return entry.ReasoningDecision != nil && entry.ReasoningDecision.SuggestedEffort == "low"
 	})
-	if entry == nil || entry.ThinkingEffort != "medium" || entry.ReasoningDecision.AppliedEffort != "medium" {
-		t.Fatalf("ordinary websocket update and applied effort disagree: %+v", entry)
+	if entry == nil || entry.ThinkingEffort != "low" || entry.ReasoningDecision.AppliedEffort != "low" || entry.ReasoningDecision.Reason != "" {
+		t.Fatalf("automatic level was not applied over the inherited update: %+v", entry)
 	}
 }
 

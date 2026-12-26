@@ -4,7 +4,7 @@
 
 ## Responses WebSocket 会话与资源
 
-- **Codex 原生连接的用量日志**（CLIProxyAPI `f54522960`）：思考等级优先采用上游响应，其次取本轮最后一个有效的 `configuration_update.reasoning.effort`。同一物理连接的 `previous_response_id` 匹配上一轮成功响应时，可继承显式更新。普通请求基线只用于本轮，重连按重放正文重新计算。
+- **Codex 用量日志的思考等级**（参照 CLIProxyAPI `f54522960`，优先级有意不同）：依次取实际发送的最后一个有效 `configuration_update.reasoning.effort`、上游响应、请求基线，HTTP 与原生 WebSocket 一致。上游把响应排在首位，但官方说明响应的 `reasoning.effort` 只回显请求顶层值，不反映会话更新；同步时不要改回。原生连接上，同一物理连接的 `previous_response_id` 匹配上一轮成功响应时，可继承显式更新。普通请求基线只用于本轮，重连按重放正文重新计算。
 
 - **首轮预热**：空执行会话的 `generate:false` 可发给原生 WebSocket。选到 HTTP 渠道或原生握手回退 HTTP 时，网关关闭旧上游连接，在本地返回同一 Response ID 的 `response.created` 和零用量 `response.completed`。后续生成回合引用这个 ID 时，网关向上游发送预热已有的输入和本轮新输入。
 - **HTTP 跨协议续接**：HTTP Responses（JSON 和 SSE）有执行会话身份且本进程持有 `previous_response_id` 对应历史时，跨协议转换使用完整输入、上一轮输出及工具调用历史；交给原生 HTTP 候选时，上游原生 ID 按原样续轮，本地生成或转换的 ID 使用已验证的完整历史。转换后的终态保存客户端实际收到的 Response ID 和 output。历史不可用时拒绝该跨协议候选并保留原生候选回退机会；无可用候选则返回 400，要求发送完整 input 并移除 `previous_response_id`。`response.incomplete` 与 completed/done 同属转换流终态，不等待上游断开连接。

@@ -3123,6 +3123,7 @@ func (s *Server) handleResponse(
 // ============================================================================
 
 type nativeCodexWebsocketAttempt struct {
+	effortPinned                bool ///< 等级由自动判断或模型后缀指定，须覆盖上游历史中的会话更新。
 	session                     *codexUpstreamWebsocketSession
 	incrementalBody             []byte
 	incrementalBodyRulesApplied bool
@@ -3399,7 +3400,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 			cfg, incrementalSourceBody, reqCtx.transformPlan.TranslatedBody,
 		)
 		incrementalReq = cloneRequestWithBody(incrementalReq, incrementalBody)
-		nativeUsageEffort = new(codexWebsocketUsageEffort)
+		nativeUsageEffort = &codexWebsocketUsageEffort{pinned: native.effortPinned}
 		resp, req, sentBody, err = s.doCodexWebsocketRequest(
 			reqCtx.ctx, cfg, native.session,
 			replayReq, wsReplayBody, incrementalReq, incrementalBody,
@@ -3521,6 +3522,18 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	privacyMasked := privacySessionFromContext(ctx).CountSent(sentBody)
 	// 此后只经 reqCtx.translatedBody 引用发送体，响应提交时才能释放。
 	sentModel := gjson.GetBytes(sentBody, "model").String()
+	var httpSentEffort codexSentEffort
+	if nativeUsageEffort == nil && reqCtx.upstreamProtocol == protocol.Codex {
+		httpSentEffort.update = strings.Clone(lastCodexConfigurationUpdateEffort(parseJSONBytesNoCopy(sentBody)))
+	}
+	loggedEffort := func(echo string) string {
+		if nativeUsageEffort != nil {
+			if sent := nativeUsageEffort.sent.Load(); sent != nil {
+				return sent.logged(echo)
+			}
+		}
+		return httpSentEffort.logged(echo)
+	}
 
 	// [INFO] 修复（2025-12）：客户端取消时主动关闭 response body，立即中断上游传输
 	// 问题：streamCopy 中的 Read 阻塞时，无法立即响应 context 取消，上游继续生成完整响应
@@ -3561,9 +3574,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 		errRes, errDur, errErr := s.handleRequestError(reqCtx, cfg, err)
 		dc.captureUpstreamError(errErr)
 		if errRes != nil {
-			if errRes.ThinkingEffort == "" {
-				errRes.ThinkingEffort = nativeUsageEffort.get()
-			}
+			errRes.ThinkingEffort = loggedEffort(errRes.ThinkingEffort)
 			annotateZAIForwardResult(cfg, errRes, resp, sentModel, err)
 			errRes.DebugData, errRes.PrivacyMasked = dc.buildEntry(resp), privacyMasked
 			if usedNativeWebsocket {
@@ -3586,9 +3597,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	}
 	res, duration, err = s.handleResponse(reqCtx, resp, responseWriter, string(reqCtx.upstreamProtocol), cfg, apiKey, observer)
 	if res != nil {
-		if usedNativeWebsocket && res.ThinkingEffort == "" {
-			res.ThinkingEffort = nativeUsageEffort.get()
-		}
+		res.ThinkingEffort = loggedEffort(res.ThinkingEffort)
 		res.RetryStrategy = reqCtx.anthropicThinkingOmitStrategy
 		annotateZAIForwardResult(cfg, res, resp, sentModel, nil)
 	}
@@ -4158,6 +4167,7 @@ func (s *Server) forwardAttempt(
 		incrementalBody = applyAutomaticReasoning(incrementalBody, reqCtx, upstreamProtocol, actualModel)
 		incrementalBody = prepareCodexResponsesBodyForUpstream(cfg, upstreamProtocol, requestPath, incrementalBody)
 		nativeAttempt = &nativeCodexWebsocketAttempt{
+			effortPinned:                reqCtx.reasoningExpected != "" || hasExplicitThinkingSuffix(requestedModel),
 			session:                     reqCtx.nativeCodexWS,
 			incrementalBody:             incrementalBody,
 			incrementalBodyRulesApplied: false,

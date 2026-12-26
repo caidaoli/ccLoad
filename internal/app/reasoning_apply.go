@@ -369,13 +369,13 @@ func (s *Server) cursorDecisionLevels(logical string, channels []*model.Config, 
  * @param body 应用思考决策前的请求 JSON。
  * @param client 决定思考字段位置的客户端协议。
  * @param effort 已选定的思考等级。
- * @return 写入等级的正文；Claude 请求同时清除与等级冲突的预算和指令。
+ * @return 写入等级的正文；同时清除会覆盖该等级的 Claude 预算与指令、Codex 会话更新。
  * @return 修改 JSON 失败时返回对应错误。
  */
 func writeReasoningEffort(body []byte, client protocol.Protocol, effort string) ([]byte, error) {
 	switch client {
 	case protocol.Codex:
-		return sjson.SetBytes(body, "reasoning.effort", effort)
+		return sjson.SetBytes(clearCodexEffortUpdates(body), "reasoning.effort", effort)
 	case protocol.Anthropic:
 		body = clearAnthropicEffortDirectives(body)
 		// Same wire as a level suffix: translators read output_config.effort only
@@ -393,4 +393,33 @@ func writeReasoningEffort(body []byte, client protocol.Protocol, effort string) 
 	default:
 		return sjson.SetBytes(body, "reasoning_effort", effort)
 	}
+}
+
+/**
+ * @brief 清除 Codex 会话更新携带的思考等级，使请求基线成为唯一来源。
+ * @param body Codex Responses 请求正文。
+ * @return 清除后的正文；只携带等级的更新整条删除，其他配置原位保留。
+ * @details 会话更新优先于基线。每轮按相同规则清除，重放的历史前缀保持一致；
+ *          改基线不影响缓存命中，因此无需记录并重放网关自己的更新。
+ */
+func clearCodexEffortUpdates(body []byte) []byte {
+	input := parseJSONBytesNoCopy(body).Get("input")
+	if !input.IsArray() {
+		return body
+	}
+	// Delete from the end so earlier indexes stay valid after whole-item removal.
+	for index, item := range slices.Backward(input.Array()) {
+		if item.Get("type").Str != "configuration_update" || !item.Get("reasoning.effort").Exists() {
+			continue
+		}
+		path := fmt.Sprintf("input.%d", index)
+		switch {
+		case jsonMemberCount(item.Get("reasoning")) > 1:
+			path += ".reasoning.effort"
+		case item.Get("text").Exists() || item.Get("tools").Exists():
+			path += ".reasoning"
+		}
+		body = deleteJSONPath(body, path)
+	}
+	return body
 }

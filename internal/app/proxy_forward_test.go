@@ -922,7 +922,7 @@ func TestCodexOAuthRequestNormalizesReasoningEffort(t *testing.T) {
 }
 
 /**
- * @brief 验证模型后缀覆盖基线后仍逐项收敛更新，渠道规则最后覆盖 OAuth 规范化。
+ * @brief 验证模型后缀覆盖基线并清除会话更新的等级，渠道规则最后覆盖 OAuth 规范化。
  * @param t 当前测试上下文。
  */
 func TestCodexOAuthReasoningEffortRespectsSuffixAndBodyRules(t *testing.T) {
@@ -931,10 +931,10 @@ func TestCodexOAuthReasoningEffortRespectsSuffixAndBodyRules(t *testing.T) {
 		suffix     string                 ///< 客户端请求的模型后缀。
 		rules      []model.CustomBodyRule ///< 渠道最后执行的请求体规则。
 		wantEffort string                 ///< 预期基线等级；空值表示不存在。
-		wantUpdate string                 ///< 预期会话更新等级。
+		wantUpdate string                 ///< 预期会话更新等级；空值表示已清除。
 	}{
-		{name: "suffix", suffix: "(high)", wantEffort: "high", wantUpdate: "low"},
-		{name: "auto suffix", suffix: "(auto)", wantUpdate: "low"},
+		{name: "suffix", suffix: "(high)", wantEffort: "high"},
+		{name: "auto suffix", suffix: "(auto)"},
 		{
 			name: "body rules", suffix: "(high)", wantEffort: "none", wantUpdate: "none",
 			rules: []model.CustomBodyRule{
@@ -967,7 +967,7 @@ func TestCodexOAuthReasoningEffortRespectsSuffixAndBodyRules(t *testing.T) {
 				"model":     "gpt-6.1-sol" + tt.suffix,
 				"reasoning": map[string]any{"effort": "invalid", "summary": "auto"},
 				"input": []any{
-					map[string]any{"type": "configuration_update", "reasoning": map[string]any{"effort": "none"}},
+					map[string]any{"type": "configuration_update", "reasoning": map[string]any{"effort": "none"}, "text": map[string]any{"verbosity": "low"}},
 					map[string]any{"role": "user", "content": "hi"},
 				},
 			}, nil)

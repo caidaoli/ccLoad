@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -758,13 +759,17 @@ func (s *codexUpstreamWebsocketSession) dial(
  * @note 调用方持有回合锁；写入与心跳、中断共用 writeMu。
  */
 func (s *codexUpstreamWebsocketSession) writeRequest(ctx context.Context, conn *websocket.Conn, body []byte, usage *codexWebsocketUsageEffort) error {
-	s.resolveUsageEffort(conn, body, usage)
+	if usage.pinned {
+		body = s.overrideInheritedEffort(conn, body)
+	}
+	sent := s.resolveSentEffort(conn, body)
+	usage.sent.Store(&sent)
 	if r, _ := ctx.Value(reasoningRequestContextKey{}).(*proxyRequestContext); r != nil && ctx.Err() == nil {
 		reason := "channel_rules_override"
-		if usage.update != "" {
+		if sent.update != "" {
 			reason = "configuration_update"
 		}
-		r.commitSentReasoning(usage.get(), reason)
+		r.commitSentReasoning(cmp.Or(sent.update, sent.baseline), reason)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -1234,25 +1239,29 @@ type codexWebsocketResponseBody struct {
 }
 
 /**
- * @brief 保存一次原生 Codex 尝试的日志等级及可供后续响应继承的更新。
+ * @brief 一次 Codex 请求实际发送的思考等级。
  */
-type codexWebsocketUsageEffort struct {
-	label  atomic.Pointer[string] ///< 代理在消费 SSE 后读取，重连时由上游流协程更新。
-	update string                 ///< 显式或继承的更新，仅由持有回合锁的路径访问。
+type codexSentEffort struct {
+	baseline string ///< 顶层 reasoning.effort，只在没有会话更新时生效。
+	update   string ///< 正文携带或从上一响应继承的最后一次会话更新。
 }
 
 /**
- * @brief 读取当前物理连接发送时确定的思考等级。
- * @return 日志用等级；未发送原生请求或调用对象为空时返回空字符串。
- * @note 可与上游重连并发调用。
+ * @brief 确定用量日志记录的等级。
+ * @param echo 上游响应声明的等级，可为空。
+ * @return 依次取会话更新、上游响应和请求基线；都没有时为空。
+ * @details 上游响应的 reasoning.effort 只回显顶层值，不反映会话更新。
  */
-func (e *codexWebsocketUsageEffort) get() string {
-	if e != nil {
-		if label := e.label.Load(); label != nil {
-			return *label
-		}
-	}
-	return ""
+func (e codexSentEffort) logged(echo string) string {
+	return cmp.Or(e.update, echo, e.baseline)
+}
+
+/**
+ * @brief 保存一次原生 Codex 尝试的等级来源与实际发送等级。
+ */
+type codexWebsocketUsageEffort struct {
+	pinned bool                            ///< 等级由自动判断或模型后缀指定，须覆盖上游历史中的会话更新。
+	sent   atomic.Pointer[codexSentEffort] ///< 代理在消费 SSE 后读取，重连时由上游流协程更新；未发送时为 nil。
 }
 
 /**
@@ -1277,28 +1286,59 @@ func lastCodexConfigurationUpdateEffort(request gjson.Result) string {
 }
 
 /**
+ * @brief 续接的上游历史含有不同等级的会话更新时，追加更新使请求基线生效。
+ * @param conn 本轮选中的物理连接。
+ * @param body 最终上游 WebSocket 请求正文。
+ * @return 需要覆盖时为追加更新后的正文，否则为原正文。
+ * @note 调用方持有回合锁；仅用于自动判断或模型后缀指定等级的请求。没有基线（如 auto 后缀）或本轮自带更新时不追加。
+ * @details 上游保存的更新无法从增量正文清除；完整重放时由 clearCodexEffortUpdates 处理。
+ */
+func (s *codexUpstreamWebsocketSession) overrideInheritedEffort(conn *websocket.Conn, body []byte) []byte {
+	request := parseJSONBytesNoCopy(body)
+	baseline := request.Get("reasoning.effort")
+	effort := normalizeThinkingEffort(baseline.Str)
+	if effort == "" || !request.Get("input").IsArray() || lastCodexConfigurationUpdateEffort(request) != "" {
+		return body
+	}
+	if inherited := s.inheritedEffortUpdate(conn, request); inherited == "" || inherited == effort {
+		return body
+	}
+	return setJSONRaw(body, "input.-1", `{"type":"configuration_update","reasoning":{"effort":`+baseline.Raw+`}}`)
+}
+
+/**
+ * @brief 读取本轮请求从同一连接的上一响应继承的等级更新。
+ * @param conn 本轮选中的物理连接。
+ * @param request 已解析的上游请求正文。
+ * @return 继承的等级；未续接该连接的最近响应或历史没有更新时为空。
+ */
+func (s *codexUpstreamWebsocketSession) inheritedEffortUpdate(conn *websocket.Conn, request gjson.Result) string {
+	parentID := strings.TrimSpace(request.Get("previous_response_id").Str)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if parentID == "" || s.conn != conn || parentID != s.effortResponseID {
+		return ""
+	}
+	return s.effortUpdate
+}
+
+/**
  * @brief 从实际发送的正文解析当前回合、续接响应和请求基线的思考等级。
  * @param conn 本轮选中的物理连接。
  * @param body 最终上游 WebSocket 请求正文。
- * @param usage 要写入的本轮日志及继承状态。
+ * @return 本轮实际发送的等级，独立于正文缓冲区。
  * @note 调用方持有回合锁；连接续接信息由 mu 保护。
  */
-func (s *codexUpstreamWebsocketSession) resolveUsageEffort(conn *websocket.Conn, body []byte, usage *codexWebsocketUsageEffort) {
+func (s *codexUpstreamWebsocketSession) resolveSentEffort(conn *websocket.Conn, body []byte) codexSentEffort {
 	request := parseJSONBytesNoCopy(body)
 	update := lastCodexConfigurationUpdateEffort(request)
-	if parentID := strings.TrimSpace(request.Get("previous_response_id").Str); update == "" && parentID != "" {
-		s.mu.Lock()
-		if s.conn == conn && parentID == s.effortResponseID {
-			update = s.effortUpdate
-		}
-		s.mu.Unlock()
+	if update == "" {
+		update = s.inheritedEffortUpdate(conn, request)
 	}
-	usage.update = strings.Clone(update)
-	label := usage.update
-	if label == "" {
-		label = strings.Clone(normalizeThinkingEffort(request.Get("reasoning.effort").Str))
+	return codexSentEffort{
+		baseline: strings.Clone(normalizeThinkingEffort(request.Get("reasoning.effort").Str)),
+		update:   strings.Clone(update),
 	}
-	usage.label.Store(&label)
 }
 
 /**
@@ -1581,7 +1621,7 @@ func (s *codexUpstreamWebsocketSession) streamResponse(
 				}
 			}
 			if successfulTerminal {
-				s.rememberUsageEffort(conn, payload, usage.update)
+				s.rememberUsageEffort(conn, payload, usage.sent.Load().update)
 				// The HTTP/SSE consumer may stop reading as soon as it sees the
 				// terminal event. Mark the turn complete before the pipe write so
 				// Response.Body.Close cannot invalidate a reusable socket in that race.

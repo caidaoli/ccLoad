@@ -13270,6 +13270,23 @@ func TestProxy_LogsThinkingEffortFromRequestAndSSEOverride(t *testing.T) {
 	if entry.ThinkingEffort != "medium" {
 		t.Fatalf("ThinkingEffort=%q, want medium", entry.ThinkingEffort)
 	}
+
+	// The response echoes only the request-level effort, so a session update wins.
+	w = doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+		"model":     "gpt-5-codex",
+		"stream":    true,
+		"reasoning": map[string]any{"effort": "medium"},
+		"input": []any{
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{"type": "configuration_update", "reasoning": map[string]any{"effort": "xhigh"}},
+		},
+	}, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool { return entry.ThinkingEffort == "xhigh" }) == nil {
+		t.Fatal("usage log did not record the session update effort")
+	}
 }
 
 /**

@@ -9433,7 +9433,70 @@ func TestResponsesWebsocketPersistsUsageCostAndRedactedDebugContent(t *testing.T
 }
 
 /**
- * @brief 验证原生 Codex WebSocket 日志按显式更新继承，且上游报告的实际等级优先。
+ * @brief 验证模型后缀指定的等级覆盖上游历史中的会话更新，且日志记录后缀等级。
+ * @param t 测试上下文。
+ */
+func TestResponsesWebsocketSuffixOverridesInheritedConfigurationUpdate(t *testing.T) {
+	t.Parallel()
+
+	requests := make(chan []byte, 2)
+	upgrader := websocket.Upgrader{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for turn := 1; turn <= 2; turn++ {
+			_, body, err := conn.ReadMessage()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			requests <- body
+			if err := conn.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{
+				"id": fmt.Sprintf("resp-%d", turn), "status": "completed", "output": []any{},
+				"usage": map[string]any{"input_tokens": turn, "output_tokens": 1},
+			}}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	env := setupProxyTestEnv(t, []testChannel{{
+		name: "suffix-native-ws", upstreamProtocol: "codex", websockets: true, models: "gpt-6.3-astra", priority: 100,
+	}}, map[int]string{0: upstream.URL})
+	conn := dialResponsesWebsocketWithSessionID(t, env.engine, "suffix-inherited")
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []string{
+		`{"type":"response.create","model":"gpt-6.3-astra","input":[{"role":"user","content":"first"},{"type":"configuration_update","reasoning":{"effort":"xhigh"}}]}`,
+		`{"type":"response.create","model":"gpt-6.3-astra(low)","previous_response_id":"resp-1","input":[{"role":"user","content":"second"}]}`,
+	} {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(request)); err != nil {
+			t.Fatal(err)
+		}
+		readWebsocketUntilType(t, conn, "response.completed")
+	}
+	<-requests
+	second := gjson.ParseBytes(<-requests)
+	if second.Get("previous_response_id").Str != "resp-1" || second.Get("reasoning.effort").Str != "low" ||
+		second.Get(`input.#(type=="configuration_update")#.reasoning.effort`).Raw != `["low"]` {
+		t.Fatalf("suffix did not override the inherited update: %s", second.Raw)
+	}
+	for tokens, want := range map[int]string{1: "xhigh", 2: "low"} {
+		entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool { return entry.InputTokens == tokens })
+		if entry == nil || entry.ThinkingEffort != want {
+			t.Fatalf("turn %d log=%+v, want effort %q", tokens, entry, want)
+		}
+	}
+}
+
+/**
+ * @brief 验证原生 Codex WebSocket 日志按显式更新继承，且会话更新优先于只回显顶层值的上游响应。
  * @param t 测试上下文。
  */
 func TestResponsesWebsocketInheritsConfigurationUpdateInUsageLogs(t *testing.T) {
@@ -9450,8 +9513,8 @@ func TestResponsesWebsocketInheritsConfigurationUpdateInUsageLogs(t *testing.T) 
 		{"", "xhigh", userInput, "", "xhigh"},
 		{"resp-1", "medium", userInput, "", "medium"},
 		{"resp-2", "medium", `[{"type":"configuration_update","reasoning":{"effort":"low"}},{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","text":{"format":{"type":"text"}}},{"role":"user","content":"update reasoning"}]`, "", "high"},
-		{"resp-3", "medium", userInput, "xhigh", "xhigh"},
-		{"", "medium", userInput, "", "medium"},
+		{"resp-3", "medium", userInput, "medium", "high"},
+		{"", "medium", userInput, "xhigh", "xhigh"},
 		{"resp-4", "medium", `[{"type":"configuration_update","text":{"format":{"type":"text"}}},{"role":"user","content":"update format"}]`, "", "high"},
 		{"resp-6", "low", userInput, "", "low"},
 		{"resp-7", "xhigh", userInput, "", "xhigh"},

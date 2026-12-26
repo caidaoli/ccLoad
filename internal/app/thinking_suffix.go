@@ -53,7 +53,7 @@ func applyThinkingSuffix(body []byte, clientProtocol protocol.Protocol, requeste
  * @param upstreamProtocol 选中的上游协议，决定是否使用原生档位。
  * @param requestedModel 客户端原始模型名，保留显式后缀。
  * @param resolvedModel 重定向或模糊匹配后的模型名。
- * @return 应用后缀后的正文。
+ * @return 应用后缀后的正文；Codex 会话更新中的等级一并清除，否则会覆盖后缀。
  */
 func applyThinkingSuffixForModel(
 	body []byte,
@@ -68,7 +68,7 @@ func applyThinkingSuffixForModel(
 	case protocol.OpenAI:
 		return applyOpenAIStyleThinking(body, cfg, "reasoning_effort", resolvedModel)
 	case protocol.Codex:
-		return applyOpenAIStyleThinking(body, cfg, "reasoning.effort", resolvedModel)
+		return applyOpenAIStyleThinking(clearCodexEffortUpdates(body), cfg, "reasoning.effort", resolvedModel)
 	case protocol.Anthropic:
 		return applyAnthropicThinking(body, cfg, resolvedModel, upstreamProtocol)
 	case protocol.Gemini:

@@ -11,7 +11,7 @@
 
 以下请求不调用判断模型：
 
-- **Codex Persistent**：在后缀处理后按完整会话识别。存在 `reasoning.experimental.persistent` 对象，或最新有效更新（缺失时取基线）为 `disabled` 且存在支持该模式的原生目标时，跳过判断和复用，保留待确认降级。跳过不是因为改等级无效，而是判档大多会降档，违背用户选择 Persistent 的意图；设 xhigh 下限也几乎总是得到 xhigh，只是多一次判断调用。切回普通档后恢复判档，只修改基线。显式更新优先，原生 WebSocket 续接按连接继承更新，日志和判档状态按实际发送的有效值提交。
+- **Codex Persistent**：在后缀处理后按完整会话识别。存在 `reasoning.experimental.persistent` 对象，或最新有效更新（缺失时取基线）为 `disabled` 且存在支持该模式的原生目标时，跳过判断和复用，保留待确认降级。跳过不是因为改等级无效，而是判档大多会降档，违背用户选择 Persistent 的意图；设 xhigh 下限也几乎总是得到 xhigh，只是多一次判断调用。切回普通档后恢复判档，等级写法见[等级注入](#等级注入)。
 - **压缩**：Responses input 中的 `compaction_trigger` 与 `/responses/compact` 一样不判断、不推进业务轮状态。跨协议压缩摘要成功后，HTTP/WS 执行会话用 ccLoad 摘要条目替换旧 input；通过 `previous_response_id` 续聊只回放摘要与新输入，不能再回放旧 trigger。摘要计费复用真实上游 usage，摘要生成失败或截断不提交成功压缩结果。
 - **Codex 预热**：`generate:false` 请求没有可判断的输入，记 `skipped/prewarm`，按客户端等级发送，不改动会话状态与待确认降级。
 - **Codex guardian 审批子代理**（请求头 `X-OpenAI-Subagent: guardian`）：审查的是另一代理的计划动作，判断模型会按被审任务定级，故记 `skipped/guardian` 并按客户端等级发送。
@@ -25,6 +25,10 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 - Anthropic 的 `thinking.type=enabled` 改为 adaptive；无 `thinking` 字段时与后缀一致写为 adaptive（转换器只在 adaptive 下读取 `output_config.effort`）。
 - 发送钳制优先上游协议对应目录，无档位再用上述全目录兜底。目录已收录但没有档位的模型（只有预算的 gemini-2.5、Claude 4.5 及更早）跳过注入，重定向到此类目标时同样跳过并记 `unknown_model_capability`；只有目录完全查不到的重定向名才沿用逻辑模型的等级。目标模型能力不明确时跳过注入。
 - 发送边界按实际 wire 等级（小写归一后）与判断结果逐字比较判定是否生效；`max` 与 `xhigh` 是不同档位，不视为同级。
+- **Codex 会话更新**：`input[].type=configuration_update` 的等级优先于基线，会使判断结果失效。
+  - 注入自动等级时清除全部更新里的等级（只携带等级的更新整条删除，`text`/`tools` 等配置保留），由基线决定；模型思考后缀按同一规则清除；既未注入也无后缀的轮次原样发送。每轮按同一规则清除，重放前缀稳定，不需要记录。
+  - 原生 WebSocket 增量续接时，上游历史里已有的更新无法清除（如刚切回普通档的 Persistent 会话）；继承等级与判断结果或后缀等级不同时在 input 末尾追加一条更新，见 `overrideInheritedEffort`。
+  - 不在客户端更新之后追加第二条：官方不允许相邻更新，实测升档效果也弱于替换（推理 token 124 对 164，不处理为 96；gpt-6.3-astra，各 8 次，2026-12-26）。
 - **Claude 消息级切档**：改顶层 `output_config.effort` 会让首条用户消息之后的缓存全部重写。
   - 条件：上游协议为 Anthropic、实际模型属于 `anthropicModelPreservesThinking`、客户端为 Anthropic 且声明 `per-turn-control-2026-07-01`（或旧名 `mid-conversation-output-config-2026-07-01`）。其他上游与客户端仍写顶层等级，并保留工具续轮重评；Codex 实测切档不影响缓存命中率，不需要此机制。
   - 写法：顶层等级固定为该对话首次发送的值，切档改为紧跟本轮用户消息插入 `{"role":"system","content":[],"output_config":{"effort":…}}`，之后每轮在原位重放；移位或漏发会使其后的 thinking 失效。客户端自带的等级指令仍先清除。

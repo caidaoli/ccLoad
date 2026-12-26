@@ -543,6 +543,21 @@ func TestApplyThinkingSuffixWritesClientProtocolFields(t *testing.T) {
 			},
 		},
 		{
+			name:           "codex 后缀清除会话更新中的等级",
+			clientProtocol: protocol.Codex,
+			requestedModel: "gpt-6.3-astra(low)",
+			body:           `{"input":[{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"xhigh"}},{"type":"configuration_update","reasoning":{"effort":"high"},"text":{"format":{"type":"text"}}}]}`,
+			wantStrings:    map[string]string{"reasoning.effort": "low", "input.0.content": "hi", "input.1.text.format.type": "text"},
+			wantAbsent:     []string{"input.1.reasoning", "input.2"},
+		},
+		{
+			name:           "codex auto 后缀同时清除基线和会话更新",
+			clientProtocol: protocol.Codex,
+			requestedModel: "gpt-6.3-astra(auto)",
+			body:           `{"reasoning":{"effort":"low"},"input":[{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"xhigh"}}]}`,
+			wantAbsent:     []string{"reasoning.effort", "input.1"},
+		},
+		{
 			name:           "未识别后缀不改写",
 			clientProtocol: protocol.OpenAI,
 			requestedModel: "gpt-5.6-luna(foo)",
