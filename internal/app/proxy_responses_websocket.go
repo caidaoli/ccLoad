@@ -278,9 +278,11 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 					}
 					return false
 				}
-				initialPrewarm := emptySession && gjson.GetBytes(message.payload, "generate").Type == gjson.False
+				// 不引用上一轮的预热自带完整输入，可留到真正生成时再发送；恢复会话时网关可能仍保存着旧历史。
+				standalonePrewarm := gjson.GetBytes(message.payload, "generate").Type == gjson.False &&
+					strings.TrimSpace(gjson.GetBytes(message.payload, "previous_response_id").String()) == ""
 				turnResult, errTurn := s.executeResponsesWebsocketTurn(
-					turnCtx, c, conn, message.payload, requestBody, nativeRequestBody, executionSession, initialPrewarm, interrupt,
+					turnCtx, c, conn, message.payload, requestBody, nativeRequestBody, executionSession, standalonePrewarm, interrupt,
 				)
 				if errTurn != nil {
 					if turnResult.interrupted {
@@ -700,7 +702,7 @@ func (s *Server) acquireResponsesWebsocketTurnSlots(ctx context.Context, tokenHa
  * @param requestBody 完整会话请求
  * @param nativeRequestBody 原生上游增量请求
  * @param executionSession 当前执行会话
- * @param initialPrewarm 客户端是否显式关闭空会话首轮生成
+ * @param standalonePrewarm 本轮是否为不引用上一轮响应的预热，可在本地完成
  * @param interrupt 当前回合的中断状态
  * @return 已发送响应和待提交会话状态
  * @return 请求、上游或传输失败；终态与重放错误由调用方按类型处理
@@ -713,7 +715,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 	requestBody []byte,
 	nativeRequestBody []byte,
 	executionSession *responsesExecutionSession,
-	initialPrewarm bool,
+	standalonePrewarm bool,
 	interrupt *responsesWebsocketInterrupt,
 ) (turnResult responsesWebsocketTurnResult, turnErr error) {
 	nativeCodexWS := executionSession.upstream
@@ -781,15 +783,16 @@ func (s *Server) executeResponsesWebsocketTurn(
 			return responsesWebsocketTurnResult{}, errors.New(requestedChannelUnavailableMessage)
 		}
 	}
+	// 客户端启动就会预热，未必有后续请求；真正生成时再占用上游连接与额度。
+	if standalonePrewarm {
+		return writeResponsesWebsocketSyntheticPrewarm(conn, requestBody)
+	}
 	sessionAffinityKey, sessionAffinity, hasSessionAffinity := s.lookupCodexSessionAffinity(tokenHashString, c.Request.Header, time.Now())
 	if hasSessionAffinity {
 		candidates = s.preferSessionAffinityChannel(candidates, sessionAffinity.channelID)
 	}
 	if channelID, ok := executionSession.routeChannelSnapshot(); ok {
 		candidates = prioritizePinnedChannel(candidates, channelID)
-	}
-	if initialPrewarm && !isNativeCodexWebsocketCandidate(candidates[0]) {
-		return writeResponsesWebsocketSyntheticPrewarm(conn, nativeCodexWS, requestBody)
 	}
 
 	startTime := time.Now()
@@ -834,7 +837,6 @@ func (s *Server) executeResponsesWebsocketTurn(
 		routingSession:     executionSession,
 		nativeCodexWS:      nativeCodexWS,
 		nativeCodexBody:    nativeRequestBody,
-		initialPrewarm:     initialPrewarm,
 		sessionAffinityKey: sessionAffinityKey,
 		sessionAffinity:    sessionAffinity,
 	}
@@ -921,9 +923,6 @@ func (s *Server) executeResponsesWebsocketTurn(
 	// 本地中断按客户端取消收尾（499、不冷却、不换渠道）；上游抢先终结时以上游为准。
 	if payload := interrupt.localPayload(); payload != nil && !bridgeWriter.completed {
 		return writeResponsesWebsocketLocalInterrupt(conn, payload, bridgeWriter.collectedOutput())
-	}
-	if lastResult != nil && lastResult.localResponsesPrewarm {
-		return writeResponsesWebsocketSyntheticPrewarm(conn, nativeCodexWS, requestBody)
 	}
 	if clientReplay && !succeeded {
 		return responsesWebsocketTurnResult{}, &responsesWebsocketClientRetryError{}
@@ -1176,27 +1175,16 @@ func isResponsesWebsocketClientRetryAction(action cooldown.Action) bool {
 }
 
 /**
- * @brief 终止首轮预热的代理尝试，交由下游 WebSocket 返回本地完成事件。
- * @return 本地预热结果，不计作上游成功。
- */
-func localResponsesWebsocketPrewarmResult() *proxyResult {
-	return &proxyResult{status: http.StatusOK, nextAction: cooldown.ActionReturnClient, localResponsesPrewarm: true}
-}
-
-/**
- * @brief 完成本地预热，关闭旧上游连接，避免下一轮向它发送本地生成的 Response ID。
+ * @brief 在本地完成自带完整输入的预热，不访问上游；预热输入由会话保存，随下一个生成回合完整发送。
  * @param conn 下游连接。
- * @param upstream 当前执行会话的原生上游。
  * @param request 归一化后的预热请求。
  * @return 已发送的响应 ID 与空输出，供会话续接。
  * @return 响应编码或写入下游失败时返回错误。
  */
 func writeResponsesWebsocketSyntheticPrewarm(
 	conn *websocket.Conn,
-	upstream *codexUpstreamWebsocketSession,
 	request []byte,
 ) (responsesWebsocketTurnResult, error) {
-	upstream.Close()
 	responseID := "resp_prewarm_" + util.NewUUIDv4()
 	createdAt := time.Now().Unix()
 	modelName := strings.TrimSpace(gjson.GetBytes(request, "model").String())

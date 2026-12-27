@@ -6,7 +6,7 @@
 
 - **Codex 用量日志的思考等级**（参照 CLIProxyAPI `f54522960`，优先级有意不同）：依次取实际发送的最后一个有效 `configuration_update.reasoning.effort`、上游响应、请求基线，HTTP 与原生 WebSocket 一致。上游把响应排在首位，但官方说明响应的 `reasoning.effort` 只回显请求顶层值，不反映会话更新；同步时不要改回。原生连接上，同一物理连接的 `previous_response_id` 匹配上一轮成功响应时，可继承显式更新。普通请求基线只用于本轮，重连按重放正文重新计算。
 
-- **首轮预热**：空执行会话的 `generate:false` 可发给原生 WebSocket。选到 HTTP 渠道或原生握手回退 HTTP 时，网关关闭旧上游连接，在本地返回同一 Response ID 的 `response.created` 和零用量 `response.completed`。后续生成回合引用这个 ID 时，网关向上游发送预热已有的输入和本轮新输入。
+- **启动预热**（与 CLIProxyAPI 有意不同）：不带 `previous_response_id` 的 `generate:false` 一律由网关在本地返回同一 Response ID 的 `response.created` 和零用量 `response.completed`，不论候选是原生 WebSocket 还是 HTTP，也不论网关是否仍保存该会话的历史（如短时间内 `codex resume`），都不访问上游、不写请求日志。令牌权限、费用上限和候选可用性仍先检查。后续生成回合引用这个 ID 时，网关向上游发送预热已有的输入和本轮新输入，不带 `previous_response_id`，之后照常增量续接。上游对原生 WebSocket 渠道透传预热，但 Codex 启动即预热，未必有后续请求，透传会白占连接与额度；同步时不要改回。带 `previous_response_id` 的 `generate:false` 是会话中途的增量预热，仍按普通回合处理。
 - **HTTP 跨协议续接**：HTTP Responses（JSON 和 SSE）有执行会话身份且本进程持有 `previous_response_id` 对应历史时，跨协议转换使用完整输入、上一轮输出及工具调用历史；交给原生 HTTP 候选时，上游原生 ID 按原样续轮，本地生成或转换的 ID 使用已验证的完整历史。转换后的终态保存客户端实际收到的 Response ID 和 output。历史不可用时拒绝该跨协议候选并保留原生候选回退机会；无可用候选则返回 400，要求发送完整 input 并移除 `previous_response_id`。`response.incomplete` 与 completed/done 同属转换流终态，不等待上游断开连接。
 - Cursor HTTP Responses 生成 `resp_ccload_cursor_` 前缀的本地 ID。客户端在同一令牌、执行会话与线程内原样重试最近一次已完成的工具续轮时，直接返回已交付的 JSON 或 SSE，保留原 Response ID 并跳过推理与计费。重放要求仍有原渠道权限、User API Key 指纹一致且原实际模型仍然可路由，保留 3 分钟，每份响应最多 256 KiB，受共享执行会话内存预算约束。结果过大、过期、输入变更或作用域不符时返回 400。
 - **执行身份**:同 Token 下以 `Session-Id` 标识顶层会话;存在 `Thread-Id` 时组合两者,隔离 Codex 主/子代理的 transcript、Response ID、turn lock;无 `Thread-Id` 回退原 `Session-Id` 契约。禁止改用请求体 `session_id`、`prompt_cache_key` 或每回合变化的 request/turn/window ID
