@@ -4,6 +4,7 @@ window.WebAuth = window.WebAuth || {
   clearWebSession(storage) {
     storage.removeItem('ccload_token');
     storage.removeItem('ccload_token_expiry');
+    storage.removeItem('ccload_refreshable');
     storage.removeItem('ccload_web_role');
   },
   getWebRole() { return 'admin'; },
@@ -39,31 +40,26 @@ window.WebAuth = window.WebAuth || {
    * @returns {Promise<Response>}
    */
   async function fetchWithAuth(url, options = {}) {
-    const token = localStorage.getItem('ccload_token');
+    let token = localStorage.getItem('ccload_token');
     const expiry = localStorage.getItem('ccload_token_expiry');
-
-    // 检查Token过期（静默跳转，不显示错误提示）
-    if (!token || (expiry && Date.now() > parseInt(expiry))) {
-      window.WebAuth.clearWebSession(localStorage);
-      window.location.href = getLoginUrl();
-      throw new Error('Token expired');
-    }
-
-    // 合并Authorization头
-    const headers = {
-      ...options.headers,
-      'Authorization': `Bearer ${token}`,
-    };
-
-    const response = await fetch(url, { ...options, headers });
-
-    // 处理401未授权（静默跳转，不显示错误提示）
-    if (response.status === 401) {
+    const unauthorized = () => {
       window.WebAuth.clearWebSession(localStorage);
       window.location.href = getLoginUrl();
       throw new Error('Unauthorized');
+    };
+    const send = () => fetch(url, { ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` } });
+    if (!token) unauthorized();
+    const expired = expiry && Date.now() >= Number(expiry);
+    if (expired) {
+      token = await window.WebAuth.refreshSession?.(localStorage, token);
+      if (!token) unauthorized();
     }
-
+    let response = await send();
+    if (response.status === 401 && !expired) {
+      token = await window.WebAuth.refreshSession?.(localStorage, token);
+      if (token) response = await send();
+    }
+    if (response.status === 401) unauthorized();
     return response;
   }
 
@@ -329,7 +325,7 @@ window.WebAuth = window.WebAuth || {
   function isLoggedIn() {
     const token = localStorage.getItem('ccload_token');
     const expiry = localStorage.getItem('ccload_token_expiry');
-    return token && (!expiry || Date.now() <= parseInt(expiry));
+    return token && (localStorage.getItem('ccload_refreshable') || !expiry || Date.now() <= parseInt(expiry));
   }
 
   // GitHub仓库地址
@@ -841,14 +837,15 @@ window.WebAuth = window.WebAuth || {
 
     // 先清理本地Token，避免后续请求触发token检查
     const token = localStorage.getItem('ccload_token');
+    const refreshable = localStorage.getItem('ccload_refreshable');
     window.WebAuth.clearWebSession(localStorage);
 
     // 如果有token，尝试调用后端登出接口（使用普通fetch，不触发token检查）
     if (token) {
       try {
-        await fetch('/logout', {
+        await fetch(refreshable ? '/refresh/logout' : '/logout', {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` }
+          headers: { 'Authorization': `Bearer ${token}`, 'X-CCLoad-Refresh': '1' }
         });
       } catch (error) {
         console.error('Logout error:', error);

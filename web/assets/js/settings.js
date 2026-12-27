@@ -3712,6 +3712,16 @@ window.initPageBootstrap({
   run: () => {
     bindSettingsPageActions();
     bindAdminTOTP();
+    document.getElementById('revoke-sessions')?.addEventListener('click', async () => {
+      if (!await window.showConfirm({ message: t('settings.sessions.confirm') })) return;
+      try {
+        await fetchDataWithAuth('/admin/sessions', { method: 'DELETE' });
+        window.WebAuth.clearWebSession(localStorage);
+        window.location.replace('/web/login.html');
+      } catch (err) {
+        window.showNotification(err.message, 'error');
+      }
+    });
     window.guardUnsavedChanges?.(hasUnsavedSettings);
     loadSettings();
   }

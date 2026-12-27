@@ -14,6 +14,7 @@ const (
 
 // WebSession is a persisted browser session. TokenHash is never sent to clients.
 type WebSession struct {
+	FamilyID    string    `json:"-"` ///< 管理员轮转族，普通会话为空。
 	TokenHash   string    `json:"-"`
 	Role        WebRole   `json:"role"`
 	AuthTokenID int64     `json:"auth_token_id,omitempty"`

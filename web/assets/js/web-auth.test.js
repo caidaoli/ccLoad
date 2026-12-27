@@ -221,3 +221,21 @@ test('admin login waits for the second factor before storing the session', async
   assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'access');
   assert.equal(element('totp-code').value, '');
 });
+
+test('concurrent refreshes rotate once and late 401s use the new access token', async (t) => {
+  t.mock.method(Date, 'now', () => 1_700_000_000_000);
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/refresh');
+    assert.equal(options.headers['X-CCLoad-Refresh'], '1');
+    return { ok: true, json: async () => ({ data: { token: 'new', expiresIn: 3600, refreshable: true } }) };
+  });
+  const rotate = () => WebAuth.refreshSession(storage, 'old');
+  assert.deepEqual(await Promise.all([rotate(), rotate()]), ['new', 'new']);
+  assert.equal(Number(storage.getItem('ccload_token_expiry')), Date.now() + 3_600_000);
+  assert.equal(await rotate(), 'new');
+  assert.equal(request.mock.callCount(), 1);
+  WebAuth.clearWebSession(storage);
+  assert.equal(await rotate(), null);
+});

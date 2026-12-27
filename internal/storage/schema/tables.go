@@ -201,6 +201,8 @@ func DefineWebSessionsTable() *TableBuilder {
 	return NewTable("web_sessions").
 		Column("token_hash VARCHAR(64) PRIMARY KEY").
 		Column("role VARCHAR(16) NOT NULL").
+		Column("family_id VARCHAR(64) NOT NULL DEFAULT ''").
+		Index("idx_web_sessions_family", "family_id").
 		Column("auth_token_id BIGINT NOT NULL DEFAULT 0").
 		Column("expires_at BIGINT NOT NULL").
 		Column("created_at BIGINT NOT NULL").
