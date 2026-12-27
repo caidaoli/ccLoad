@@ -328,6 +328,16 @@ type Store interface {
 	// === System Settings ===
 	GetSetting(ctx context.Context, key string) (*model.SystemSetting, error)
 	ListAllSettings(ctx context.Context) ([]*model.SystemSetting, error)
+	/**
+	 * @brief 仅当设置仍为读到的旧值时更新，防止恢复码并发重复消费。
+	 * @param ctx 数据库操作上下文
+	 * @param key 内部设置名
+	 * @param old 预期旧值
+	 * @param value 新值
+	 * @return 更新成功为真，设置已变化或不存在为假
+	 * @return 更新或读取影响行数失败时返回数据库错误
+	 */
+	CompareAndSwapSetting(ctx context.Context, key, old, value string) (bool, error)
 	UpdateSetting(ctx context.Context, key, value string) error
 	BatchUpdateSettings(ctx context.Context, updates map[string]string) error
 

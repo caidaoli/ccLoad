@@ -187,3 +187,37 @@ test('hidden-channel requests discard stale and manually supplied channel filter
   assert.equal(visible.get('channel_name'), 'private-exact');
   assert.equal(visible.get('channel_name_like'), 'private');
 });
+
+test('admin login waits for the second factor before storing the session', async () => {
+  const storage = memoryStorage();
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      classList: { add() {}, remove() {}, toggle() {} }, dataset: {}, style: {},
+      focus() {}, addEventListener(name, handler) { this[name] = handler; }
+    });
+    return elements.get(id);
+  };
+  const requests = [];
+  const context = {
+    window: { WebAuth, location: { search: '' }, t: key => key },
+    document: { getElementById: element, querySelectorAll: () => [], addEventListener() {} },
+    localStorage: storage, URLSearchParams, setTimeout() {},
+    fetchAPI: async (_, { body }) => {
+      requests.push(JSON.parse(body));
+      return { success: true, data: requests.length === 1 ? { totpRequired: true } :
+        { token: 'access', expiresIn: 86400 } };
+    }
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('./login.js'), 'utf8'), context);
+  const submit = () => element('login-form').submit({ preventDefault() {} });
+  element('password').value = 'secret';
+  await submit();
+  assert.equal(element('totp-code').required, true);
+  assert.deepEqual(storage.keys(), []);
+  element('totp-code').value = '012345';
+  await submit();
+  assert.deepEqual(requests[1], { mode: 'admin', password: 'secret', code: '012345' });
+  assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'access');
+  assert.equal(element('totp-code').value, '');
+});

@@ -1960,6 +1960,10 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	// 需要身份验证的admin APIs（使用Token认证）
 	admin := r.Group("/admin", ZstdMiddleware())
 	admin.Use(s.authService.RequireAdminAuth())
+	admin.GET("/totp", s.authService.handleAdminTOTP)
+	admin.POST("/totp/setup", s.authService.startAdminTOTP)
+	admin.POST("/totp", s.authService.handleAdminTOTP)
+	admin.DELETE("/totp", s.authService.handleAdminTOTP)
 	{
 		// 渠道管理
 		admin.GET("/channels", s.HandleChannels)

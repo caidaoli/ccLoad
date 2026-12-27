@@ -3142,6 +3142,95 @@ function refreshSettingsTranslations() {
   updateDirtyStatus();
 }
 
+/**
+ * @brief 两步验证独立于设置草稿，关闭对话框即清除二维码和恢复码。
+ */
+function bindAdminTOTP() {
+  const toggle = document.getElementById('totp-toggle');
+  if (!toggle) return;
+  const dialog = document.getElementById('totp-dialog');
+  const qr = document.getElementById('totp-qr');
+  const code = document.getElementById('totp-code');
+  const help = document.getElementById('totp-help');
+  const recovery = document.getElementById('totp-recovery');
+  const confirm = document.getElementById('totp-confirm');
+  const close = document.getElementById('totp-close');
+  const error = document.getElementById('totp-error');
+  let enabled = null;
+  const clear = () => {
+    qr.removeAttribute('src');
+    qr.hidden = recovery.hidden = true;
+    recovery.textContent = error.textContent = code.value = '';
+    code.hidden = confirm.hidden = false;
+  };
+  const render = () => {
+    toggle.dataset.i18n = enabled === null ? 'common.retry' : enabled ? 'common.disable' : 'common.enable';
+    toggle.textContent = t(toggle.dataset.i18n);
+    toggle.disabled = false;
+  };
+  const load = async () => {
+    toggle.disabled = true;
+    try {
+      enabled = (await fetchDataWithAuth('/admin/totp')).enabled;
+    } catch (err) {
+      enabled = null;
+      window.showNotification(err.message, 'error');
+    } finally {
+      render();
+    }
+  };
+  toggle.onclick = async () => {
+    if (enabled === null) return load();
+    toggle.disabled = true;
+    try {
+      clear();
+      if (!enabled) {
+        const setup = await fetchDataWithAuth('/admin/totp/setup', { method: 'POST' });
+        qr.src = setup.qr;
+        qr.hidden = false;
+      }
+      help.textContent = t(enabled ? 'totp.prompt' : 'totp.scan');
+      dialog.showModal();
+      code.focus();
+    } catch (err) {
+      window.showNotification(err.message, 'error');
+      await load();
+    } finally {
+      toggle.disabled = false;
+    }
+  };
+  document.getElementById('totp-form').onsubmit = async (event) => {
+    event.preventDefault();
+    if (confirm.disabled || confirm.hidden) return;
+    confirm.disabled = close.disabled = true;
+    error.textContent = '';
+    try {
+      const data = await fetchDataWithAuth('/admin/totp', {
+        method: enabled ? 'DELETE' : 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code.value.trim() })
+      });
+      enabled = data.enabled;
+      render();
+      clear();
+      if (!enabled) return dialog.close();
+      help.textContent = t('totp.save');
+      code.hidden = confirm.hidden = true;
+      recovery.textContent = data.recoveryCodes.join('\n');
+      recovery.hidden = false;
+    } catch (err) {
+      error.textContent = err.message === 'invalid verification code' ? t('totp.invalid') : err.message;
+      code.select();
+    } finally {
+      confirm.disabled = close.disabled = false;
+    }
+  };
+  close.onclick = () => dialog.close();
+  dialog.oncancel = (event) => { if (close.disabled) event.preventDefault(); };
+  dialog.onclose = clear;
+  window.addEventListener('pagehide', () => { dialog.close(); clear(); });
+  load();
+}
+
 async function loadSettings() {
   const list = document.getElementById('settings-list');
   try {
@@ -3622,6 +3711,7 @@ window.initPageBootstrap({
   topbarKey: 'settings',
   run: () => {
     bindSettingsPageActions();
+    bindAdminTOTP();
     window.guardUnsavedChanges?.(hasUnsavedSettings);
     loadSettings();
   }

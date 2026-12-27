@@ -4,6 +4,8 @@
     const errorText = document.getElementById('error-text');
     const loginButton = document.getElementById('login-button');
     const passwordInput = document.getElementById('password');
+    const codeGroup = document.getElementById('totp-group');
+    const codeInput = document.getElementById('totp-code');
     const apiTokenInput = document.getElementById('api-token');
     const adminGroup = document.getElementById('admin-credential-group');
     const apiTokenGroup = document.getElementById('api-token-credential-group');
@@ -31,6 +33,8 @@
       loginButton.disabled = loading;
       passwordInput.disabled = loading;
       apiTokenInput.disabled = loading;
+      codeInput.disabled = loading;
+      document.querySelectorAll('[data-login-mode]').forEach(tab => { tab.disabled = loading; });
     }
 
     function setLoginMode(mode) {
@@ -38,6 +42,9 @@
       const tokenMode = loginMode === 'api_token';
       adminGroup.classList.toggle('hidden', tokenMode);
       apiTokenGroup.classList.toggle('hidden', !tokenMode);
+      codeGroup.classList.add('hidden');
+      codeInput.required = false;
+      codeInput.value = '';
       passwordInput.required = !tokenMode;
       apiTokenInput.required = tokenMode;
       document.querySelectorAll('[data-login-mode]').forEach((tab) => {
@@ -64,6 +71,7 @@
       const credentialInput = loginMode === 'api_token' ? apiTokenInput : passwordInput;
       const credential = loginMode === 'api_token' ? credentialInput.value.trim() : credentialInput.value;
       const payload = window.WebAuth.buildLoginPayload(loginMode, credential);
+      if (codeInput.required) payload.code = codeInput.value.trim();
 
       try {
         const resp = await fetchAPI('/login', {
@@ -77,6 +85,15 @@
         if (resp.success) {
           const data = resp.data || {};
 
+          if (data.totpRequired) {
+            adminGroup.classList.add('hidden');
+            codeGroup.classList.remove('hidden');
+            codeInput.required = true;
+            loginHint.dataset.i18n = 'totp.prompt';
+            loginHint.textContent = window.t('totp.prompt');
+            return;
+          }
+          passwordInput.value = codeInput.value = '';
           window.WebAuth.storeWebSession(localStorage, data);
 
           // 登录成功，添加成功动画
@@ -88,15 +105,16 @@
             window.location.href = redirect;
           }, 500);
         } else {
-          showError(resp.error || '凭据无效，请重试');
+          showError(resp.error === 'invalid verification code' ? window.t('totp.invalid') : resp.error || '凭据无效，请重试');
 
           // 添加输入框摇晃动画
-          credentialInput.style.animation = 'none';
-          credentialInput.offsetHeight;
-          credentialInput.style.animation = 'shake 0.5s ease-in-out';
+          const activeInput = codeInput.required ? codeInput : credentialInput;
+          activeInput.style.animation = 'none';
+          activeInput.offsetHeight;
+          activeInput.style.animation = 'shake 0.5s ease-in-out';
 
           setTimeout(() => {
-            credentialInput.style.animation = '';
+            activeInput.style.animation = '';
           }, 500);
         }
       } catch (error) {
@@ -104,10 +122,12 @@
         showError('网络连接错误，请检查网络后重试');
       } finally {
         setLoading(false);
+        if (codeInput.required) codeInput.focus();
       }
     });
 
     // 输入框焦点处理
+    codeInput.addEventListener('input', hideError);
     passwordInput.addEventListener('focus', hideError);
     apiTokenInput.addEventListener('focus', hideError);
     document.querySelectorAll('[data-login-mode]').forEach((tab) => {

@@ -27,6 +27,8 @@ import (
  * @brief 管理 Web 会话和 API 令牌的认证、访问策略与使用限额。
  */
 type AuthService struct {
+	pendingTOTP          totpSetup  ///< 待确认绑定，仅驻留内存，由 totpMu 保护
+	totpMu               sync.Mutex ///< 串行化绑定变更与管理员登录签发
 	apiTokenLoginEnabled bool
 	apiTokenShowChannels bool
 	// Token 认证（管理界面使用的动态 Token）
@@ -783,14 +785,17 @@ func adminLoginRateKey(clientIP string) string {
 	return "admin:" + clientIP
 }
 
-// HandleLogin 处理登录请求
-// 集成登录速率限制，防暴力破解
+/**
+ * @brief 校验登录凭据，管理员启用两步验证时须通过验码才能签发会话。
+ * @param c 管理员或 API Token 登录请求
+ */
 func (s *AuthService) HandleLogin(c *gin.Context) {
 	clientIP := c.ClientIP()
 
 	var req struct {
 		Mode     model.WebRole `json:"mode" binding:"required"`
 		Password string        `json:"password"`
+		Code     string        `json:"code"`
 		Token    string        `json:"token"`
 	}
 
@@ -815,6 +820,11 @@ func (s *AuthService) HandleLogin(c *gin.Context) {
 			attemptCount := s.loginRateLimiter.GetAttemptCount(adminRateKey)
 			log.Printf("[WARN] 登录失败: IP=%s, 尝试次数=%d/5", clientIP, attemptCount)
 			RespondErrorMsg(c, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		s.totpMu.Lock()
+		defer s.totpMu.Unlock()
+		if !s.verifyAdminTOTP(c, strings.TrimSpace(req.Code)) {
 			return
 		}
 		s.loginRateLimiter.RecordSuccess(adminRateKey)
