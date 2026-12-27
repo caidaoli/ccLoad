@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -4248,11 +4249,18 @@ func (s *Server) forwardAttempt(
 		// wire body, since an input[N] error refers to its indexes.
 		if res != nil && res.UpstreamWebsocket && len(res.upstreamReplayBody) > 0 &&
 			(shouldRetryCodexInvalidEncryptedContent(upstreamProtocol, cfg, retrySourcePlan, res) ||
+				canStripCodexRejectedReasoning(upstreamProtocol, retrySourcePlan.TranslatedBody, res) ||
 				shouldRetryResponsesForeignResource(upstreamProtocol, res)) {
 			retrySourcePlan.TranslatedBody = res.upstreamReplayBody
 			retryBodyRulesApplied = true
 		}
 		retryBody, retryStrategy, ok := retryBodyForRejectedRequest(upstreamProtocol, cfg, retryTarget, retrySourcePlan, res)
+		// 剥离密文后仍因密文被拒时，删除 reasoning 配置也修不好，保留用原请求换渠的机会。
+		if retryStrategy == stripCodexThinkingStrategy &&
+			hasRetryStrategy(retryStrategies, stripCodexRejectedReasoningStrategy) &&
+			isCodexRejectedReasoning(upstreamProtocol, res) {
+			break
+		}
 		if !ok || hasRetryStrategy(retryStrategies, retryStrategy) {
 			// 各级修复都保留 compaction 条目，其解码失败与当前任务无关。
 			errorBody, _ := forwardResultErrorPayload(res)
@@ -4317,7 +4325,8 @@ func (s *Server) forwardAttempt(
 			result := s.privacyRejectedResult(reqCtx, err)
 			return result, result.nextAction, nil
 		}
-		bodyRepaired = true
+		// 剥离密文只是推测性修复：仍被拒时原请求换渠仍可能成功，不能按修复终态直接返回。
+		bodyRepaired = retryStrategy != stripCodexRejectedReasoningStrategy
 		plan = retryPlan
 		if res != nil {
 			reqCtx.privacyMasked = res.PrivacyMasked
@@ -4669,6 +4678,82 @@ func codexErrorMessage(root gjson.Result) string {
 	return strings.ToLower(message)
 }
 
+/**
+ * @brief Codex reasoning 修复的策略名，写入日志与渠道测试结果
+ */
+const (
+	stripCodexRejectedReasoningStrategy = "strip_codex_rejected_reasoning" ///< 只删携带密文的 reasoning 条目
+	stripCodexThinkingStrategy          = "strip_codex_thinking"           ///< 删除 reasoning 配置及全部 reasoning 条目
+)
+
+/**
+ * @brief 上游拒收加密 reasoning 的已知文案，均匹配小写消息
+ * @details 点名密文的文案可能内嵌在转义 JSON 中，按子串匹配；“not supported” 须在句末，
+ * 避免截走针对其他位置的说明。未说明原因的文案必须整句相等。
+ */
+var (
+	codexSealedReasoningRejection = regexp.MustCompile(`invalid encrypted reasoning|encrypted reasoning was created for a different account or provider|encrypted content is not supported(?:[.\\"]|$)`)
+	codexUnnamedRejection         = regexp.MustCompile(`^(?:command code(?: plan)?: )?the provider rejected this request\.?(?: \((?:type: invalid_request_error|code: invalid_value)(?:, param: input)?\)\.?)?(?: \(http 400\))?$`)
+)
+
+/**
+ * @brief 判断上游 400 是否可能由历史中的加密 reasoning 引起
+ * @param upstreamProtocol 上游协议，仅 Codex 适用
+ * @param res 本次上游结果；nil 或响应已提交时不适用
+ * @return 命中已知拒收文案，且错误未指向 input 以外的参数或 include 配置时为 true
+ * @note 与 isInvalidEncryptedContentError 分开：后者参与 SSE 状态归类，扩大会把 429/503 改判为 400
+ */
+func isCodexRejectedReasoning(upstreamProtocol protocol.Protocol, res *fwResult) bool {
+	if upstreamProtocol != protocol.Codex || res == nil || res.ResponseCommitted {
+		return false
+	}
+	body, status := forwardResultErrorPayload(res)
+	if status != http.StatusBadRequest || !gjson.ValidBytes(body) {
+		return false
+	}
+	root := gjson.ParseBytes(body)
+	// message 与 param/type/code 必须取自同一对象，否则会漏看指向其他参数的 param。
+	detail, message := root, ""
+	for _, source := range []gjson.Result{root.Get("error"), root.Get("response.error"), root} {
+		if message = source.Get("message").String(); message != "" {
+			detail = source
+			break
+		}
+	}
+	for _, path := range []string{"error", "detail"} {
+		if text := root.Get(path); message == "" && text.Type == gjson.String {
+			message = text.String()
+		}
+	}
+	message = strings.ToLower(strings.TrimSpace(message))
+	param := detail.Get("param").String()
+	if param != "" && param != "input" && !strings.HasPrefix(param, "input[") ||
+		strings.Contains(message, "include") || strings.Contains(message, "reasoning.encrypted_content") {
+		return false
+	}
+	if codexSealedReasoningRejection.MatchString(message) {
+		return true
+	}
+	return codexUnnamedRejection.MatchString(message) &&
+		slices.Contains([]string{"", "invalid_request_error", "error", "response.failed"}, detail.Get("type").String()) &&
+		slices.Contains([]string{"", "invalid_request_error", "invalid_value"}, detail.Get("code").String())
+}
+
+/**
+ * @brief 判断实际发送体能否通过剥离加密 reasoning 修复本次拒绝
+ * @param upstreamProtocol 上游协议
+ * @param sentBody 实际发送体；原生 WebSocket 续轮时是增量体，不是完整回放体
+ * @param res 本次上游结果
+ * @return 拒绝命中、发送体含加密 reasoning 且删除后仍有其他输入时为 true
+ */
+func canStripCodexRejectedReasoning(upstreamProtocol protocol.Protocol, sentBody []byte, res *fwResult) bool {
+	if !isCodexRejectedReasoning(upstreamProtocol, res) {
+		return false
+	}
+	_, ok := codexBodyWithoutSealedReasoning(sentBody)
+	return ok
+}
+
 func isCodexCompactionBlobMessage(message string) bool {
 	return strings.Contains(message, "compaction blob") &&
 		(strings.Contains(message, "could not decode") || strings.Contains(message, "unmodified from the compact response"))
@@ -4779,9 +4864,14 @@ func codexRetryBodyFor400(
 			return retryBody, "strip_codex_encrypted_content", true
 		}
 	}
+	if isCodexRejectedReasoning(upstreamProtocol, res) {
+		if retryBody, ok := codexBodyWithoutSealedReasoning(plan.TranslatedBody); ok {
+			return retryBody, stripCodexRejectedReasoningStrategy, true
+		}
+	}
 	if shouldRetryCodexUnsupportedThinking(upstreamProtocol, res) {
 		if retryBody, ok := codexBodyWithoutThinking(plan.TranslatedBody); ok {
-			return retryBody, "strip_codex_thinking", true
+			return retryBody, stripCodexThinkingStrategy, true
 		}
 	}
 	return nil, "", false
@@ -4944,6 +5034,30 @@ func isCodexEncryptedReasoningItem(item gjson.Result) bool {
 		item.Get("type").Type == gjson.String &&
 		item.Get("type").String() == "reasoning" &&
 		item.Get("encrypted_content").Exists()
+}
+
+/**
+ * @brief 判断条目是否为携带非空密文的 reasoning
+ * @param item input 数组中的条目
+ * @return 密文缺失、不是字符串或为空白时为 false
+ */
+func isCodexSealedReasoningItem(item gjson.Result) bool {
+	ciphertext := item.Get("encrypted_content")
+	return isCodexEncryptedReasoningItem(item) && ciphertext.Type == gjson.String && strings.TrimSpace(ciphertext.String()) != ""
+}
+
+/**
+ * @brief 删除携带密文的 reasoning 条目，保留 reasoning 配置、compaction 与其他输入
+ * @param body Codex Responses 请求体
+ * @return 删除后的请求体；未删除时为 nil
+ * @return 没有可删条目，或删除后不剩其他输入时为 false
+ */
+func codexBodyWithoutSealedReasoning(body []byte) ([]byte, bool) {
+	input := parseJSONBytesNoCopy(body).Get("input").Array()
+	if !slices.ContainsFunc(input, func(item gjson.Result) bool { return !isCodexSealedReasoningItem(item) }) {
+		return nil, false
+	}
+	return deleteCodexInputItems(body, isCodexSealedReasoningItem)
 }
 
 func codexBodyHasEncryptedInputItems(body []byte) bool {

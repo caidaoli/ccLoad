@@ -18176,6 +18176,137 @@ func TestProxy_CodexInvalidEncryptedContentWrappedRequestErrorRetries(t *testing
 	}
 }
 
+func TestProxy_CodexRejectedReasoning(t *testing.T) {
+	t.Parallel()
+
+	rawSignature := make([]byte, 73)
+	rawSignature[0], rawSignature[8] = 0x80, 1
+	sealed := base64.URLEncoding.EncodeToString(rawSignature)
+
+	type object = map[string]any
+	reasoning := object{"type": "reasoning", "summary": []any{}, "encrypted_content": sealed}
+	message := object{"type": "message", "role": "user", "content": "hi"}
+	compaction := object{"type": "compaction", "encrypted_content": "opaque-compaction"}
+	agentTask := object{
+		"type": "agent_message", "id": "amsg_1", "author": "/root", "recipient": "/root/worker",
+		"content": []any{object{"type": "encrypted_content", "encrypted_content": "gAAAAAB-task"}},
+	}
+	responses := func(input ...object) object {
+		return object{
+			"model": "gpt-5.5", "reasoning": object{"effort": "high"},
+			"include": []string{"reasoning.encrypted_content"}, "input": input,
+		}
+	}
+	claude := object{"model": "gpt-5.5", "max_tokens": 100, "messages": []object{
+		{"role": "user", "content": "one"},
+		{"role": "assistant", "content": []object{
+			{"type": "thinking", "thinking": "x", "signature": sealed}, {"type": "text", "text": "two"},
+		}},
+		{"role": "user", "content": "three"},
+	}}
+	rejected := func(text string) string {
+		return `{"error":{"message":"` + text + `","type":"invalid_request_error"}}`
+	}
+	const unnamed = "The provider rejected this request."
+
+	// 每次发送记为“渠道 密文 effort”；S 表示仍带历史密文，- 表示缺失。
+	const original, stripped, backup = "a S high", "a - high", "b S high"
+	for _, tt := range []struct {
+		name       string
+		errorBody  string
+		retryError string // 剥离后主渠道返回的错误，默认同 errorBody
+		request    object
+		alwaysFail bool // 剥离密文后主渠道仍拒绝
+		solo       bool // 没有备用渠道
+		wantStatus int
+		wantSends  []string
+	}{
+		{name: "unnamed", errorBody: rejected(unnamed), request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
+		{name: "unnamed with code", errorBody: `{"error":{"message":"Command Code: The provider rejected this request (code: invalid_value, param: input). (HTTP 400)","type":"invalid_request_error","param":"input","code":"invalid_value"}}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
+		{name: "unnamed plan", errorBody: rejected("Command Code Plan: The provider rejected this request. (type: invalid_request_error)"), request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
+		{name: "different account", errorBody: `{"error":{"message":"encrypted reasoning was created for a different account or provider","type":"invalid_request_error","param":null,"code":"validation_error"}}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
+		{name: "nested message", errorBody: `{"error":{"message":"{\"error\":{\"message\":\"invalid encrypted reasoning\",\"code\":\"validation_error\"}}","type":"invalid_request_error"},"type":"error"}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
+		{name: "detail wrapper", errorBody: `{"detail":"{\"stage\":\"prefill\",\"message\":{\"error\":{\"message\":\"Encrypted content is not supported.\",\"type\":\"BadRequestError\",\"code\":400}}}"}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, stripped}},
+		{name: "translated from Claude", errorBody: rejected(unnamed), request: claude, wantStatus: 200, wantSends: []string{"a S medium", "a - medium"}},
+
+		{name: "still rejected fails over with original", errorBody: rejected(unnamed), request: responses(reasoning, message), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
+		{name: "explicit still rejected keeps reasoning config", errorBody: rejected("invalid encrypted reasoning"), request: responses(reasoning, message), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
+		{name: "compaction and agent task survive", errorBody: rejected("Encrypted content is not supported."), request: responses(reasoning, compaction, message, agentTask), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
+		{name: "mixed blank ciphertext still fails over", errorBody: rejected(unnamed), retryError: rejected("invalid encrypted reasoning"), request: responses(reasoning, object{"type": "reasoning", "summary": []any{}, "encrypted_content": ""}, message), alwaysFail: true, wantStatus: 200, wantSends: []string{original, stripped, backup}},
+		{name: "returns last rejection without backup", errorBody: rejected(unnamed), retryError: rejected("Bad Request"), request: responses(reasoning, message), alwaysFail: true, solo: true, wantStatus: 400, wantSends: []string{original, stripped}},
+
+		{name: "generic bad request", errorBody: rejected("Bad Request"), request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, backup}},
+		{name: "other param", errorBody: `{"error":{},"message":"The provider rejected this request.","param":"tools"}`, request: responses(reasoning, message), wantStatus: 200, wantSends: []string{original, backup}},
+		{name: "only reasoning", errorBody: rejected(unnamed), request: responses(reasoning), wantStatus: 200, wantSends: []string{original, backup}},
+		{name: "no sealed reasoning", errorBody: rejected(unnamed), request: responses(message), alwaysFail: true, wantStatus: 200, wantSends: []string{stripped, "b - high"}},
+		{name: "include rejection keeps thinking repair", errorBody: rejected("Encrypted content is not supported. Remove reasoning.encrypted_content from include."), request: responses(message), alwaysFail: true, wantStatus: 400, wantSends: []string{stripped, "a - -"}},
+		{name: "include value rejection keeps thinking repair", errorBody: rejected("Encrypted content is not supported. Remove reasoning.encrypted_content."), request: responses(reasoning, message), alwaysFail: true, wantStatus: 400, wantSends: []string{original, "a - -"}},
+		{name: "blank ciphertext keeps thinking repair", errorBody: rejected("invalid encrypted reasoning"), request: responses(object{"type": "reasoning", "summary": []any{}, "encrypted_content": ""}, message), alwaysFail: true, wantStatus: 400, wantSends: []string{stripped, "a - -"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			channels := []testChannel{{name: "primary", upstreamProtocol: "codex", models: "gpt-5.5", apiKey: "sk-a", priority: 100}}
+			urls := map[int]string{0: "https://a.example.com"}
+			if !tt.solo {
+				channels = append(channels, testChannel{name: "backup", upstreamProtocol: "codex", models: "gpt-5.5", apiKey: "sk-b", priority: 10})
+				urls[1] = "https://b.example.com"
+			}
+			env := setupProxyTestEnv(t, channels, urls)
+
+			var sends []string
+			env.server.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				body, _ := io.ReadAll(r.Body)
+				hasSealed, hasMessage := false, false
+				for _, item := range gjson.GetBytes(body, "input").Array() {
+					hasSealed = hasSealed || item.Get("encrypted_content").String() == sealed
+					hasMessage = hasMessage || item.Get("type").String() == "message"
+				}
+				ciphertext, effort := "-", cmp.Or(gjson.GetBytes(body, "reasoning.effort").String(), "-")
+				if hasSealed {
+					ciphertext = "S"
+				}
+				sends = append(sends, r.URL.Host[:1]+" "+ciphertext+" "+effort)
+				if tt.name == "compaction and agent task survive" &&
+					(gjson.GetBytes(body, `input.#(type=="compaction").encrypted_content`).String() != "opaque-compaction" ||
+						gjson.GetBytes(body, `input.#(type=="agent_message").content.0.encrypted_content`).String() != "gAAAAAB-task" || !hasMessage) {
+					t.Errorf("request lost compaction, agent task or message: %s", body)
+				}
+				if r.URL.Host == "a.example.com" && (hasSealed || tt.alwaysFail || len(sends) == 1) {
+					errorBody := tt.errorBody
+					if len(sends) > 1 {
+						errorBody = cmp.Or(tt.retryError, errorBody)
+					}
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(errorBody)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")),
+				}, nil
+			})}
+
+			path := "/v1/responses"
+			if tt.request["messages"] != nil {
+				path = "/v1/messages"
+			} else {
+				tt.request["stream"] = true
+			}
+			w := doProxyRequest(t, env.engine, path, tt.request, nil)
+			if w.Code != tt.wantStatus || !slices.Equal(sends, tt.wantSends) {
+				t.Fatalf("status=%d sends=%q, want %d %q: %s", w.Code, sends, tt.wantStatus, tt.wantSends, w.Body.String())
+			}
+			if tt.wantStatus == http.StatusBadRequest && !strings.Contains(w.Body.String(), gjson.Get(cmp.Or(tt.retryError, tt.errorBody), "error.message").String()) {
+				t.Fatalf("client did not receive the upstream rejection: %s", w.Body.String())
+			}
+		})
+	}
+}
+
 func TestProxy_CodexInvalidEncryptedContentRetryFailureHonorsCooldownRules(t *testing.T) {
 	t.Parallel()
 

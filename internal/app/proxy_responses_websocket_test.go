@@ -7754,6 +7754,7 @@ func TestNativeCodexWebsocketInvalidEncryptedContentContinuationReplaysTranscrip
 		wantTextPath string
 		wantText     string
 		rejectStatus bool
+		unnamed      bool
 	}{
 		{
 			name: "relay_agent_message",
@@ -7774,6 +7775,22 @@ func TestNativeCodexWebsocketInvalidEncryptedContentContinuationReplaysTranscrip
 		},
 		{
 			name: "status_then_encrypted_reasoning", rejectStatus: true,
+			input: []any{
+				map[string]any{"type": "reasoning", "id": "rs_encrypted_continuation", "status": "completed", "encrypted_content": "opaque", "summary": []any{}},
+				map[string]any{"type": "message", "role": "user", "status": "completed", "content": "continue task"},
+			},
+			wantType: "message", wantTextPath: "content", wantText: "continue task",
+		},
+		{
+			name: "unnamed_rejection", unnamed: true,
+			input: []any{
+				map[string]any{"type": "reasoning", "id": "rs_encrypted_continuation", "encrypted_content": "opaque", "summary": []any{}},
+				map[string]any{"type": "message", "role": "user", "content": "continue task"},
+			},
+			wantType: "message", wantTextPath: "content", wantText: "continue task",
+		},
+		{
+			name: "status_then_unnamed_rejection", rejectStatus: true, unnamed: true,
 			input: []any{
 				map[string]any{"type": "reasoning", "id": "rs_encrypted_continuation", "status": "completed", "encrypted_content": "opaque", "summary": []any{}},
 				map[string]any{"type": "message", "role": "user", "status": "completed", "content": "continue task"},
@@ -7892,12 +7909,18 @@ func TestNativeCodexWebsocketInvalidEncryptedContentContinuationReplaysTranscrip
 					return true
 				}
 				rejectEncryptedContent := func() {
+					rejection := map[string]any{
+						"type": "invalid_request_error", "code": "invalid_encrypted_content",
+						"message": "The encrypted content could not be verified.",
+					}
+					if tc.unnamed {
+						rejection = map[string]any{
+							"type": "invalid_request_error", "param": "input",
+							"message": "The provider rejected this request.",
+						}
+					}
 					_ = conn.WriteJSON(map[string]any{
-						"type": "error", "status": http.StatusBadRequest,
-						"error": map[string]any{
-							"type": "invalid_request_error", "code": "invalid_encrypted_content",
-							"message": "The encrypted content could not be verified.",
-						},
+						"type": "error", "status": http.StatusBadRequest, "error": rejection,
 					})
 				}
 				if connection == 1 {
