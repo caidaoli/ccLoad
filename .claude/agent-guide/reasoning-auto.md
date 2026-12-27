@@ -41,7 +41,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 - 有可靠会话 ID 时按认证主体、协议、会话/线程及业务模型隔离，无则仅做独立请求判断。Claude Code 会话身份取 `X-Claude-Code-Session-Id`，缺失时取 `metadata.user_id`；Codex 子代理与主线程共用 `Session-Id`，状态按 `Thread-Id` 隔离。
 - 状态不落数据库，最多保留 1024 个身份，按执行会话 TTL 清理；满时新身份独立判断，已有身份继续复用。
 - 状态在业务发送边界按实际 wire 等级提交，提交后版本递增，同轮后续重试不能撤销；较旧的并发 HTTP 判断不能覆盖较新的状态；在实际业务发送前取消不提交新状态。
-- **升降级**：升级立即生效。降级仅在判断模型报了低于 0.5 的 `effort` 置信度时需连续两次有效低等级建议；不报置信度（单题打分模板，如 aliyun/gemini/openai）或置信度 ≥0.5 时立即生效。上下文不完整、错误与取消不会推进降级；超 24 KiB 裁剪后的建议仍计入降级确认。
+- **升降级**：升级立即生效。降级仅在判断模型报了低于 0.5 的 `effort` 置信度时需连续两次有效低等级建议；不报置信度（aliyun/gemini 等单题打分模板，以及按期望取档的 `gpt-6-luna*`）或置信度 ≥0.5 时立即生效。上下文不完整、错误与取消不会推进降级；超 24 KiB 裁剪后的建议仍计入降级确认。
 - **重评时机**：除 Claude 消息级切档的对话外，工具续轮每三轮重评，失败或新约束提前重评（结构化错误/退出码优先，否则只看输出首行标记）。与工具结果同条消息的真实用户文本（Claude Code 合并工具执行期间的输入）按用户输入立即重评，客户端注入的提醒与本地命令不算。
 - **低置信度**：判断模型给出的 confidence 低于门槛时按 `low_confidence` 回退，记录建议与置信度但不改变已生效等级（首轮即保留客户端等级），下一轮强制重判。门槛默认 0.30，例外见[校准阈值](#校准阈值)；命中判定缓存也保留原模型。
 
@@ -81,7 +81,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 | `subq-snap-1.3*` | System One | `conversation` | 不压缩（所有 `subq-snap-*`；zstd 和 gzip 均返回 422） | 双题 choice |
 | 阿里云 `decision-model*` | `/compatible-mode/v1/systemone` | state 为序列化 conversation JSON 字符串 | 不压缩（上游忽略 `Content-Encoding`） | 单题 score，中文 |
 | `gemini-decision*` | `/v1beta/decisions`，`x-goog-api-key` | input 字符串 | gzip（zstd 返回 415） | 单题 score，英文 |
-| `gpt-6-luna*` | `/v1/decisions`，Bearer | input 字符串 | zstd（拒收 gzip） | 单题 score，英文 |
+| `gpt-6-luna*` | `/v1/decisions`，Bearer | input 字符串 | zstd（拒收 gzip） | 双题 choice，英文 |
 
 - 编码由 `reasoningDecisionEncoding` 按实际模型和原生协议选择，与 Codex/Anthropic 共用 `compressRequestBody`。请求规则已设编码时不压，调试日志记录明文。
 - 压缩请求返回 400/415 时立即以明文重发一次，明文 200 才按“渠道 + 请求域名 + 提供商”记入进程内 `plainRequestTargets`，此后该目标只发明文（重启后重新探测）；明文也失败不标记。
@@ -91,7 +91,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 
 - 内置模板按提供商切换判断指令与五档标准，用户任务正文不翻译。已固定模板或使用 `custom` 的配置保留原指令；自定义保留其来源模板是否含 depth 的策略。
 - vllm-sr 模板与 Jev 共用两问内容，阈值仍按模型单独校准；独立模板置信度低、回退多，已于 2026-11-27 撤回。`subq-snap-1.3*` 自动选择 `subq`，首题使用专用指令，档位描述和深度题沿用 Jev。
-- 阿里云和 OpenAI 按剩余工作核心是否已定论区分 high 与 xhigh，OpenAI 另排除转述、按给定标准执行等步骤。OpenAI 使用独立指令，要求按剩余工作本身而非话题判断，xhigh 不列举支付、并发等话题。Gemini 保留原五档标准与指令，但去掉“选最低够用档位”。
+- 阿里云和 OpenAI 按剩余工作核心是否已定论区分 high 与 xhigh，OpenAI 另排除转述、按给定标准执行等步骤。OpenAI 使用独立指令，要求按剩余工作本身而非话题判断，xhigh 不列举支付、并发等话题；深度题沿用 Jev。Gemini 保留原五档标准与指令，但去掉“选最低够用档位”。
 - criteria 必须按等级升序输出 JSON，不能用 Go map 的字母序。
 - 修改 instructions 与 criteria 须先用 docs 样本回放对比；换判断模型或修改双题提示词后要重新校准，方法见 `~/s1eval-data/README.md`。
 
@@ -100,7 +100,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 - 同一次判断请求问两题：`effort` 列出全部可选档位；`depth` 只列 `high` 及以上档位（候选无 `xhigh` 时不问），仅在 `effort` 选 `high` 时用 `depth` 的选择替换建议。判断模型的 `effort` 只区分 low/medium/high，改描述或键名都选不出 xhigh/max，靠第二问才能展开。
 - `depth` 的 choice 选 `max` 时降为 `xhigh`；`effort` 直接选 `max` 时保留。两题仍保留 `max` 选项，因为去掉后判断模型会把大量 xhigh 判回 high。
 - 判断模型不回答 `depth` 时保持 `high`，回答但格式非法则按 `invalid_response` 处理。
-- 置信度取 `effort` 原始答案，门槛只看 `effort`。
+- 置信度取 `effort` 原始答案，门槛只看 `effort`；`gpt-6-luna*` 例外，见下。
 
 ### 校准阈值
 
@@ -111,13 +111,15 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 | `jev-` | — | H ≥ 0.40 | D ≥ 0.90 | 0.30 |
 | `vllm-sr/d3` | — | H ≥ 0.20 | D ≥ 0.45 | 0.30 |
 | `subq-snap-1.3` | M ≥ 0.375（medium 可选且未升到 high） | H ≥ 0.325 | H ≥ 0.615 且 D ≥ 0.125；缺少首题概率时单看 D ≥ 0.125 | 0.275 |
+| `gpt-6-luna` | 期望 ≥ 0.5 | 期望 ≥ 1.5 | D ≥ 0.75 | 不适用 |
 
 - 答案不带概率时沿用 choice，带了但缺档位或越界按 `invalid_response` 处理。
+- `gpt-6-luna*` 的首题按概率期望 `floor(Σk·p_k/Σp+0.5)` 取档，询问深度题时封顶 high，xhigh 只由深度题决定。choice 置信度不对应期望所取等级，因此不上报，不触发低置信度回退；答案不带概率时才沿用 choice 及其置信度。首题概率和偏离 1 超出舍入误差时按 `invalid_response` 处理。
 - 阈值按模型设定而不按模板，因为 D3 的阈值套到 Jev 上会使偏高率升到 24%。
 
 ## 单题判档
 
-- `gpt-6-luna*` 按概率期望 `floor(Σk·p_k/Σp+0.5)` 取档，其余先按概率 argmax 取档、平票低档。
+- `gpt-6-luna*` 使用不含 depth 的模板时按概率期望 `floor(Σk·p_k/Σp+0.5)` 取档，其余先按概率 argmax 取档、平票低档。
 - `decision-model*` 仅当原档为 medium/high 且两档均在可选档位中时，以归一化概率期望与这两档索引的中点重判 medium/high，保留原 low/xhigh/max。
 - `gemini-decision-1*` 的 argmax 为 high 时，若 xhigh 及以上概率和 ≥0.380，或该概率和 ≥0.350 且 high 及以上概率和 ≥0.780，则升到 xhigh（均按千分位取整）。`gemini-decision-2` 只用 argmax。
 - Gemini 单题的判档置信度为空，保留 max，最终仍按业务模型能力裁剪。
@@ -147,6 +149,10 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 
 - **阈值取档**（2026-11-17 离线主集）：按 choice 取档会把大量 high/xhigh 判成 medium，改按阈值后可接受率 Jev 75.9→85.3%、D3 75.0→87.9%。
 - **Jev 深度门槛**（2026-12-21，jev-1.16.0 回放）：由 0.70 上调到 0.90。Jev 的深度 high 描述来自 491 条同批回归优化，尚不代表独立盲测结果。
+- **`gpt-6-luna` 改两问**（2026-12-27 回放）：由单题 score 改为 choice 首题加 Jev 深度题。新投影 261 条可接受 87.7→93.1%（+15/−1），最佳 xhigh 命中 7→11/23；旧投影共识 230 条 92.2→90.4%（+4/−8），xhigh 命中 10→6/26。
+  - 方案间有分歧的 63 条经三方重标，其余新投影样本为单人标注。门槛 0.75 由同批数据选出；另取旧投影 260 条独立样本（gpt-6.2-sol 单人标注）验证无提升，可接受 86.9→85.8%（+5/−8，p=0.58），xhigh 命中 9→6/31。
+  - 新投影独立样本 146 条（12-26 剩余 36 条、m2 抓取 18 条、12-27 新会话 92 条），gpt-6.2-sol 与 claude-opus-5-5 双标，门槛固定 0.75：可接受 82.9→83.6%（+1/−0）与 88.4→91.1%（+4/−0，p=0.125），xhigh 判定 10→5 次、命中 2→4（两位标注者相同）。未见退步，但提升不显著；剩余误差以首题偏低为主。
+  - 若沿用置信度回退，491 条中有 36 条低于 0.30，其中 31 条判档可接受。只移动单题期望阈值会使 xhigh 大量漏判，未采用。
 - **`max` 处理**：生产盲标注中 `depth` 选 `max` 的样本多为 xhigh 级，真正需要 max 的极少；基线回放中主答案从不选 `max`，只在用户明确要求最高强度时出现。加第三问（max 门槛题、按风险升档）的回放没有净收益。
 - **criteria 措辞与顺序**：更细的 criteria 会拉低中档置信度并把长审查推到 xhigh，state 加 phase/has_tools 无净收益。加入 `max` 后字母序会把多条中档样本推到 high。`max` 用“Research-grade…”措辞时普通样本与四档基线一致，含糊的“最难问题”措辞会让 xhigh/max 低置信度摇摆。
 - **SubQ 专用模板**（2026-12-15，492 条相同的脱敏输入，Jev 模板与 SubQ 专用模板分别使用对应校准；两轮均参与校准，未模拟连续会话最终生效等级）：

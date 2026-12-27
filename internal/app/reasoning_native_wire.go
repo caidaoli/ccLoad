@@ -221,6 +221,7 @@ type reasoningChoiceThresholds struct {
 	xhigh             int     ///< 千分比；深度题 xhigh 及以上的累计概率门槛
 	minEffortForXhigh int     ///< 千分比；判 xhigh 时首题 high 及以上的最低累计概率，零表示只看 depth
 	minConfidence     float64 ///< 判断模型的最低置信度，零表示沿用统一门槛
+	expected          bool    ///< 首题按概率期望取 low 至 high，忽略 medium、high 门槛与 choice 置信度
 }
 
 /**
@@ -230,6 +231,8 @@ type reasoningChoiceThresholds struct {
  * D3 的阈值套到 Jev 上偏高从 10% 升到 24%。2026-11-23 的 491 条样本回放进一步校准了两者的深度门槛。
  * 2026-12-21 jev-1.16.0 回放 491 条：深度门槛 0.70 判 xhigh 占 33%（金标 17%），提到 0.90 后
  * 原标注可接受 84.1→89.6%（+28/−1）、共识 91.7→95.2%（+8/−0），判低不变。
+ * gpt-6-luna 的深度门槛 0.75 取自 2026-12-27 的 491 条同批回放；
+ * 独立样本：新投影 146 条双标可接受 82.9→83.6% / 88.4→91.1%（+1/−0、+4/−0），旧投影 260 条 86.9→85.8%（+5/−8），均不显著。
  */
 var reasoningChoiceCalibrations = []struct {
 	prefix     string                    ///< 去掉思考后缀并转小写后的实际模型名前缀
@@ -238,6 +241,7 @@ var reasoningChoiceCalibrations = []struct {
 	{prefix: "jev-", thresholds: reasoningChoiceThresholds{high: 400, xhigh: 900}},
 	{prefix: "vllm-sr/d3", thresholds: reasoningChoiceThresholds{high: 200, xhigh: 450}},
 	{prefix: "subq-snap-1.3", thresholds: reasoningChoiceThresholds{medium: 375, high: 325, xhigh: 125, minEffortForXhigh: 615, minConfidence: 0.275}},
+	{prefix: "gpt-6-luna", thresholds: reasoningChoiceThresholds{expected: true, xhigh: 750}},
 }
 
 /**
@@ -267,7 +271,7 @@ func reasoningMassMilli(mass float64) int {
 }
 
 /**
- * @brief 按档位汇总 choice 答案中该档及以上的概率
+ * @brief 按档位汇总 choice 答案中该档及以上的概率，兼容对象与 OpenAI 命名数组
  * @param answer 已校验 choice 的答案
  * @param question 题目名，用于错误信息
  * @param levels 该题按强度升序排列的档位
@@ -279,13 +283,17 @@ func reasoningChoiceMasses(answer gjson.Result, question string, levels []string
 	if !probabilities.Exists() {
 		return nil, nil
 	}
-	if !probabilities.IsObject() {
+	if !probabilities.IsObject() && !probabilities.IsArray() {
 		return nil, fmt.Errorf("system one %s probabilities invalid", question)
 	}
 	masses := make(map[string]int, len(levels))
 	total := 0.0
 	for _, level := range slices.Backward(levels) {
-		value := probabilities.Get(level)
+		path := level
+		if probabilities.IsArray() {
+			path = `#(value=="` + level + `").probability`
+		}
+		value := probabilities.Get(path)
 		if value.Type != gjson.Number || value.Float() < 0 || value.Float() > 1 {
 			return nil, fmt.Errorf("system one %s probabilities invalid", question)
 		}
@@ -296,6 +304,30 @@ func reasoningChoiceMasses(answer gjson.Result, question string, levels []string
 }
 
 /**
+ * @brief 按首题累计概率计算档位期望并四舍五入取档，等级下标的期望等于除最低档外各档累计概率之和
+ * @param masses 各档及以上的累计概率，千分比
+ * @param levels 按强度升序排列的候选等级
+ * @param askedDepth 本次是否询问了深度题；为 true 时封顶 high，更高档位交给深度题
+ * @return 期望对应的等级
+ * @return 概率总和偏离 1 超过逐项舍入误差时返回错误；成功时为 nil
+ */
+func reasoningExpectedLevel(masses map[string]int, levels []string, askedDepth bool) (string, error) {
+	total := masses[levels[0]]
+	if total < 1000-5*len(levels) || total > 1000+5*len(levels) {
+		return "", errors.New("system one effort probabilities invalid")
+	}
+	sum := 0
+	for _, level := range levels[1:] {
+		sum += masses[level]
+	}
+	index := int(math.Floor(math.Round(float64(sum)*1000/float64(total))/1000 + 0.5))
+	if askedDepth {
+		index = min(index, slices.Index(levels, "high"))
+	}
+	return levels[index], nil
+}
+
+/**
  * @brief 保留 Jev 双题置信度与封顶语义，单评分题按模型取概率期望或最大项
  * @param response 上游 JSON 响应
  * @param provider 实际模型的提供商
@@ -303,12 +335,13 @@ func reasoningChoiceMasses(answer gjson.Result, question string, levels []string
  * @param prompt 本次请求使用的提示词
  * @param levels 按强度升序排列的候选等级
  * @return 建议等级；拒答或无效答案时为空
- * @return Jev 主选择题的置信度；单评分题始终为 nil
+ * @return 主选择题的置信度；单评分题及按期望取档的双题为 nil
  * @return 答案或概率无效时返回错误；成功时为 nil
  * @details 优先校准 high，再判断 low 是否应升至 medium。SubQ 同时参考两题的累计概率，
  * 避免只凭 depth 将主问题偏向低档的任务升至 xhigh。
  * 未附概率时沿用 choice，但 depth 选 max 降为 xhigh：生产盲标注中这类样本多为 xhigh 级；
- * effort 直接选 max 时保留。置信度始终取 effort 原始答案。
+ * effort 直接选 max 时保留。置信度取 effort 原始答案；gpt-6-luna 首题按期望取档时，
+ * choice 置信度不对应所取等级，不参与低置信回退与降级确认。
  */
 func parseReasoningDecision(response []byte, provider, actualModel string, prompt model.ReasoningPrompt, levels []string) (string, *float64, error) {
 	answer := reasoningDecisionAnswer(response, provider, "effort")
@@ -328,7 +361,18 @@ func parseReasoningDecision(response []byte, provider, actualModel string, promp
 	canPromoteHigh := slices.Index(levels, effort) < slices.Index(levels, "high")
 	canPromoteMedium := effort == "low" && thresholds.medium > 0
 	canRefine := effort == "high" && thresholds.minEffortForXhigh > 0 && hasDepth
-	if calibrated && (canPromoteHigh || canPromoteMedium || canRefine) {
+	if thresholds.expected {
+		masses, err := reasoningChoiceMasses(answer, "effort", levels)
+		if err != nil {
+			return "", nil, err
+		}
+		if masses != nil {
+			if effort, err = reasoningExpectedLevel(masses, levels, depthLevels != nil); err != nil {
+				return "", nil, err
+			}
+			confidence = nil
+		}
+	} else if calibrated && (canPromoteHigh || canPromoteMedium || canRefine) {
 		effortMasses, err = reasoningChoiceMasses(answer, "effort", levels)
 		if err != nil {
 			return "", nil, err

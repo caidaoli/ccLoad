@@ -1048,7 +1048,7 @@ func TestReasoningPromptTemplatesAndSettings(t *testing.T) {
 		if template.ID == "subq" && (template.Name != "SubQ" || !slices.Equal(template.ModelPrefixes, []string{"subq-snap-1.3"})) {
 			t.Fatalf("SubQ template display name=%q prefixes=%v", template.Name, template.ModelPrefixes)
 		}
-		if (template.Prompt.Depth != nil) != (template.ID == "jev" || isVLLM || template.ID == "subq") {
+		if (template.Prompt.Depth != nil) != (template.ID == "jev" || isVLLM || template.ID == "subq" || template.ID == "openai") {
 			t.Fatalf("unexpected question strategy for %s", template.ID)
 		}
 		template.Prompt.Instructions += "\nAdditional custom instruction."

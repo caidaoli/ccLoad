@@ -1197,6 +1197,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 	for _, tc := range []struct {
 		name, actualModel, template, basePath, path, questionType, effort, response string
 		instructionsPrefix, depthHigh                                               string
+		noConfidence                                                                bool ///< 双题判档不上报 choice 置信度
 		input, output, cached                                                       int
 		unknown                                                                     bool
 		levels                                                                      []string
@@ -1231,9 +1232,9 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 		{name: "gemini combined high mass below threshold", actualModel: "gemini-decision-1", basePath: "/v1beta", path: "/v1beta/decisions", questionType: "score", effort: "high", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.101,"1":0.12,"2":0.409,"3":0.3,"4":0.07}}},"usage":{"total_input_tokens":13,"total_output_tokens":0}}`, input: 13},
 		{name: "gemini-decision-2 keeps argmax high", actualModel: "gemini-decision-2", basePath: "/v1beta", path: "/v1beta/decisions", questionType: "score", effort: "high", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.08,"1":0.15,"2":0.39,"3":0.28,"4":0.1}}},"usage":{"total_input_tokens":13,"total_output_tokens":0}}`, input: 13},
 		{name: "gemini xhigh mass below both thresholds", actualModel: "gemini-decision-1", basePath: "/v1beta", path: "/v1beta/decisions", questionType: "score", effort: "high", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.1,"2":0.451,"3":0.3,"4":0.049}}},"usage":{"total_input_tokens":13,"total_output_tokens":0}}`, input: 13},
-		{name: "openai endpoint", actualModel: "gpt-6-luna", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"model":"gpt-6-luna-served","answers":[{"name":"effort","type":"score","score":0,"confidence":0.01,"probabilities":[{"value":3,"label":"xhigh","probability":0.35},{"value":0,"label":"low","probability":0.1},{"value":4,"label":"max","probability":0},{"value":1,"label":"medium","probability":0.2},{"value":2,"label":"high","probability":0.35}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
-		{name: "openai expected level", actualModel: "gpt-6-luna", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.4},{"value":1,"label":"medium","probability":0},{"value":2,"label":"high","probability":0},{"value":3,"label":"xhigh","probability":0.6},{"value":4,"label":"max","probability":0}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
-		{name: "openai expected level half", actualModel: "gpt-6-luna", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.15},{"value":1,"label":"medium","probability":0.35},{"value":2,"label":"high","probability":0.35},{"value":3,"label":"xhigh","probability":0.15},{"value":4,"label":"max","probability":0}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
+		{name: "openai endpoint", actualModel: "gpt-6-luna", template: "gemini", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"model":"gpt-6-luna-served","answers":[{"name":"effort","type":"score","score":0,"confidence":0.01,"probabilities":[{"value":3,"label":"xhigh","probability":0.35},{"value":0,"label":"low","probability":0.1},{"value":4,"label":"max","probability":0},{"value":1,"label":"medium","probability":0.2},{"value":2,"label":"high","probability":0.35}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
+		{name: "openai expected level", actualModel: "gpt-6-luna", template: "gemini", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.4},{"value":1,"label":"medium","probability":0},{"value":2,"label":"high","probability":0},{"value":3,"label":"xhigh","probability":0.6},{"value":4,"label":"max","probability":0}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
+		{name: "openai expected level half", actualModel: "gpt-6-luna", template: "gemini", basePath: "/v1/decisions", path: "/v1/decisions", questionType: "score", effort: "high", response: `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.15},{"value":1,"label":"medium","probability":0.35},{"value":2,"label":"high","probability":0.35},{"value":3,"label":"xhigh","probability":0.15},{"value":4,"label":"max","probability":0}]}],"usage":{"input_tokens":14,"output_tokens":0,"input_tokens_details":{"cached_tokens":8}}}`, input: 6, cached: 8},
 		{name: "aliyun keeps argmax", actualModel: "decision-model", path: "/compatible-mode/v1/systemone", questionType: "score", effort: "xhigh", response: `{"answers":{"effort":{"type":"score","probabilities":{"0":0.4,"1":0,"2":0,"3":0.6,"4":0}}},"usage":{"input_tokens":12}}`, input: 12},
 		{name: "jev with native template", actualModel: "jev-latest", template: "gemini", basePath: "/v1/systemone", path: "/v1/systemone", questionType: "score", effort: "high", response: `{"answers":{` + belowMiddle + `},"usage":{"input_tokens":15,"output_tokens":1}}`, input: 15, output: 1},
 		{name: "subq below medium", actualModel: "subq-snap-1.3", path: "/v1/systemone", questionType: "choice", effort: "low", input: 12, levels: []string{"low", "medium", "high"},
@@ -1266,6 +1267,24 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 			depthHigh:          "Known approach; the work is careful execution and checking. Use high when the visible evidence bounds the remaining question and standard checks can resolve the relevant constraints, even in a sensitive or complex area."},
 		{name: "aliyun with jev template", actualModel: "decision-model", template: "jev", basePath: "/compatible-mode/v1", path: "/compatible-mode/v1/systemone", questionType: "choice", effort: "xhigh", response: `{"answers":{` + choice + `},"usage":{"input_tokens":16,"output_tokens":1}}`, input: 16, output: 1},
 		{name: "gemini with jev template", actualModel: "gemini-decision-1", template: "jev", basePath: "/v1beta/decisions", path: "/v1beta/decisions", questionType: "choice", effort: "xhigh", response: `{"answers":{` + choice + `},"usage":{"total_input_tokens":17,"total_output_tokens":1}}`, input: 17, output: 1},
+		{name: "openai depth reaches xhigh threshold", actualModel: "gpt-6-luna", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "xhigh", noConfidence: true, input: 12,
+			instructionsPrefix: "Assess how much reasoning ability the agent needs",
+			response:           `{"answers":[{"name":"effort","type":"choice","choice":"high","confidence":0.2,"probabilities":[{"value":"low","probability":0},{"value":"medium","probability":0.1},{"value":"high","probability":0.6},{"value":"xhigh","probability":0.3},{"value":"max","probability":0}]},{"name":"depth","type":"choice","choice":"xhigh","confidence":0.2,"probabilities":[{"value":"high","probability":0.25},{"value":"xhigh","probability":0.6},{"value":"max","probability":0.15}]}],"usage":{"input_tokens":12,"output_tokens":0}}`},
+		{name: "openai depth below xhigh threshold", actualModel: "gpt-6-luna", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "high", noConfidence: true, input: 12,
+			instructionsPrefix: "Assess how much reasoning ability the agent needs",
+			response:           `{"answers":[{"name":"effort","type":"choice","choice":"xhigh","confidence":0.2,"probabilities":[{"value":"low","probability":0},{"value":"medium","probability":0.1},{"value":"high","probability":0.2},{"value":"xhigh","probability":0.7},{"value":"max","probability":0}]},{"name":"depth","type":"choice","choice":"xhigh","confidence":0.2,"probabilities":[{"value":"high","probability":0.26},{"value":"xhigh","probability":0.6},{"value":"max","probability":0.14}]}],"usage":{"input_tokens":12,"output_tokens":0}}`},
+		{name: "openai expectation rounds up to high", actualModel: "gpt-6-luna", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "high", noConfidence: true, input: 12,
+			instructionsPrefix: "Assess how much reasoning ability the agent needs",
+			response:           `{"answers":[{"name":"effort","type":"choice","choice":"medium","confidence":0.2,"probabilities":[{"value":"low","probability":0.15},{"value":"medium","probability":0.4},{"value":"high","probability":0.25},{"value":"xhigh","probability":0.2},{"value":"max","probability":0}]},{"name":"depth","type":"choice","choice":"high","confidence":0.2,"probabilities":[{"value":"high","probability":0.6},{"value":"xhigh","probability":0.3},{"value":"max","probability":0.1}]}],"usage":{"input_tokens":12,"output_tokens":0}}`},
+		{name: "openai expectation below high ignores depth", actualModel: "gpt-6-luna", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "medium", noConfidence: true, input: 12,
+			instructionsPrefix: "Assess how much reasoning ability the agent needs",
+			response:           `{"answers":[{"name":"effort","type":"choice","choice":"medium","confidence":0.2,"probabilities":[{"value":"low","probability":0.15},{"value":"medium","probability":0.4},{"value":"high","probability":0.26},{"value":"xhigh","probability":0.19},{"value":"max","probability":0}]},{"name":"depth","type":"choice","choice":"xhigh","confidence":0.2,"probabilities":[{"value":"high","probability":0.1},{"value":"xhigh","probability":0.6},{"value":"max","probability":0.3}]}],"usage":{"input_tokens":12,"output_tokens":0}}`},
+		{name: "openai without depth answer stays high", actualModel: "gpt-6-luna", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "high", noConfidence: true, input: 12,
+			instructionsPrefix: "Assess how much reasoning ability the agent needs",
+			response:           `{"answers":[{"name":"effort","type":"choice","choice":"xhigh","confidence":0.2,"probabilities":[{"value":"low","probability":0},{"value":"medium","probability":0.1},{"value":"high","probability":0.2},{"value":"xhigh","probability":0.7},{"value":"max","probability":0}]}],"usage":{"input_tokens":12,"output_tokens":0}}`},
+		{name: "openai without xhigh candidate", actualModel: "gpt-6-luna", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "high", noConfidence: true, input: 12, levels: []string{"low", "medium", "high"},
+			instructionsPrefix: "Assess how much reasoning ability the agent needs",
+			response:           `{"answers":[{"name":"effort","type":"choice","choice":"high","confidence":0.2,"probabilities":[{"value":"low","probability":0.1},{"value":"medium","probability":0.3},{"value":"high","probability":0.6}]}],"usage":{"input_tokens":12,"output_tokens":0}}`},
 		{name: "openai with jev template", actualModel: "gpt-6-luna", template: "jev", basePath: "/v1", path: "/v1/decisions", questionType: "choice", effort: "xhigh", response: `{"answers":[{"name":"effort","type":"choice","choice":"high","confidence":0.6},{"name":"depth","type":"choice","choice":"max","confidence":0.1}],"usage":{"input_tokens":18,"output_tokens":1}}`, input: 18, output: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1345,7 +1364,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 			if result.usage.InputTokens != tc.input || result.usage.OutputTokens != tc.output || result.usage.CacheReadInputTokens != tc.cached {
 				t.Fatalf("native usage=%+v", result.usage)
 			}
-			if tc.questionType == "score" && result.confidence != nil || tc.questionType == "choice" && (result.confidence == nil || *result.confidence != 0.6) {
+			if (tc.questionType == "score" || tc.noConfidence) && result.confidence != nil || tc.questionType == "choice" && !tc.noConfidence && (result.confidence == nil || *result.confidence != 0.6) {
 				t.Fatalf("native confidence=%v", result.confidence)
 			}
 		})
@@ -1466,7 +1485,7 @@ func TestReasoningDecisionCompressionFallback(t *testing.T) {
 func TestReasoningDecisionNativeInvalidAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, actualModel, answer string
+		name, actualModel, template, answer string
 	}{
 		{name: "refusal", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"refusal"}]`},
 		{name: "missing probability", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.2,"2":0.7}}}`},
@@ -1476,8 +1495,10 @@ func TestReasoningDecisionNativeInvalidAnswers(t *testing.T) {
 		{name: "all zero", actualModel: "decision-model", answer: `{"effort":{"type":"score","score":0,"probabilities":{"0":0,"1":0,"2":0,"3":0}}}`},
 		{name: "invalid distribution", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":1,"1":1,"2":1,"3":1}}}`},
 		{name: "unknown level", actualModel: "decision-model", answer: `{"effort":{"type":"score","probabilities":{"0":0.1,"1":0.2,"2":0.7,"other":0}}}`},
-		{name: "mismatched label", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"xhigh","probability":0.1},{"value":1,"label":"medium","probability":0.1},{"value":2,"label":"high","probability":0.7},{"value":3,"label":"low","probability":0.1}]}]`},
-		{name: "duplicate index", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.1},{"value":1,"label":"medium","probability":0.1},{"value":2,"label":"high","probability":0.7},{"value":2,"label":"high","probability":0.1}]}]`},
+		{name: "mismatched label", actualModel: "gpt-6-luna", template: "gemini", answer: `[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"xhigh","probability":0.1},{"value":1,"label":"medium","probability":0.1},{"value":2,"label":"high","probability":0.7},{"value":3,"label":"low","probability":0.1}]}]`},
+		{name: "duplicate index", actualModel: "gpt-6-luna", template: "gemini", answer: `[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0.1},{"value":1,"label":"medium","probability":0.1},{"value":2,"label":"high","probability":0.7},{"value":2,"label":"high","probability":0.1}]}]`},
+		{name: "openai choice missing level", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"choice","choice":"high","confidence":0.2,"probabilities":[{"value":"low","probability":0.1},{"value":"medium","probability":0.2},{"value":"high","probability":0.7}]}]`},
+		{name: "openai choice all zero", actualModel: "gpt-6-luna", answer: `[{"name":"effort","type":"choice","choice":"low","confidence":0.2,"probabilities":[{"value":"low","probability":0},{"value":"medium","probability":0},{"value":"high","probability":0},{"value":"xhigh","probability":0}]}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1485,6 +1506,7 @@ func TestReasoningDecisionNativeInvalidAnswers(t *testing.T) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				_, _ = io.WriteString(w, `{"answers":`+tc.answer+`,"usage":{"input_tokens":12,"output_tokens":0}}`)
 			})
+			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.PromptTemplate = tc.template })
 			result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
 			if err == nil || result.effort != "" || result.reason != "invalid_response" || result.usage.InputTokens != 12 {
 				t.Fatalf("invalid native decision=%+v error=%v", result, err)
@@ -1599,7 +1621,7 @@ func TestReasoningDecisionBuiltInBilling(t *testing.T) {
 		{model: "gemini-decision-1", response: `{"answers":{` + score + `},"usage":{"total_input_tokens":1000,"total_output_tokens":0}}`, input: 1000, cost: 0.0001},
 		{model: "decision-model", response: `{"answers":{` + score + `},"usage":{"input_tokens":1000}}`, input: 1000, cost: 0.000042},
 		{model: "subq-snap-1.3", response: `{"answers":{"effort":{"type":"choice","choice":"medium","confidence":0.6}},"usage":{"input_tokens":1000,"output_tokens":0}}`, input: 1000, cost: 0.00004},
-		{model: "gpt-6-luna", response: `{"answers":[{"type":"score","name":"effort","probabilities":[{"value":0,"label":"low","probability":0.1},{"value":1,"label":"medium","probability":0.7},{"value":2,"label":"high","probability":0.1},{"value":3,"label":"xhigh","probability":0.1}]}],"usage":{"input_tokens":1000,"output_tokens":7,"input_tokens_details":{"cached_tokens":300,"cache_write_tokens":500,"cache_write_tokens_details":{"ttl_30m_tokens":200,"ttl_12h_tokens":300}}}}`, input: 200, read: 300, shortWrite: 200, longWrite: 300, cost: 0.000123},
+		{model: "gpt-6-luna", response: `{"answers":[{"name":"effort","type":"choice","choice":"medium","confidence":0.2,"probabilities":[{"value":"low","probability":0.1},{"value":"medium","probability":0.7},{"value":"high","probability":0.1},{"value":"xhigh","probability":0.1}]}],"usage":{"input_tokens":1000,"output_tokens":7,"input_tokens_details":{"cached_tokens":300,"cache_write_tokens":500,"cache_write_tokens_details":{"ttl_30m_tokens":200,"ttl_12h_tokens":300}}}}`, input: 200, read: 300, shortWrite: 200, longWrite: 300, cost: 0.000123},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			t.Parallel()
