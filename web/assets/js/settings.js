@@ -3359,18 +3359,22 @@ function bindAdminSessions() {
 }
 
 /**
- * @brief 独立管理自动化密钥；不进入设置草稿，离开页面或关闭后清除明文。
+ * @brief 独立管理自动化密钥；不进入设置草稿，关闭弹窗或离开页面后清除明文。
  */
 function bindAdminAPIKey() {
   const rotate = document.getElementById('admin-key-rotate');
   if (!rotate) return;
   const revoke = document.getElementById('admin-key-revoke');
+  const dialog = document.getElementById('admin-key-dialog');
+  const summary = document.getElementById('admin-key-summary');
   const status = document.getElementById('admin-key-status');
+  const feedback = document.getElementById('admin-key-feedback');
   const result = document.getElementById('admin-key-result');
   const value = document.getElementById('admin-key-value');
   let enabled = null;
   const clear = () => {
     value.value = '';
+    feedback.textContent = '';
     result.hidden = true;
   };
   const update = async (method) => {
@@ -3388,6 +3392,7 @@ function bindAdminAPIKey() {
       if (enabled && data.generated_at > 0) {
         details.push(t('settings.adminKey.generatedAt', { time: formatRuntimeTimestamp(data.generated_at * 1000) }));
       }
+      summary.textContent = details[0];
       status.textContent = details.join(' · ');
       rotate.textContent = t(enabled ? 'settings.adminKey.rotate' : 'settings.adminKey.generate');
       revoke.hidden = !enabled;
@@ -3398,7 +3403,7 @@ function bindAdminAPIKey() {
       }
     } catch (err) {
       enabled = null;
-      status.textContent = err.message;
+      summary.textContent = status.textContent = err.message;
       rotate.textContent = t('common.retry');
       revoke.hidden = true;
     } finally {
@@ -3407,14 +3412,16 @@ function bindAdminAPIKey() {
   };
   rotate.onclick = () => update(enabled === null ? 'GET' : 'POST');
   revoke.onclick = () => update('DELETE');
-  document.getElementById('admin-key-dismiss').onclick = clear;
+  document.getElementById('admin-key-btn').onclick = () => dialog.showModal();
+  document.getElementById('admin-key-dismiss').onclick = () => dialog.close();
+  dialog.onclose = clear;
   document.getElementById('admin-key-copy').onclick = async () => {
     try {
       await window.copyToClipboard(value.value);
-      window.showNotification(t('tokens.msg.copySuccess'), 'success');
+      feedback.textContent = t('tokens.msg.copySuccess');
     } catch {
       value.select();
-      window.showNotification(t('settings.adminKey.manual'), 'error');
+      feedback.textContent = t('settings.adminKey.manual');
     }
   };
   window.addEventListener('pagehide', clear);

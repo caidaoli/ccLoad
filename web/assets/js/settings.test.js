@@ -2572,8 +2572,8 @@ test('reasoning apply rejects oversized custom snapshots even when every individ
 });
 
 test('管理密钥仅生成时显示，关闭清空，轮换与吊销需确认', async (t) => {
-  const extraElements = Object.fromEntries(['rotate', 'revoke', 'status', 'result', 'value', 'copy', 'dismiss']
-    .map(name => [`admin-key-${name}`, { select() {} }]));
+  const extraElements = Object.fromEntries(['btn', 'dialog', 'summary', 'feedback', 'rotate', 'revoke', 'status', 'result', 'value', 'copy', 'dismiss']
+    .map(name => [`admin-key-${name}`, { select() {}, showModal() {}, close() { this.onclose(); } }]));
   const page = await loadSettingsPage(t, [], {}, { extraElements });
   const rotate = extraElements['admin-key-rotate'];
   const revoke = extraElements['admin-key-revoke'];

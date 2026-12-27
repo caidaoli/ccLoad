@@ -1870,7 +1870,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'totp.scan': '请用验证器应用扫码，并在 5 分钟内输入 6 位验证码。',
   'totp.save': '请妥善保存这些仅显示一次的恢复码，每个码只能使用一次。',
   'totp.invalid': '验证码无效或已过期。',
-  'settings.adminKey.hint': '用于自动化管理，完整密钥仅显示一次。',
+  'settings.adminKey.hint': '用于自动化管理，完整密钥仅显示一次',
   'settings.adminKey.generatedAt': '生成于 {time}',
   'settings.adminKey.generate': '生成',
   'settings.adminKey.rotate': '轮换',

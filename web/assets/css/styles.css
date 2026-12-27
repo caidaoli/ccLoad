@@ -9899,7 +9899,8 @@ body.web-hide-channels .chart-card--channel {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-#totp-dialog {
+#totp-dialog,
+#admin-key-dialog {
   width: min(420px, calc(100vw - 32px));
   padding: 0;
   overflow: hidden;
@@ -9909,7 +9910,8 @@ body.web-hide-channels .chart-card--channel {
   text-align: start;
 }
 
-#totp-dialog [hidden] {
+#totp-dialog [hidden],
+#admin-key-dialog [hidden] {
   display: none;
 }
 
@@ -9950,21 +9952,33 @@ body.web-hide-channels .chart-card--channel {
   user-select: all;
 }
 
-.admin-key-card {
-  cursor: default;
-  min-width: 0;
-}
-
-.admin-key-card [hidden] {
-  display: none;
+#admin-key-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 #admin-key-result {
-  width: 100%;
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 #admin-key-value {
-  margin-bottom: var(--space-2);
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+#admin-key-feedback {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+#admin-key-feedback:empty {
+  display: none;
 }
 
 .settings-feature-card:hover,

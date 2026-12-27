@@ -87,20 +87,11 @@
                   <span class="settings-feature-desc" data-i18n="settings.sessions.hint">查看已登录的浏览器并吊销会话</span>
                   <span id="admin-sessions-summary" class="settings-feature-summary"></span>
                 </button>
-                <section class="settings-feature-card admin-key-card" data-key="admin_api_key" aria-label="Admin API Key">
+                <button id="admin-key-btn" type="button" class="settings-feature-card" data-key="admin_api_key">
                   <span class="settings-feature-name">Admin API Key</span>
-                  <span class="settings-feature-desc" data-i18n="settings.adminKey.hint">用于自动化管理，完整密钥仅显示一次。</span>
-                  <span class="settings-feature-summary" id="admin-key-status" role="status"></span>
-                  <div>
-                    <button type="button" class="btn btn-secondary btn-sm" id="admin-key-rotate" disabled></button>
-                    <button type="button" class="btn btn-danger btn-sm" id="admin-key-revoke" data-i18n="settings.adminKey.revoke" hidden>吊销</button>
-                  </div>
-                  <div id="admin-key-result" hidden>
-                    <input id="admin-key-value" class="form-input" readonly autocomplete="off" aria-label="Admin API Key">
-                    <button type="button" class="btn btn-secondary btn-sm" id="admin-key-copy" data-i18n="common.copy">复制</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="admin-key-dismiss" data-i18n="common.close">关闭</button>
-                  </div>
-                </section>
+                  <span class="settings-feature-desc" data-i18n="settings.adminKey.hint">用于自动化管理，完整密钥仅显示一次</span>
+                  <span id="admin-key-summary" class="settings-feature-summary"></span>
+                </button>
               </div>
               <div id="privacyRedactionWarnings" class="privacy-redaction-warnings settings-privacy-warnings" role="status" hidden></div>
             </section>
@@ -135,6 +126,28 @@
         <button id="totp-confirm" type="submit" class="btn btn-primary" data-i18n="common.confirm">确认</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="admin-key-dialog" class="app-confirm-dialog" aria-labelledby="admin-key-title">
+    <div class="modal-header settings-dialog-header">
+      <div>
+        <h2 id="admin-key-title" class="modal-title">Admin API Key</h2>
+        <p class="modal-description" data-i18n="settings.adminKey.hint">用于自动化管理，完整密钥仅显示一次</p>
+      </div>
+    </div>
+    <div class="settings-dialog-body">
+      <p id="admin-key-status" role="status"></p>
+      <div id="admin-key-result" hidden>
+        <input id="admin-key-value" type="text" class="form-input" readonly autocomplete="off" aria-label="Admin API Key">
+        <button type="button" class="btn btn-secondary" id="admin-key-copy" data-i18n="common.copy">复制</button>
+      </div>
+      <p id="admin-key-feedback" role="status"></p>
+    </div>
+    <div class="settings-dialog-footer">
+      <button type="button" class="btn btn-danger settings-dialog-footer-start" id="admin-key-revoke" data-i18n="settings.adminKey.revoke" hidden>吊销</button>
+      <button type="button" class="btn btn-secondary" id="admin-key-dismiss" data-i18n="common.close">关闭</button>
+      <button type="button" class="btn btn-primary" id="admin-key-rotate" disabled></button>
+    </div>
   </dialog>
 
   <!-- 全局冷却探测规则 -->
