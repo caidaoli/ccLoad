@@ -1314,7 +1314,7 @@ func TestPostgres(t *testing.T) {
 		const oldAccess, oldRefresh = "pg-old-access", "pg-old-refresh"
 		const newAccess, newRefresh = "pg-new-access", "pg-new-refresh"
 		deadline := time.Now().Add(time.Hour)
-		if _, err := store.RotateAdminSession(ctx, "", model.HashToken(oldAccess), model.HashToken(oldRefresh), deadline, deadline); err != nil {
+		if _, err := store.RotateAdminSession(ctx, "", model.HashToken(oldAccess), model.HashToken(oldRefresh), deadline, deadline, model.SessionClient{}); err != nil {
 			t.Fatalf("issue admin session: %v", err)
 		}
 
@@ -1354,7 +1354,7 @@ func TestPostgres(t *testing.T) {
 		// 续期更新刷新行后等访问行释放，让随后的吊销与续期事务重叠。
 		rotated := make(chan error, 1)
 		go func() {
-			session, err := store.RotateAdminSession(ctx, model.HashToken(oldRefresh), model.HashToken(newAccess), model.HashToken(newRefresh), deadline, deadline)
+			session, err := store.RotateAdminSession(ctx, model.HashToken(oldRefresh), model.HashToken(newAccess), model.HashToken(newRefresh), deadline, deadline, model.SessionClient{})
 			if err == nil && session.TokenHash != model.HashToken(newAccess) {
 				err = fmt.Errorf("rotation returned access hash %q", session.TokenHash)
 			}

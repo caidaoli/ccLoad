@@ -2227,6 +2227,19 @@ html[data-resolved-theme="dark"] .time-range-selector {
   box-shadow: 0 8px 25px rgba(239, 68, 68, 0.4);
 }
 
+/* 列表内或次要位置的危险操作：弱化底色，避免多个实心红按钮抢占视线 */
+.btn-danger-soft {
+  background: color-mix(in srgb, var(--error-500) 10%, transparent);
+  color: var(--error-600);
+  border: 1px solid color-mix(in srgb, var(--error-500) 28%, transparent);
+}
+
+.btn-danger-soft:hover {
+  background: color-mix(in srgb, var(--error-500) 18%, transparent);
+  transform: none;
+  box-shadow: none;
+}
+
 .btn-sm {
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-xs);
@@ -4614,7 +4627,21 @@ button.settings-dialog-count[aria-pressed="true"] {
   overflow-wrap: anywhere;
 }
 
+/* ===== 管理员会话 ===== */
+.admin-sessions-table td {
+  padding: 10px 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-sessions-table td:first-child {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
 /* ===== 自定义模型价格 ===== */
+.admin-sessions-table-container,
 .custom-pricing-table-container {
   overflow-x: auto;
   border: 1px solid var(--surface-border);
@@ -9872,21 +9899,54 @@ body.web-hide-channels .chart-card--channel {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
+#totp-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--surface-border-strong);
+  border-radius: 14px;
+  background: var(--surface-bg-strong);
+  text-align: start;
+}
+
 #totp-dialog [hidden] {
   display: none;
 }
 
 #totp-qr {
+  display: block;
+  width: 216px;
   max-width: 100%;
   height: auto;
-  padding: 14px;
-  margin: var(--space-3) auto;
+  padding: 12px;
+  margin: 0 auto 20px;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
   background: white;
 }
 
+#totp-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--text-lg);
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+#totp-error:empty {
+  display: none;
+}
+
 #totp-recovery {
-  margin-top: var(--space-3);
-  line-height: 1.7;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--surface-border);
+  border-radius: 10px;
+  background: var(--surface-bg-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--text-xs);
+  line-height: 2;
+  text-align: center;
+  columns: 2;
   user-select: all;
 }
 

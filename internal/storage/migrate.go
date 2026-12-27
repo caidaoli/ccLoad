@@ -157,9 +157,14 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 			return fmt.Errorf("create %s table: %w", tb.Name(), err)
 		}
 		if tb.Name() == "web_sessions" {
-			const column = "VARCHAR(64) NOT NULL DEFAULT ''"
-			if err := ensureColumn(ctx, db, dialect, tb.Name(), "family_id", column, column); err != nil {
-				return err
+			for _, column := range []struct{ name, definition string }{
+				{"family_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+				{"client_ip", "VARCHAR(45) NOT NULL DEFAULT ''"},
+				{"user_agent", "VARCHAR(512) NOT NULL DEFAULT ''"},
+			} {
+				if err := ensureColumn(ctx, db, dialect, tb.Name(), column.name, column.definition, column.definition); err != nil {
+					return err
+				}
 			}
 		}
 		if tb.Name() == "codex_refresh_journal" {

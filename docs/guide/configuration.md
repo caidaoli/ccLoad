@@ -213,7 +213,7 @@ Base priority order: A > B > C > D
 ccLoad uses token-based authentication for simple and efficient secure access control.
 
 **Auth Methods**:
-- **Web Interface**: Admin access tokens last 1 hour and renew automatically for up to 30 days from sign-in. Admins must sign in again after upgrading from a version without session renewal. Changing `CCLOAD_PASS` and restarting, or revoking all sessions in Settings, signs out all admins. API token web sessions last 24 hours.
+- **Web Interface**: Admin access tokens last 1 hour and renew automatically for up to 30 days from sign-in. Admins must sign in again after upgrading from a version without session renewal. Settings lists each admin session with its browser, IP and sign-in time, and can revoke them individually. Changing `CCLOAD_PASS` and restarting, or revoking all sessions in Settings, signs out all admins. API token web sessions last 24 hours.
 - **Two-step verification**: Off by default. Scan and confirm in Settings, save the recovery codes shown once, and when `totpRequired` is returned, resubmit the password to `/login` with `code` (a 6-digit authenticator code or a single-use recovery code).
 - **API Endpoints**: Support `Authorization: Bearer <token>` header auth
 

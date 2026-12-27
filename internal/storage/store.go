@@ -326,10 +326,18 @@ type Store interface {
 	 * @param refresh 新刷新摘要
 	 * @param accessUntil 访问期限
 	 * @param refreshUntil 首次签发时的整族期限
+	 * @param client 本次登录或续期的客户端
 	 * @return 新会话，拒绝时仅复用场景返回族标识
 	 * @return 事务失败时返回数据库错误
 	 */
-	RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time) (model.WebSession, error)
+	RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time, client model.SessionClient) (model.WebSession, error)
+	/**
+	 * @brief 列出未到期的管理员会话族，最近续期的在前
+	 * @param ctx 数据库操作上下文
+	 * @return 有效会话族，没有时为空切片
+	 * @return 查询失败时返回数据库错误
+	 */
+	ListAdminSessions(ctx context.Context) ([]model.AdminSession, error)
 	/**
 	 * @brief 删除管理员访问、刷新和已消费记录
 	 * @param ctx 数据库操作上下文

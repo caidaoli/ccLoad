@@ -1740,6 +1740,8 @@ function bindSettingsPageActions() {
   // 弹窗内下拉框处理 Esc 时会 preventDefault，此时只收起下拉、不关弹窗。
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
+    // 弹窗上叠加的原生确认框自行处理 Esc，不连带关闭下层弹窗。
+    if (document.querySelector('dialog[open]')) return;
     const close = settingsModalClosers.find(([id]) => document.getElementById(id)?.classList.contains('show'))?.[1];
     if (!close) return;
     event.preventDefault();
@@ -1759,7 +1761,8 @@ const settingsModalClosers = [
   ['privacyRedactionModal', closePrivacyRedactionModal],
   ['customRulesModal', closeGlobalCooldownRulesModal],
   ['multimodalFallbackModal', closeMultimodalFallbackModal],
-  ['customPricingModal', closeCustomPricingModal]
+  ['customPricingModal', closeCustomPricingModal],
+  ['adminSessionsModal', closeAdminSessionsModal]
 ];
 
 function bindGlobalCooldownRulesModal() {
@@ -3139,6 +3142,7 @@ function refreshSettingsTranslations() {
   updateMultimodalFallbackSummary(document.getElementById(modelMultimodalFallbackSettingKey)?.value || '');
   updateCustomPricingSummary(document.getElementById(modelCustomPricingSettingKey)?.value || '');
   for (const key of enabledSummaryIDs.keys()) updateEnabledSummary(key, document.getElementById(key)?.value || '');
+  renderAdminSessions();
   updateDirtyStatus();
 }
 
@@ -3148,6 +3152,7 @@ function refreshSettingsTranslations() {
 function bindAdminTOTP() {
   const toggle = document.getElementById('totp-toggle');
   if (!toggle) return;
+  const summary = document.getElementById('totp-summary');
   const dialog = document.getElementById('totp-dialog');
   const qr = document.getElementById('totp-qr');
   const code = document.getElementById('totp-code');
@@ -3164,8 +3169,8 @@ function bindAdminTOTP() {
     code.hidden = confirm.hidden = false;
   };
   const render = () => {
-    toggle.dataset.i18n = enabled === null ? 'common.retry' : enabled ? 'common.disable' : 'common.enable';
-    toggle.textContent = t(toggle.dataset.i18n);
+    summary.dataset.i18n = enabled === null ? 'common.retry' : enabled ? 'settings.features.enabled' : 'settings.features.disabled';
+    summary.textContent = t(summary.dataset.i18n);
     toggle.disabled = false;
   };
   const load = async () => {
@@ -3190,6 +3195,10 @@ function bindAdminTOTP() {
         qr.hidden = false;
       }
       help.textContent = t(enabled ? 'totp.prompt' : 'totp.scan');
+      // 卡片只显示状态，由确认按钮说明本次是启用还是停用。
+      confirm.dataset.i18n = enabled ? 'common.disable' : 'common.enable';
+      confirm.textContent = t(confirm.dataset.i18n);
+      confirm.className = `btn ${enabled ? 'btn-danger' : 'btn-primary'}`;
       dialog.showModal();
       code.focus();
     } catch (err) {
@@ -3229,6 +3238,124 @@ function bindAdminTOTP() {
   dialog.onclose = clear;
   window.addEventListener('pagehide', () => { dialog.close(); clear(); });
   load();
+}
+
+let adminSessions = null; ///< 最近一次成功加载的会话，null 表示尚未加载
+let adminSessionsPreviousFocus = null;
+
+/**
+ * @brief 把 User-Agent 概括为“浏览器 · 系统”
+ * @param {string} userAgent 会话最近一次登录或续期的 User-Agent
+ * @returns {string} 无法识别浏览器时返回产品标识（如 curl/8.7.1），为空时返回“未知”
+ */
+function describeUserAgent(userAgent) {
+  if (!userAgent) return t('settings.sessions.unknown');
+  // Edge、Opera 的 UA 含 Chrome，Chrome 的 UA 含 Safari，须按此顺序匹配。
+  const match = (rules) => rules.find(([, pattern]) => pattern.test(userAgent))?.[0];
+  const browser = match([
+    ['Edge', /Edg(e|A|iOS)?\//], ['Opera', /OPR\//], ['Firefox', /(Firefox|FxiOS)\//],
+    ['Chrome', /(Chrome|CriOS)\//], ['Safari', /Safari\//]
+  ]) || userAgent.split(' ')[0];
+  const system = match([
+    ['iOS', /iPhone|iPad/], ['Android', /Android/], ['Windows', /Windows/],
+    ['macOS', /Mac OS X/], ['ChromeOS', /CrOS/], ['Linux', /Linux/]
+  ]);
+  return system ? `${browser} · ${system}` : browser;
+}
+
+/**
+ * @brief 按已加载的会话刷新功能卡片计数和弹窗列表，当前会话置顶
+ */
+function renderAdminSessions() {
+  const rows = document.getElementById('adminSessionsRows');
+  if (!rows || !adminSessions) return;
+  document.getElementById('admin-sessions-summary').textContent = t('settings.sessions.count', { count: adminSessions.length });
+  const cell = (key, html) => `<td data-mobile-label="${escapeHtml(t(key))}">${html}</td>`;
+  const time = (key, seconds) => cell(key, escapeHtml(formatRuntimeTimestamp(seconds * 1000)));
+  rows.innerHTML = [...adminSessions].sort((a, b) => b.current - a.current).map((session) => {
+    const browser = `<span title="${escapeHtml(session.user_agent)}">${escapeHtml(describeUserAgent(session.user_agent))}</span>`;
+    const action = session.current
+      ? `<span class="settings-dialog-count">${escapeHtml(t('settings.sessions.current'))}</span>`
+      : `<button type="button" class="btn btn-danger-soft btn-sm" data-action="revoke-admin-session" data-session-id="${escapeHtml(session.id)}">${escapeHtml(t('settings.sessions.revokeOne'))}</button>`;
+    return `<tr class="mobile-card-row">${cell('settings.sessions.browser', browser)}${
+      cell('settings.sessions.ip', escapeHtml(session.client_ip || t('settings.sessions.unknown')))}${
+      time('settings.sessions.loginAt', session.login_at)}${
+      time('settings.sessions.renewedAt', session.renewed_at)}${
+      time('settings.sessions.expiresAt', session.expires_at)}${
+      cell('common.actions', action)}</tr>`;
+  }).join('');
+}
+
+/**
+ * @brief 重新加载会话；失败时保留已有列表，并在弹窗和未加载过的卡片上显示错误
+ */
+async function loadAdminSessions() {
+  const error = document.getElementById('adminSessionsError');
+  try {
+    adminSessions = await fetchDataWithAuth('/admin/sessions');
+    error.hidden = true;
+    renderAdminSessions();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+    if (!adminSessions) document.getElementById('admin-sessions-summary').textContent = err.message;
+  }
+}
+
+function closeAdminSessionsModal() {
+  const modal = document.getElementById('adminSessionsModal');
+  modal.classList.remove('show');
+  modal.setAttribute('aria-hidden', 'true');
+  document.querySelector('.app-container')?.removeAttribute('inert');
+  adminSessionsPreviousFocus?.focus();
+  adminSessionsPreviousFocus = null;
+}
+
+/**
+ * @brief 绑定管理员会话卡片与弹窗；吊销操作独立于设置草稿，确认后立即生效
+ */
+function bindAdminSessions() {
+  const trigger = document.getElementById('admin-sessions-btn');
+  if (!trigger) return;
+  const modal = document.getElementById('adminSessionsModal');
+  trigger.addEventListener('click', () => {
+    adminSessionsPreviousFocus = trigger;
+    document.querySelector('.app-container')?.setAttribute('inert', '');
+    modal.classList.add('show');
+    modal.setAttribute('aria-hidden', 'false');
+    modal.querySelector('.close-btn').focus();
+    loadAdminSessions();
+  });
+  modal.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') trapModalFocus(modal, event);
+  });
+  modal.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-action]');
+    if (event.target === modal || button?.dataset.action === 'close-admin-sessions') return closeAdminSessionsModal();
+    if (button?.dataset.action !== 'revoke-admin-session') return;
+    if (!await window.showConfirm({ message: t('settings.sessions.confirmOne'), danger: true })) return;
+    button.disabled = true;
+    try {
+      await fetchDataWithAuth(`/admin/sessions/${encodeURIComponent(button.dataset.sessionId)}`, { method: 'DELETE' });
+      await loadAdminSessions();
+      modal.querySelector('.close-btn').focus();
+    } catch (err) {
+      window.showNotification(err.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.getElementById('revoke-sessions').addEventListener('click', async () => {
+    if (!await window.showConfirm({ message: t('settings.sessions.confirm'), danger: true })) return;
+    try {
+      await fetchDataWithAuth('/admin/sessions', { method: 'DELETE' });
+      window.WebAuth.clearWebSession(localStorage);
+      window.location.replace('/web/login.html');
+    } catch (err) {
+      window.showNotification(err.message, 'error');
+    }
+  });
+  loadAdminSessions();
 }
 
 async function loadSettings() {
@@ -3712,16 +3839,7 @@ window.initPageBootstrap({
   run: () => {
     bindSettingsPageActions();
     bindAdminTOTP();
-    document.getElementById('revoke-sessions')?.addEventListener('click', async () => {
-      if (!await window.showConfirm({ message: t('settings.sessions.confirm') })) return;
-      try {
-        await fetchDataWithAuth('/admin/sessions', { method: 'DELETE' });
-        window.WebAuth.clearWebSession(localStorage);
-        window.location.replace('/web/login.html');
-      } catch (err) {
-        window.showNotification(err.message, 'error');
-      }
-    });
+    bindAdminSessions();
     window.guardUnsavedChanges?.(hasUnsavedSettings);
     loadSettings();
   }

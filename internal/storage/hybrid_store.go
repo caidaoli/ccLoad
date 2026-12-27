@@ -1253,11 +1253,22 @@ func (h *HybridStore) CompareAndSwapSetting(ctx context.Context, key, old, value
  * @param refresh 新刷新摘要
  * @param accessUntil 访问期限
  * @param refreshUntil 首次签发时的整族期限
+ * @param client 本次登录或续期的客户端
  * @return 新会话，拒绝时仅复用场景返回族标识
  * @return 事务失败时返回数据库错误
  */
-func (h *HybridStore) RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time) (model.WebSession, error) {
-	return h.sqlite.RotateAdminSession(ctx, previous, access, refresh, accessUntil, refreshUntil)
+func (h *HybridStore) RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time, client model.SessionClient) (model.WebSession, error) {
+	return h.sqlite.RotateAdminSession(ctx, previous, access, refresh, accessUntil, refreshUntil, client)
+}
+
+/**
+ * @brief 列出未到期的管理员会话族，最近续期的在前
+ * @param ctx 数据库操作上下文
+ * @return 有效会话族，没有时为空切片
+ * @return 查询失败时返回数据库错误
+ */
+func (h *HybridStore) ListAdminSessions(ctx context.Context) ([]model.AdminSession, error) {
+	return h.sqlite.ListAdminSessions(ctx)
 }
 
 /**

@@ -122,10 +122,11 @@ func (s *SQLStore) withAdminSessionTx(ctx context.Context, fn func(*sql.Tx) erro
  * @param refresh 新刷新摘要
  * @param accessUntil 访问期限
  * @param refreshUntil 首次签发时的整族期限
+ * @param client 本次登录或续期的客户端
  * @return 新会话，拒绝时仅复用场景返回族标识
  * @return 事务失败时返回数据库错误
  */
-func (s *SQLStore) RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time) (model.WebSession, error) {
+func (s *SQLStore) RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time, client model.SessionClient) (model.WebSession, error) {
 	var session model.WebSession
 	err := s.withAdminSessionTx(ctx, func(tx *sql.Tx) error {
 		session = model.WebSession{}
@@ -157,11 +158,44 @@ func (s *SQLStore) RotateAdminSession(ctx context.Context, previous, access, ref
 			}
 		}
 		expiry := min(accessUntil.Unix(), deadline)
-		_, err := s.execTx(ctx, tx, `INSERT INTO web_sessions (token_hash,role,family_id,expires_at,created_at) VALUES (?,'admin',?,?,?),(?,'refresh',?,?,?)`, access, family, expiry, now, refresh, family, deadline, now)
+		_, err := s.execTx(ctx, tx, `INSERT INTO web_sessions (token_hash,role,family_id,expires_at,created_at,client_ip,user_agent) VALUES (?,'admin',?,?,?,'',''),(?,'refresh',?,?,?,?,?)`, access, family, expiry, now, refresh, family, deadline, now, client.IP, client.UserAgent)
 		session = model.WebSession{Role: model.WebRoleAdmin, TokenHash: access, FamilyID: family, ExpiresAt: unixToTime(expiry)}
 		return err
 	})
 	return session, err
+}
+
+/**
+ * @brief 列出未到期的管理员会话族，最近续期的在前
+ * @param ctx 数据库操作上下文
+ * @return 有效会话族，没有时为空切片
+ * @return 查询失败时返回数据库错误
+ * @details 每个有效会话族恰有一条 refresh 记录，其创建时间即最近续期时刻。
+ */
+func (s *SQLStore) ListAdminSessions(ctx context.Context) ([]model.AdminSession, error) {
+	rows, err := s.QueryContext(ctx, `
+		SELECT family_id, client_ip, user_agent, created_at, expires_at
+		FROM web_sessions
+		WHERE role = 'refresh' AND expires_at > ?
+		ORDER BY created_at DESC, family_id
+	`, timeToUnix(time.Now()))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	sessions := []model.AdminSession{}
+	for rows.Next() {
+		var session model.AdminSession
+		var renewedUnix, expiresUnix int64
+		if err := rows.Scan(&session.FamilyID, &session.Client.IP, &session.Client.UserAgent, &renewedUnix, &expiresUnix); err != nil {
+			return nil, err
+		}
+		session.RenewedAt = unixToTime(renewedUnix)
+		session.ExpiresAt = unixToTime(expiresUnix)
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
 }
 
 /**

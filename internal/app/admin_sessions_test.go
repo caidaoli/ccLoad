@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func TestAdminSessionFamilies(t *testing.T) {
 		t.Fatal("revoke all failed")
 	}
 	refresh(otherCookie, 401)
-	_, err := store.RotateAdminSession(t.Context(), "", model.HashToken("expired-access"), model.HashToken("expired-refresh"), time.Now(), time.Now().Add(-time.Hour))
+	_, err := store.RotateAdminSession(t.Context(), "", model.HashToken("expired-access"), model.HashToken("expired-refresh"), time.Now(), time.Now().Add(-time.Hour), model.SessionClient{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,5 +176,84 @@ func TestAdminRenewalKeepsPendingFlows(t *testing.T) {
 	request(ctx, http.MethodPost, "/refresh/logout", "", 200)
 	if result, ok := s.xaiOAuth.status(owner, state); !ok || result.Status != "cancelled" || s.authService.isValidToken(token) {
 		t.Fatal("logout did not revoke the renewed session and cancel pending OAuth")
+	}
+}
+
+/**
+ * @brief 会话列表标记当前会话并随续期更新客户端，单独吊销不影响其他会话
+ * @param t 测试上下文
+ */
+func TestAdminSessionListAndRevokeOne(t *testing.T) {
+	s, store, cleanup := setupAdminTestServer(t)
+	t.Cleanup(cleanup)
+	limiter := util.NewLoginRateLimiter()
+	t.Cleanup(limiter.Stop)
+	s.authService = NewAuthService("pass", limiter, store)
+	t.Cleanup(s.authService.Close)
+	router := gin.New()
+	s.setupWebRoutes(router)
+
+	request := func(method, path, body, token, ip, userAgent string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		req := newJSONRequestBytes(method, path, []byte(body))
+		req.RemoteAddr = ip + ":1234"
+		req.Header.Set("User-Agent", userAgent)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+			req.Header.Set("X-CCLoad-Refresh", "1")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s %s: got %d: %s", method, path, w.Code, w.Body.String())
+		}
+		return w
+	}
+	credentials := func(w *httptest.ResponseRecorder) (string, *http.Cookie) {
+		t.Helper()
+		res := w.Result()
+		defer func() { _ = res.Body.Close() }()
+		return mustParseAPIResponse[struct{ Token string }](t, w.Body.Bytes()).Data.Token, res.Cookies()[0]
+	}
+	list := func(token string) map[bool]adminSessionResponse {
+		t.Helper()
+		sessions := mustParseAPIResponse[[]adminSessionResponse](t, request(http.MethodGet, "/admin/sessions", "", token, "10.0.0.1", "", nil).Body.Bytes()).Data
+		byCurrent := make(map[bool]adminSessionResponse, len(sessions))
+		for _, session := range sessions {
+			byCurrent[session.Current] = session
+		}
+		if len(byCurrent) != len(sessions) {
+			t.Fatalf("ambiguous current session: %+v", sessions)
+		}
+		return byCurrent
+	}
+	const login = `{"mode":"admin","password":"pass"}`
+	before := time.Now().Unix()
+	mine, _ := credentials(request(http.MethodPost, "/login", login, "", "10.0.0.1", "mine", nil))
+	_, otherCookie := credentials(request(http.MethodPost, "/login", login, "", "10.0.0.2", "other", nil))
+
+	original := list(mine)[false]
+	// 截断点落在多字节字符中间，入库值仍须为合法 UTF-8。
+	renewedUA := strings.Repeat("a", 511) + "中"
+	other, _ := credentials(request(http.MethodPost, "/refresh", "", "", "10.0.0.3", renewedUA, otherCookie))
+	sessions := list(mine)
+	current, renewed := sessions[true], sessions[false]
+	if len(sessions) != 2 || current.ClientIP != "10.0.0.1" || current.UserAgent != "mine" {
+		t.Fatalf("unexpected sessions: %+v", sessions)
+	}
+	if renewed.ID != original.ID || renewed.LoginAt != original.LoginAt || renewed.ExpiresAt != original.ExpiresAt ||
+		renewed.ClientIP != "10.0.0.3" || renewed.UserAgent != strings.Repeat("a", 511) {
+		t.Fatalf("renewal: got %+v, original %+v", renewed, original)
+	}
+	if now := time.Now().Unix(); renewed.LoginAt < before || renewed.LoginAt > now || renewed.RenewedAt < renewed.LoginAt || renewed.RenewedAt > now {
+		t.Fatalf("unexpected session times: %+v", renewed)
+	}
+
+	request(http.MethodDelete, "/admin/sessions/"+renewed.ID, "", mine, "10.0.0.1", "", nil)
+	if s.authService.isValidToken(other) || !s.authService.isValidToken(mine) || len(list(mine)) != 1 {
+		t.Fatal("single revocation must affect only the selected session")
 	}
 }

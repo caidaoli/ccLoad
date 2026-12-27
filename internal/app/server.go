@@ -1966,7 +1966,9 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	admin.POST("/totp/setup", s.authService.startAdminTOTP)
 	admin.POST("/totp", s.authService.handleAdminTOTP)
 	admin.DELETE("/totp", s.authService.handleAdminTOTP)
+	admin.GET("/sessions", s.authService.listAdminSessions)
 	admin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
+	admin.DELETE("/sessions/:id", s.authService.revokeAdminSession)
 	{
 		// 渠道管理
 		admin.GET("/channels", s.HandleChannels)
