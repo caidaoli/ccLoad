@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/version"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -421,11 +423,17 @@ func TestBuildProxyRequest_CodexSessionInjection_ClientHeaderNotOverwritten(t *t
 	}
 }
 
+/**
+ * @brief 验证 Codex HTTP 请求与原生 WebSocket 握手使用一致的身份和回合状态。
+ * @param t 测试上下文。
+ */
 func TestBuildProxyRequest_CodexIdentityHeadersAndTurnState(t *testing.T) {
 	cases := []struct {
-		name   string
-		client http.Header
-		want   map[string]string
+		name     string
+		url      string ///< 上游地址，空值为第三方中转
+		authType string
+		client   http.Header
+		want     map[string]string
 	}{
 		{
 			name: "official tui keeps identity",
@@ -483,6 +491,38 @@ func TestBuildProxyRequest_CodexIdentityHeadersAndTurnState(t *testing.T) {
 			client: http.Header{"User-Agent": []string{"curl/8.0"}, "Originator": []string{"codex_cli_rs"}},
 			want:   map[string]string{"User-Agent": codexUserAgent, "Originator": codexOriginator, "Version": codexVersion},
 		},
+		{
+			name:   "official API keeps third party identity",
+			url:    "https://api.openai.com",
+			client: http.Header{"User-Agent": []string{"curl/8.0"}, "Originator": []string{"codex_cli_rs"}},
+			want:   map[string]string{"User-Agent": "curl/8.0", "Originator": "", "Version": ""},
+		},
+		{
+			name:   "official API without client identity uses ccLoad",
+			url:    "https://api.openai.com",
+			client: http.Header{},
+			want:   map[string]string{"User-Agent": "ccLoad/" + version.Version, "Originator": "", "Version": ""},
+		},
+		{
+			name: "official API strips Originator from real Codex client",
+			url:  "https://api.openai.com",
+			client: http.Header{
+				"User-Agent": []string{"codex_exec/0.177.1"},
+				"Originator": []string{"codex_exec"},
+				"Version":    []string{"0.177.1"},
+			},
+			want: map[string]string{"User-Agent": "codex_exec/0.177.1", "Originator": "", "Version": "0.177.1"},
+		},
+		{
+			name:     "OAuth pairs originator with official client",
+			url:      "https://chatgpt.com/backend-api/codex",
+			authType: model.AuthTypeCodexOAuth,
+			client: http.Header{
+				"User-Agent": []string{"codex_exec/0.177.1"},
+				"Originator": []string{"other-client"},
+			},
+			want: map[string]string{"User-Agent": "codex_exec/0.177.1", "Originator": "codex_exec", "Version": ""},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -490,9 +530,10 @@ func TestBuildProxyRequest_CodexIdentityHeadersAndTurnState(t *testing.T) {
 			srv := newTestServer(&Server{})
 
 			cfg := &model.Config{
-				ID:   1,
-				Name: "codex-ch",
-				URLs: model.ChannelURLs{{URL: "https://api.example.com"}},
+				ID:       1,
+				Name:     "codex-ch",
+				AuthType: tc.authType,
+				URLs:     model.ChannelURLs{{URL: cmp.Or(tc.url, "https://api.example.com")}},
 			}
 			reqCtx := &requestContext{
 				ctx:              context.Background(),
@@ -522,9 +563,16 @@ func TestBuildProxyRequest_CodexIdentityHeadersAndTurnState(t *testing.T) {
 
 			want := maps.Clone(tc.want)
 			want["X-Codex-Turn-State"] = "turn-state-token"
-			for name, value := range want {
-				if got := req.Header.Get(name); got != value {
-					t.Errorf("%s = %q, want %q", name, got, value)
+			wsHeaders := req.Header.Clone()
+			prepareCodexWebsocketInputHeaders(wsHeaders, client, cfg.HeaderRules())
+			for transport, headers := range map[string]http.Header{
+				"HTTP":      req.Header,
+				"WebSocket": codexWebsocketHeaders(wsHeaders),
+			} {
+				for name, value := range want {
+					if got := headers.Get(name); got != value {
+						t.Errorf("%s %s = %q, want %q", transport, name, got, value)
+					}
 				}
 			}
 		})

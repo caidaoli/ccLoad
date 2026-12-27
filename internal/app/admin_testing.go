@@ -135,7 +135,12 @@ func (s *Server) HandleChannelWebsocketProbe(c *gin.Context) {
 	upstreamHeaders := make(http.Header)
 	copyCodexHTTPHeaders(upstreamHeaders, headers)
 	applyHeaderRules(upstreamHeaders, cfg.HeaderRules())
-	probeRequest := &http.Request{Header: upstreamHeaders}
+	probeRequest, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, fullURL, nil)
+	if err != nil {
+		RespondError(c, http.StatusBadRequest, err)
+		return
+	}
+	probeRequest.Header = upstreamHeaders
 	injectCodexHeaders(probeRequest, cfg, probe.APIKey, nil, true)
 	prepareCodexWebsocketInputHeaders(upstreamHeaders, headers, cfg.HeaderRules())
 	websocketURL, err := codexWebsocketURL(fullURL)
@@ -1566,7 +1571,7 @@ func (s *Server) applyChannelTestResultCooldown(ctx context.Context, cfg *model.
 		result["cooldown_action"] = "model_cooldown_applied"
 	case cooldown.ActionRetryChannel:
 		result["cooldown_action"] = "channel_cooldown_applied"
-	case cooldown.ActionReturnClient, cooldown.ActionSkipChannel:
+	case cooldown.ActionReturnClient, cooldown.ActionSkipChannel, cooldown.ActionSkipKey:
 		result["cooldown_action"] = "client_error_no_cooldown"
 	default:
 		result["cooldown_action"] = "unknown_action"

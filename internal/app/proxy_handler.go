@@ -1112,7 +1112,7 @@ func (s *Server) runProxyAttemptLoop(
  * @param cands 本轮候选渠道，排序不修改传入切片。
  * @param reqCtx 本轮共享请求状态，会随尝试更新。
  * @param w 客户端响应写入器。
- * @param stopAfterFailure 当前失败后是否停止遍历的回调；nil 时沿用正常规则。
+ * @param stopAfterFailure 根据保留的失败结果判断是否停止遍历；nil 时沿用正常规则。
  * @return 本轮成功结果或最近应保留的失败结果；尚无结果时为 nil。
  * @return 是否已完成成功响应。
  * @note 可能发送响应、记录尝试日志并应用冷却。
@@ -1232,7 +1232,7 @@ func (s *Server) runProxyAttemptPass(
 			}
 
 			if stopAfterFailure != nil && len(ordered) > 0 &&
-				stopAfterFailure(cfg, ordered[0], result) {
+				stopAfterFailure(cfg, ordered[0], lastResult) {
 				break
 			}
 		}
@@ -1313,8 +1313,8 @@ func (s *Server) tryChannelWithSameChannelRetries(
 	reqCtx *proxyRequestContext,
 	w http.ResponseWriter,
 ) (*proxyResult, error) {
-	return s.runWithSameChannelRetries(ctx, cfg, func(attemptCtx context.Context) (*proxyResult, error) {
-		return s.tryChannelWithKeys(attemptCtx, cfg, reqCtx, w)
+	return s.runWithSameChannelRetries(ctx, cfg, func(attemptCtx context.Context, skippedKeys map[int]bool) (*proxyResult, error) {
+		return s.tryChannelWithKeys(attemptCtx, cfg, reqCtx, w, skippedKeys)
 	}, func(ctx context.Context, cfg *model.Config, in cooldown.ErrorInput) cooldown.Action {
 		writeCtx, cancel := cooldownWriteContext(ctx)
 		defer cancel()
@@ -1326,7 +1326,7 @@ func (s *Server) tryChannelWithSameChannelRetries(
  * @brief 在同一渠道重试可恢复故障，成功时丢弃暂存的冷却。
  * @param ctx 当前请求或判断的总时限及取消上下文。
  * @param cfg 当前渠道，决定同渠道重试次数。
- * @param runAttempt 执行一次渠道尝试，并通过传入的上下文登记暂缓写入的冷却。
+ * @param runAttempt 执行一次渠道尝试，通过上下文登记暂缓写入的冷却，并记录本次请求拒绝再用的 Key。
  * @param persist 写入最后一次尝试已补全的冷却输入，由调用方决定取消和时限。
  * @return 最后一次尝试的结果；未获得结果时可为 nil。
  * @return 最后一次尝试返回的错误；成功或失败已归入结果时可为 nil。
@@ -1335,16 +1335,17 @@ func (s *Server) tryChannelWithSameChannelRetries(
 func (s *Server) runWithSameChannelRetries(
 	ctx context.Context,
 	cfg *model.Config,
-	runAttempt func(context.Context) (*proxyResult, error),
+	runAttempt func(context.Context, map[int]bool) (*proxyResult, error),
 	persist func(context.Context, *model.Config, cooldown.ErrorInput) cooldown.Action,
 ) (*proxyResult, error) {
+	skippedKeys := make(map[int]bool)
 	if cfg.SameChannelRetries <= 0 {
-		return runAttempt(ctx)
+		return runAttempt(ctx, skippedKeys)
 	}
 	var zaiFailure zaiRetryFailure
 	for attempt := 0; ; attempt++ {
 		pending := &pendingSameChannelCooldowns{}
-		result, err := runAttempt(context.WithValue(ctx, pendingSameChannelCooldownsKey{}, pending))
+		result, err := runAttempt(context.WithValue(ctx, pendingSameChannelCooldownsKey{}, pending), skippedKeys)
 		localAfterFailure := zaiFailure.reconcile(cfg, &result, pending, &attempt)
 		if !localAfterFailure && attempt < cfg.SameChannelRetries && err == nil && len(pending.inputs) > 0 && ctx.Err() == nil &&
 			result != nil && !result.succeeded && !result.isClientCanceled && !result.operatorAborted {

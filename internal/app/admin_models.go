@@ -1879,7 +1879,7 @@ func publicFetchModelsError(err error) string {
 /**
  * @brief 判断模型发现失败是否仅与当前 Key 有关。
  * @param err 探测错误；nil 不切换 Key
- * @return 仅 Key 级错误返回 true，Cloudflare 验证返回 false
+ * @return Key 级错误或当前 Key 能力受限返回 true，Cloudflare 验证返回 false
  */
 func shouldTryNextKeyOnFetchModelsError(err error) bool {
 	if err == nil {
@@ -1893,7 +1893,7 @@ func shouldTryNextKeyOnFetchModelsError(err error) bool {
 		return true
 	}
 	classification := util.ClassifyHTTPResponseWithMeta(statusCode, headers, []byte(body))
-	return classification.Level == util.ErrorLevelKey
+	return classification.Level == util.ErrorLevelKey || classification.Level == util.ErrorLevelKeyCapability
 }
 
 /**

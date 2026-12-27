@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -328,9 +329,9 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 	}
 
 	var lastErr error
-	outcome, routeErr := s.runWithSameChannelRetries(ctx, channel, func(attemptCtx context.Context) (*proxyResult, error) {
-		tried := make(map[int]bool)
-		for {
+	outcome, routeErr := s.runWithSameChannelRetries(ctx, channel, func(attemptCtx context.Context, skippedKeys map[int]bool) (*proxyResult, error) {
+		tried := maps.Clone(skippedKeys)
+		for attempt := 1; ; attempt++ {
 			keyIndex, apiKey, selectErr := s.selectKeyWithFallback(channel, keys, tried)
 			if selectErr != nil {
 				return nil, selectErr
@@ -364,7 +365,10 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 				if retryURL {
 					continue
 				}
-				if action == cooldown.ActionRetryKey && len(tried) < limit {
+				if action == cooldown.ActionSkipKey {
+					skippedKeys[keyIndex] = true
+				}
+				if (action == cooldown.ActionRetryKey || action == cooldown.ActionSkipKey) && attempt < limit && len(tried) < len(keys) {
 					break
 				}
 				return &proxyResult{status: result.status, nextAction: action, succeeded: callErr == nil}, nil

@@ -240,10 +240,19 @@ func codexRouteSources(cfg *model.Config, routes []codexResponsesRoute) []codexR
 		}
 		parsed, err := url.Parse(route.url.URL)
 		sources[i].nativeModes = cfg.GetAuthType() == model.AuthTypeAPIKey
-		sources[i].officialAPI = sources[i].nativeModes && err == nil && parsed.Scheme == "https" && parsed.User == nil &&
-			strings.EqualFold(parsed.Hostname(), "api.openai.com") && (parsed.Port() == "" || parsed.Port() == "443")
+		sources[i].officialAPI = sources[i].nativeModes && err == nil && isOfficialOpenAIAPIURL(parsed)
 	}
 	return sources
+}
+
+/**
+ * @brief 判断地址是否为 OpenAI 官方公开 API
+ * @param u 渠道或出站请求地址
+ * @return 仅 https、默认端口且不含用户信息的 api.openai.com 为 true
+ */
+func isOfficialOpenAIAPIURL(u *url.URL) bool {
+	return u.Scheme == "https" && u.User == nil &&
+		strings.EqualFold(u.Hostname(), "api.openai.com") && (u.Port() == "" || u.Port() == "443")
 }
 
 /**

@@ -49,6 +49,10 @@ const (
 	codexCustomToolCallOutputItemIDPrefix = "ctco"
 )
 
+/**
+ * @brief WebSocket 握手可从入站请求补齐的头。
+ * @details Originator 沿用 HTTP 候选的最终值，直连官方 API Key 时该头已移除。
+ */
 var codexWebsocketForwardHeaders = []string{
 	"X-Codex-Turn-State",
 	"X-Codex-Turn-Metadata",
@@ -61,7 +65,6 @@ var codexWebsocketForwardHeaders = []string{
 	"User-Agent",
 	"OpenAI-Beta",
 	"Session-Id",
-	"Originator",
 }
 
 type codexWebsocketTimeouts struct {

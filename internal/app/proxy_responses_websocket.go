@@ -1160,6 +1160,12 @@ func isNativeCodexWebsocketCandidate(candidate *model.Config) bool {
 		configCanUseUpstreamProtocol(candidate, protocol.Codex)
 }
 
+/**
+ * @brief 判断从 HTTP 切到原生 WebSocket 前是否要求客户端重连重放。
+ * @param action 当前渠道耗尽后的动作。
+ * @return 需要客户端重放时为 true。ActionSkipKey 不冷却当前渠道，重连会再次选中它，
+ * 因此由网关在本轮直接向新连接发送完整历史。
+ */
 func isResponsesWebsocketClientRetryAction(action cooldown.Action) bool {
 	switch action {
 	case cooldown.ActionRetryKey, cooldown.ActionRetryModel, cooldown.ActionRetryChannel, cooldown.ActionSkipChannel:

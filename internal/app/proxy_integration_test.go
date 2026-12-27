@@ -22137,6 +22137,118 @@ func TestProxy_AnthropicFastCreditsFallback(t *testing.T) {
 }
 
 /**
+ * @brief 验证福利额度的 Key 拒绝 Codex 请求时只在本次请求换 Key 或渠道，不冷却任何资源。
+ * @param t 测试上下文。
+ */
+func TestProxy_CodexPromoRestrictedKeySkipsWithoutCooldown(t *testing.T) {
+	t.Parallel()
+	const promoKey = "promo-primary"
+	const modelName = "gpt-6.1-sol"
+	const restricted = `{"error":{"message":"Codex is not supported with this API credit benefit.","type":"invalid_request_error","param":null,"code":"codex_byok_restricted_by_api_credit_promo"}}`
+	const success = `{"id":"resp_1","object":"response","status":"completed","model":"gpt-6.1-sol","output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`
+	for _, tt := range []struct {
+		name           string
+		secondKey      string ///< 首个渠道的第二个 Key，第一个固定受限
+		backup         bool   ///< 是否有可用的备用渠道
+		rpmLimit       int
+		retrySame      bool
+		modelGroup     bool
+		wantStatus     int
+		wantKeys       []string
+		wantSecondKeys []string
+	}{
+		{name: "next key", secondKey: "paid", backup: true, wantStatus: http.StatusOK, wantKeys: []string{promoKey, "paid"}},
+		{name: "next channel after all keys", secondKey: "promo-2", backup: true, wantStatus: http.StatusOK, wantKeys: []string{promoKey, "promo-2", "backup"}},
+		{name: "original error when nothing is left", secondKey: "promo-2", wantStatus: http.StatusBadRequest, wantKeys: []string{promoKey, "promo-2"}},
+		{name: "original error when next key is RPM limited", secondKey: "paid", rpmLimit: 1, wantStatus: http.StatusBadRequest, wantKeys: []string{promoKey}},
+		{name: "next channel when next key is RPM limited", secondKey: "paid", backup: true, rpmLimit: 1, wantStatus: http.StatusOK, wantKeys: []string{promoKey, "backup"}},
+		{name: "skip only for current request", secondKey: "paid", retrySame: true, wantStatus: http.StatusOK,
+			wantKeys: []string{promoKey, "paid", "paid"}, wantSecondKeys: []string{promoKey, "paid"}},
+		{name: "retry model group using an eligible key", secondKey: "paid", retrySame: true, modelGroup: true, wantStatus: http.StatusOK,
+			wantKeys: []string{promoKey, "paid", "paid"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var keys []string
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				failOnce := tt.retrySame && key == "paid" && !slices.Contains(keys, key)
+				keys = append(keys, key)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(key, "promo-") {
+					w.Header().Set("X-Request-Id", "promo-request")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, restricted)
+					return
+				}
+				if failOnce {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":{"message":"Service unavailable"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, success)
+			}))
+			channels := []testChannel{{name: "official", upstreamProtocol: "codex", models: modelName, apiKey: promoKey, priority: 100}}
+			if tt.retrySame {
+				channels[0].sameChannelRetries = 1
+			}
+			body := map[string]any{"model": modelName, "input": "hello"}
+			secondKey := &model.APIKey{ChannelID: 1, KeyIndex: 1, APIKey: tt.secondKey, Priority: -1}
+			if tt.modelGroup {
+				channels[0].modelEntries = []model.ModelEntry{
+					{Model: "group", RedirectModel: modelName},
+					{Model: "group", RedirectModel: "gpt-6.1-luna"},
+				}
+				body["model"] = "group"
+				secondKey.DetectedModels = []string{modelName}
+			}
+			if tt.backup {
+				channels = append(channels, testChannel{name: "backup", upstreamProtocol: "codex", models: "gpt-6.1-sol", apiKey: "backup"})
+			}
+			env := setupProxyTestEnv(t, channels, map[int]string{0: upstream.URL, 1: upstream.URL})
+			if err := env.store.CreateAPIKeysBatch(t.Context(), []*model.APIKey{secondKey}); err != nil {
+				t.Fatal(err)
+			}
+			if tt.rpmLimit > 0 {
+				updateReasoningTestChannel(t, env, 1, func(cfg *model.Config) { cfg.RPMLimit = tt.rpmLimit })
+			}
+			response := doProxyRequest(t, env.engine, "/v1/responses", body, nil)
+
+			mu.Lock()
+			got := slices.Clone(keys)
+			mu.Unlock()
+			if response.Code != tt.wantStatus || !slices.Equal(got, tt.wantKeys) {
+				t.Fatalf("status=%d keys=%v, want %d %v; body=%s", response.Code, got, tt.wantStatus, tt.wantKeys, response.Body)
+			}
+			if tt.wantStatus == http.StatusBadRequest && (response.Body.String() != restricted || response.Header().Get("X-Request-Id") != "promo-request") {
+				t.Fatalf("headers=%v body=%s, want original upstream error", response.Header(), response.Body)
+			}
+			if tt.wantSecondKeys != nil {
+				response = doProxyRequest(t, env.engine, "/v1/responses", body, nil)
+				mu.Lock()
+				got := slices.Clone(keys[len(tt.wantKeys):])
+				mu.Unlock()
+				if response.Code != http.StatusOK || !slices.Equal(got, tt.wantSecondKeys) {
+					t.Fatalf("second request status=%d keys=%v, want 200 %v; body=%s", response.Code, got, tt.wantSecondKeys, response.Body)
+				}
+			}
+			keyCooldowns, keyErr := env.store.GetAllKeyCooldowns(t.Context())
+			modelCooldowns, modelErr := env.store.GetAllModelCooldowns(t.Context())
+			channelCooldowns, channelErr := env.store.GetAllChannelCooldowns(t.Context())
+			if err := errors.Join(keyErr, modelErr, channelErr); err != nil {
+				t.Fatal(err)
+			}
+			if len(keyCooldowns)+len(modelCooldowns)+len(channelCooldowns) != 0 {
+				t.Fatalf("cooldowns: keys=%v models=%v channels=%v, want none", keyCooldowns, modelCooldowns, channelCooldowns)
+			}
+		})
+	}
+}
+
+/**
  * @brief 验证 Fast 请求跳过会丢失速度档的协议，并允许保留等价速度档的跨协议备用。
  * @param t 测试上下文。
  */

@@ -126,7 +126,8 @@ const (
 	ErrorLevelChannel
 	// ErrorLevelClient 客户端错误：不应该冷却，直接返回给客户端
 	ErrorLevelClient
-	ErrorLevelCapability ///< 当前渠道无法满足本次请求的能力要求，其他请求仍可使用它。
+	ErrorLevelCapability    ///< 当前渠道无法满足本次请求的能力要求，其他请求仍可使用它。
+	ErrorLevelKeyCapability ///< 当前 Key 无法满足本次请求的能力要求，同渠道其他 Key 可能可以，其他请求仍可使用它。
 )
 
 // StatusCodeMeta 状态码元数据（统一定义错误级别）
@@ -837,6 +838,12 @@ func classifyHTTPResponseWithMetaAt(statusCode int, headers map[string][]string,
 		return HTTPResponseClassification{Level: ErrorLevelKey}
 	}
 
+	// 限制来自 Key 所属组织的福利，且只针对 Codex 请求：换同渠道的其他 Key，不冷却任何资源。
+	if statusCode == http.StatusBadRequest &&
+		gjson.GetBytes(responseBody, "error.code").Str == openAICodexPromoRestrictedCode {
+		return HTTPResponseClassification{Level: ErrorLevelKeyCapability}
+	}
+
 	// 400/413 表示当前模型/上游无法接受该请求。切换渠道，但只冷却实际请求的模型。
 	// 413 必须与 400 同级：否则 auto 协议探测把 Anthropic 400 交给下一个候选后，
 	// 候选网关的 RequestTooLarge 会 ActionReturnClient，客户端直接中断、后面的匹配渠道进不去。
@@ -1351,6 +1358,11 @@ func AnthropicFastModeCreditsRequired(body []byte) bool {
 		(strings.Contains(message, "fast") &&
 			(strings.Contains(message, "usage credits") || strings.Contains(message, "credits are required")))
 }
+
+/**
+ * @brief OpenAI 拒绝用福利额度组织的 API Key 运行 Codex 时的错误码
+ */
+const openAICodexPromoRestrictedCode = "codex_byok_restricted_by_api_credit_promo"
 
 // requestRejectedClassification 是 400/413 的通用兜底：当前模型/上游拒绝这份请求，
 // 响应体里没有凭证、配额、上下文或连接寿命等更具体的信号。

@@ -26,6 +26,7 @@ const (
 	ActionRetryChannel               // ActionRetryChannel 表示切换到下一个渠道
 	ActionReturnClient               // ActionReturnClient 表示直接返回给客户端
 	ActionSkipChannel                ///< 跳过本次请求的当前渠道，无需冷却其资源。
+	ActionSkipKey                    ///< 本次请求改试同渠道其他 Key，无需冷却当前 Key；没有其他 Key 时切换渠道。
 )
 
 // NoKeyIndex 表示错误与特定Key无关（网络错误、DNS解析失败等）。
@@ -371,6 +372,8 @@ func (m *Manager) classifyDecision(in ErrorInput) cooldownDecision {
 	switch errLevel {
 	case util.ErrorLevelCapability:
 		decision.action = ActionSkipChannel
+	case util.ErrorLevelKeyCapability:
+		decision.action = ActionSkipKey
 	case util.ErrorLevelClient:
 		decision.action = ActionReturnClient
 	case util.ErrorLevelKey:
@@ -514,7 +517,7 @@ func (m *Manager) handleErrorDecision(ctx context.Context, in ErrorInput, decisi
 
 	// 4. 根据错误级别执行冷却
 	switch decision.action {
-	case ActionReturnClient, ActionSkipChannel:
+	case ActionReturnClient, ActionSkipChannel, ActionSkipKey:
 		return decision.action
 
 	case ActionRetryKey:

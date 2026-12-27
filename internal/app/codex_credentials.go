@@ -16,6 +16,7 @@ import (
 	"ccLoad/internal/oauthcost"
 	"ccLoad/internal/storage"
 	"ccLoad/internal/util"
+	"ccLoad/internal/version"
 
 	"golang.org/x/sync/singleflight"
 )
@@ -783,15 +784,25 @@ func copyCodexRequestHeader(dst, src http.Header, name string, repeated bool) {
 	}
 }
 
-// applyCodexClientIdentity keeps an official client's User-Agent and Version
-// as sent, pairing Originator with the User-Agent client name as native Codex
-// does. The backend gates each model on its minimal_client_version through the
-// Version header alone (a missing Version is not gated), so the client's own
-// value yields the same result as a direct connection; deriving a Version from
-// the User-Agent would only add a gate. Every other identity is replaced by the
-// canonical triple as a whole.
-func applyCodexClientIdentity(h http.Header) {
+/**
+ * @brief 设置 Codex 上游请求的客户端身份头
+ * @param h 已复制客户端白名单头并应用渠道规则的出站头，原地修改
+ * @param officialAPIKey 是否用 API Key 直连 OpenAI 官方 API
+ * @details 官方 Codex 客户端保留原 User-Agent 与 Version，Originator 按 User-Agent 首段配对，与原生客户端一致。
+ * 后端只按 Version 头执行模型的 minimal_client_version，缺失时不门控，因此不从 User-Agent 补写。
+ * 其他客户端整体替换为内建三元组。官方 API 例外：它不要求 Codex 身份，还会按该身份拒绝福利额度的 Key，
+ * 冒充只会让普通请求被误拒，所以保留客户端自己的 User-Agent 与 Version，缺少 User-Agent 时用 ccLoad 自己的；
+ * 无论客户端是否为官方 Codex，都移除 Originator，避免上游按 Originator 将请求判定为 Codex 流量。
+ */
+func applyCodexClientIdentity(h http.Header, officialAPIKey bool) {
 	userAgent := strings.TrimSpace(h.Get("User-Agent"))
+	if officialAPIKey {
+		deleteRawHeader(h, "Originator")
+		if userAgent == "" {
+			h.Set("User-Agent", "ccLoad/"+version.Version)
+		}
+		return
+	}
 	if isCodexMultiAgentClient(userAgent) {
 		originator, _, _ := strings.Cut(userAgent, "/")
 		h.Set("Originator", originator)
@@ -819,7 +830,7 @@ func injectCodexHeaders(req *http.Request, cfg *model.Config, apiKey string, bod
 	} else {
 		req.Header.Set("Accept", "application/json")
 	}
-	applyCodexClientIdentity(req.Header)
+	applyCodexClientIdentity(req.Header, !cfg.UsesCodexOAuth() && isOfficialOpenAIAPIURL(req.URL))
 	// OAuth 缺会话头时按 CPA 跟随最终 prompt_cache_key：原生 WS 握手头参与连接复用，
 	// 逐次随机会让同一会话每轮重新握手并全量回放。中转渠道不提升，见 upstream/codex.md。
 	if cfg.UsesCodexOAuth() && req.Header.Get("Session-Id") == "" {

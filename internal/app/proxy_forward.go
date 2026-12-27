@@ -4436,6 +4436,7 @@ func (s *Server) forwardAttempt(
 				channelID:              &cfg.ID,
 				succeeded:              false,
 				nextAction:             cooldown.ActionRetryChannel,
+				candidateSkipped:       true,
 				websocketTargetCooling: true,
 			}, cooldown.ActionRetryChannel, nil
 		}
@@ -5710,7 +5711,7 @@ func (s *Server) attemptKeyAcrossURLs(
 		}
 
 		// Key 冷却耗尽整个渠道时，也不能用已冷却的 Key 再换 URL。
-		if nextAction == cooldown.ActionRetryKey || (result != nil && result.keyCooldownPromoted) {
+		if nextAction == cooldown.ActionRetryKey || nextAction == cooldown.ActionSkipKey || (result != nil && result.keyCooldownPromoted) {
 			break
 		}
 		// 模型级错误与 URL 无关，不要在同渠道继续浪费请求。
@@ -5788,10 +5789,11 @@ func prioritizePinnedCodexWebsocketURL(
  * @param cfg 本次操作使用的渠道配置及私有凭证快照。
  * @param reqCtx 已解析的下游请求及协议转换上下文。
  * @param w 下游响应写入器。
+ * @param skippedKeys 本次请求在当前渠道已被明确拒绝的 Key，将补充本轮命中的 Key。
  * @return 返回代理结果及错误；全部候选耗尽返回 ErrAllKeysExhausted，操作员中断转换为专用结果。
  * @note 可能提交下游响应及更新渠道状态；凭证渠道进入对应 OAuth 公共流程。
  */
-func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqCtx *proxyRequestContext, w http.ResponseWriter) (result *proxyResult, err error) {
+func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqCtx *proxyRequestContext, w http.ResponseWriter, skippedKeys map[int]bool) (result *proxyResult, err error) {
 	defer func() { filterOAuthQuotaResult(cfg, result) }()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -5834,7 +5836,13 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 	if reqCtx.cursorToolRoute.channelID == cfg.ID {
 		selectedModel = reqCtx.cursorToolRoute.model
 	} else if !pinned {
-		selectedModel, selectErr = s.selectChannelModelRow(ctx, cfg, reqCtx.originalModel, string(reqCtx.clientProtocol), reqCtx.routingSession, apiKeys, "")
+		modelKeys := apiKeys
+		if len(skippedKeys) > 0 {
+			modelKeys = slices.DeleteFunc(slices.Clone(apiKeys), func(key *model.APIKey) bool {
+				return skippedKeys[key.KeyIndex]
+			})
+		}
+		selectedModel, selectErr = s.selectChannelModelRow(ctx, cfg, reqCtx.originalModel, string(reqCtx.clientProtocol), reqCtx.routingSession, modelKeys, "")
 	}
 	if selectErr != nil {
 		return nil, selectErr
@@ -5890,7 +5898,14 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 	actualKeyCount := len(apiKeys)
 	maxKeyRetries := s.channelKeyAttemptLimit(cfg, actualKeyCount)
 
-	triedKeys := make(map[int]bool) // 本次请求内已尝试过的Key
+	triedKeys := make(map[int]bool)
+	if len(skippedKeys) > 0 {
+		for _, key := range apiKeys {
+			if skippedKeys[key.KeyIndex] {
+				triedKeys[key.KeyIndex] = true
+			}
+		}
+	}
 
 	var lastFailure *proxyResult
 	var skippedTargetErr error
@@ -5951,6 +5966,9 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 				skippedTargetErr = attemptErr
 				continue
 			}
+			if lastFailure != nil && (errors.Is(attemptErr, ErrChannelRPMExceeded) || errors.Is(attemptErr, ErrChannelConcurrencyExceeded)) {
+				return lastFailure, nil
+			}
 			return nil, attemptErr
 		}
 		attemptedKeys++
@@ -5960,8 +5978,11 @@ func (s *Server) tryChannelWithKeys(ctx context.Context, cfg *model.Config, reqC
 
 		// URL循环结束后的Key级决策
 		if urlLastFailure != nil {
-			lastFailure = urlLastFailure
-			if urlLastFailure.nextAction == cooldown.ActionRetryKey {
+			lastFailure = selectProxyFailure(lastFailure, urlLastFailure)
+			if urlLastFailure.nextAction == cooldown.ActionSkipKey {
+				skippedKeys[keyIndex] = true
+			}
+			if urlLastFailure.nextAction == cooldown.ActionRetryKey || urlLastFailure.nextAction == cooldown.ActionSkipKey {
 				continue // 下一个Key
 			}
 			break // ActionRetryChannel 或 ActionReturnClient

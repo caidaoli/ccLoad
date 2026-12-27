@@ -744,6 +744,48 @@ func TestReasoningDecisionSameChannelRetry(t *testing.T) {
 }
 
 /**
+ * @brief 判档在同渠道重试时继续排除本次请求已跳过的 Key。
+ * @param t 测试上下文。
+ */
+func TestReasoningDecisionSameChannelRetrySkipsRestrictedKey(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+	env, _ := reasoningExecutorEnv(t, nil, testChannel{
+		name: "judge", authType: model.AuthTypeSystemOne, models: "judge", apiKey: "promo-judge", sameChannelRetries: 1,
+	}, func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		mu.Lock()
+		failOnce := key == "paid-judge" && !slices.Contains(keys, key)
+		keys = append(keys, key)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if key == "promo-judge" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"codex_byok_restricted_by_api_credit_promo"}}`)
+			return
+		}
+		if failOnce {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, reasoningRetryAnswer)
+	})
+	if err := env.store.CreateAPIKeysBatch(t.Context(), []*model.APIKey{{ChannelID: 2, KeyIndex: 1, APIKey: "paid-judge", Priority: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := env.server.executeReasoningDecision(t.Context(), "Review retrying a decision after skipping a restricted key.", reasoningDefaultLevels)
+	if err != nil || result.effort != "xhigh" {
+		t.Fatalf("decision=%+v error=%v", result, err)
+	}
+	mu.Lock()
+	got := slices.Clone(keys)
+	mu.Unlock()
+	if want := []string{"promo-judge", "paid-judge", "paid-judge"}; !slices.Equal(got, want) {
+		t.Fatalf("decision attempt keys=%v, want %v", got, want)
+	}
+}
+
+/**
  * @brief 验证全冷却兜底成功时只恢复成功的 Key，并恢复对应渠道和模型。
  * @param t 测试上下文。
  */
