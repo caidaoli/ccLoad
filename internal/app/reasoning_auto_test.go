@@ -843,7 +843,7 @@ func TestReasoningAutoCodexPersistentHTTP(t *testing.T) {
 		}
 	}
 	entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
-		return entry.ReasoningDecision != nil && entry.ReasoningDecision.SuggestedEffort == "xhigh"
+		return entry.ClientProtocol != util.ProtocolSystemOne && entry.ReasoningDecision != nil && entry.ReasoningDecision.SuggestedEffort == "xhigh"
 	})
 	if entry == nil || entry.ThinkingEffort != "xhigh" || entry.ReasoningDecision.AppliedEffort != "xhigh" || entry.ReasoningDecision.Reason != "" {
 		t.Fatalf("automatic level did not replace the ordinary update: %+v", entry)
@@ -2775,8 +2775,9 @@ func TestReasoningAutoWebsocketPersistentUpdateSurvivesReplay(t *testing.T) {
 	if got := gjson.GetBytes(bodies[5], `input.#(type=="configuration_update")#.reasoning.effort`).Raw; got != `["low"]` {
 		t.Fatalf("turn did not replace the ordinary update with the automatic level: %s", bodies[5])
 	}
+	// 第 2 轮也建议 low 但未采用；日志异步落库，只按建议等级会误取到它。
 	entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
-		return entry.ReasoningDecision != nil && entry.ReasoningDecision.SuggestedEffort == "low"
+		return entry.ReasoningDecision != nil && entry.ReasoningDecision.AppliedEffort == "low"
 	})
 	if entry == nil || entry.ThinkingEffort != "low" || entry.ReasoningDecision.AppliedEffort != "low" || entry.ReasoningDecision.Reason != "" {
 		t.Fatalf("automatic level was not applied over the inherited update: %+v", entry)
