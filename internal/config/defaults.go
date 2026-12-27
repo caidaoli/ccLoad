@@ -4,6 +4,16 @@ package config
 import "time"
 
 /**
+ * @brief 仅供管理 API 鉴权使用的内部摘要，空值表示未启用。
+ */
+const AdminAPIKeyHashSettingKey = "admin_api_key_hash"
+
+/**
+ * @brief 管理密钥的展示掩码，非空时该行更新时间即生成时间。
+ */
+const AdminAPIKeyMaskSettingKey = "admin_api_key_mask"
+
+/**
  * @brief 仅供管理员验证使用的内部设置，空值表示未绑定。
  */
 const AdminTOTPSettingKey = "admin_totp"

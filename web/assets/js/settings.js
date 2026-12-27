@@ -3358,6 +3358,69 @@ function bindAdminSessions() {
   loadAdminSessions();
 }
 
+/**
+ * @brief 独立管理自动化密钥；不进入设置草稿，离开页面或关闭后清除明文。
+ */
+function bindAdminAPIKey() {
+  const rotate = document.getElementById('admin-key-rotate');
+  if (!rotate) return;
+  const revoke = document.getElementById('admin-key-revoke');
+  const status = document.getElementById('admin-key-status');
+  const result = document.getElementById('admin-key-result');
+  const value = document.getElementById('admin-key-value');
+  let enabled = null;
+  const clear = () => {
+    value.value = '';
+    result.hidden = true;
+  };
+  const update = async (method) => {
+    rotate.disabled = revoke.disabled = true;
+    try {
+      if (method !== 'GET' && enabled && !await window.showConfirm({
+        title: 'Admin API Key', message: t('settings.adminKey.confirm'),
+        confirmText: method === 'POST' ? rotate.textContent : revoke.textContent
+      })) return;
+      clear();
+      const data = await fetchDataWithAuth('/admin/api-key', { method });
+      enabled = data.enabled;
+      const details = [t(enabled ? 'common.enabled' : 'common.disabled')];
+      if (enabled && data.mask) details.push(data.mask);
+      if (enabled && data.generated_at > 0) {
+        details.push(t('settings.adminKey.generatedAt', { time: formatRuntimeTimestamp(data.generated_at * 1000) }));
+      }
+      status.textContent = details.join(' · ');
+      rotate.textContent = t(enabled ? 'settings.adminKey.rotate' : 'settings.adminKey.generate');
+      revoke.hidden = !enabled;
+      if (data.key) {
+        value.value = data.key;
+        result.hidden = false;
+        value.select();
+      }
+    } catch (err) {
+      enabled = null;
+      status.textContent = err.message;
+      rotate.textContent = t('common.retry');
+      revoke.hidden = true;
+    } finally {
+      rotate.disabled = revoke.disabled = false;
+    }
+  };
+  rotate.onclick = () => update(enabled === null ? 'GET' : 'POST');
+  revoke.onclick = () => update('DELETE');
+  document.getElementById('admin-key-dismiss').onclick = clear;
+  document.getElementById('admin-key-copy').onclick = async () => {
+    try {
+      await window.copyToClipboard(value.value);
+      window.showNotification(t('tokens.msg.copySuccess'), 'success');
+    } catch {
+      value.select();
+      window.showNotification(t('settings.adminKey.manual'), 'error');
+    }
+  };
+  window.addEventListener('pagehide', clear);
+  update('GET');
+}
+
 async function loadSettings() {
   const list = document.getElementById('settings-list');
   try {
@@ -3838,6 +3901,7 @@ window.initPageBootstrap({
   topbarKey: 'settings',
   run: () => {
     bindSettingsPageActions();
+    bindAdminAPIKey();
     bindAdminTOTP();
     bindAdminSessions();
     window.guardUnsavedChanges?.(hasUnsavedSettings);
