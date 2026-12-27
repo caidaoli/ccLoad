@@ -598,6 +598,8 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		key, value, valueType, desc, defaultVal string
 	}{
 		{config.AdminTOTPSettingKey, "", "string", "Admin TOTP credentials", ""},
+		{config.AdminAPIKeyHashSettingKey, "", "string", "Admin API Key SHA-256", ""},
+		{config.AdminAPIKeyMaskSettingKey, "", "string", "Admin API Key mask", ""},
 		{config.AdminPasswordHashSettingKey, "", "string", "Admin password verifier", ""},
 		{config.APITokenLoginEnabledSettingKey, "false", "bool", "允许 API Token 登录网页（保存后重启生效，不影响 API 调用）", "false"},
 		{config.APITokenShowChannelsSettingKey, "false", "bool", "API Token 登录时显示渠道名和实际模型名（默认禁用，保存后重启生效；不开放渠道配置）", "false"},

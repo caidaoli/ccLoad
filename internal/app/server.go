@@ -1961,14 +1961,19 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 
 	// 需要身份验证的admin APIs（使用Token认证）
 	admin := r.Group("/admin", ZstdMiddleware())
-	admin.Use(s.authService.RequireAdminAuth())
-	admin.GET("/totp", s.authService.handleAdminTOTP)
-	admin.POST("/totp/setup", s.authService.startAdminTOTP)
-	admin.POST("/totp", s.authService.handleAdminTOTP)
-	admin.DELETE("/totp", s.authService.handleAdminTOTP)
-	admin.GET("/sessions", s.authService.listAdminSessions)
-	admin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
-	admin.DELETE("/sessions/:id", s.authService.revokeAdminSession)
+	// 凭据和会话管理仅允许管理员网页会话访问。
+	webAdmin := admin.Group("", s.authService.RequireAdminAuth())
+	webAdmin.GET("/api-key", s.handleAdminAPIKey)
+	webAdmin.POST("/api-key", s.handleAdminAPIKey)
+	webAdmin.DELETE("/api-key", s.handleAdminAPIKey)
+	webAdmin.GET("/totp", s.authService.handleAdminTOTP)
+	webAdmin.POST("/totp/setup", s.authService.startAdminTOTP)
+	webAdmin.POST("/totp", s.authService.handleAdminTOTP)
+	webAdmin.DELETE("/totp", s.authService.handleAdminTOTP)
+	webAdmin.GET("/sessions", s.authService.listAdminSessions)
+	webAdmin.DELETE("/sessions", s.authService.revokeAllAdminSessions)
+	webAdmin.DELETE("/sessions/:id", s.authService.revokeAdminSession)
+	admin.Use(s.authService.withAdminAPIKey(s.authService.RequireAdminAuth()))
 	{
 		// 渠道管理
 		admin.GET("/channels", s.HandleChannels)
@@ -2112,14 +2117,15 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 
 	// Web 仪表盘只读 API。API Token 会话由服务端强制绑定 auth_token_id。
 	dashboard := r.Group("/dashboard", ZstdMiddleware())
+	reports := dashboard.Group("", s.authService.withAdminAPIKey(s.authService.RequireWebAuth()))
+	reports.GET("/logs", s.HandleErrors)
+	reports.GET("/stats", s.HandleStats)
 	dashboard.Use(s.authService.RequireWebAuth())
 	{
 		dashboard.GET("/session", s.authService.HandleWebSession)
 		dashboard.GET("/summary", s.HandleDashboardSummary)
-		dashboard.GET("/logs", s.HandleErrors)
 		dashboard.GET("/logs/bootstrap", s.HandleLogsBootstrap)
 		dashboard.GET("/metrics", s.HandleMetrics)
-		dashboard.GET("/stats", s.HandleStats)
 		dashboard.GET("/stats/filter-options", s.HandleStatsFilterOptions)
 		dashboard.GET("/models", s.HandleGetModels)
 		dashboard.GET("/channels", s.HandleDashboardChannels)

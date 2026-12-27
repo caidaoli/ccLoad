@@ -9950,6 +9950,23 @@ body.web-hide-channels .chart-card--channel {
   user-select: all;
 }
 
+.admin-key-card {
+  cursor: default;
+  min-width: 0;
+}
+
+.admin-key-card [hidden] {
+  display: none;
+}
+
+#admin-key-result {
+  width: 100%;
+}
+
+#admin-key-value {
+  margin-bottom: var(--space-2);
+}
+
 .settings-feature-card:hover,
 .settings-feature-card:focus-visible {
   border-color: var(--primary-400);
