@@ -13,7 +13,7 @@ import (
 
 // isValidToken 走 webSession 的完整校验（含过期清理与吊销通知）。
 func (s *AuthService) isValidToken(token string) bool {
-	_, ok, _ := s.webSession(token)
+	_, ok, _ := s.webSession(context.Background(), token)
 	return ok
 }
 
@@ -37,9 +37,7 @@ func TestAuthService_IsValidToken_ExpiryAndDeletion(t *testing.T) {
 	token := "t" // 明文token仅用于hash查找
 	tokenHash := model.HashToken(token)
 
-	s := &AuthService{
-		validTokens: make(map[string]model.WebSession),
-	}
+	s := newTestAuthService(t)
 	var revoked []string
 	s.RegisterWebSessionRevokeHook(func(sessionHash string) {
 		revoked = append(revoked, sessionHash)

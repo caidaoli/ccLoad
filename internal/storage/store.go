@@ -334,9 +334,10 @@ type Store interface {
 	 * @brief 删除管理员访问、刷新和已消费记录
 	 * @param ctx 数据库操作上下文
 	 * @param family 会话族，空值表示全部管理员会话
+	 * @return 已吊销的管理员会话族，供授权流程取消在途操作
 	 * @return 删除失败时返回数据库错误
 	 */
-	RevokeAdminSessions(ctx context.Context, family string) error
+	RevokeAdminSessions(ctx context.Context, family string) ([]string, error)
 	CreateWebSession(ctx context.Context, token string, session model.WebSession) error
 	GetWebSession(ctx context.Context, token string) (model.WebSession, bool, error)
 	DeleteWebSession(ctx context.Context, token string) error

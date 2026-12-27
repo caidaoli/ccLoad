@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"ccLoad/internal/config"
 	"ccLoad/internal/model"
 )
 
@@ -94,6 +95,26 @@ func (s *SQLStore) LoadWebSessions(ctx context.Context) (map[string]model.WebSes
 }
 
 /**
+ * @brief 串行提交管理员会话的签发、轮换和吊销，避免吊销语句的快照漏掉并发轮换的新记录。
+ * @param ctx 数据库操作上下文
+ * @param fn 在事务内执行的会话操作
+ * @return 加锁、执行或提交失败时返回数据库错误
+ * @note MySQL 和 PostgreSQL 锁定迁移预置的管理员设置行，SQLite 由写事务串行化。
+ */
+func (s *SQLStore) withAdminSessionTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.WithTransaction(ctx, func(tx *sql.Tx) error {
+		if s.supportsRowLock() {
+			var one int
+			query := `SELECT 1 FROM system_settings WHERE ` + s.quoteIdent("key") + ` = ? FOR UPDATE`
+			if err := s.queryRowTx(ctx, tx, query, config.AdminPasswordHashSettingKey).Scan(&one); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+}
+
+/**
  * @brief 首次签发或原子轮换管理员会话；复用时提交整族删除
  * @param ctx 数据库操作上下文
  * @param previous 旧刷新摘要，首次签发为空
@@ -106,7 +127,7 @@ func (s *SQLStore) LoadWebSessions(ctx context.Context) (map[string]model.WebSes
  */
 func (s *SQLStore) RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time) (model.WebSession, error) {
 	var session model.WebSession
-	err := s.WithTransaction(ctx, func(tx *sql.Tx) error {
+	err := s.withAdminSessionTx(ctx, func(tx *sql.Tx) error {
 		session = model.WebSession{}
 		now := time.Now().Unix()
 		family, deadline := access, refreshUntil.Unix()
@@ -147,14 +168,42 @@ func (s *SQLStore) RotateAdminSession(ctx context.Context, previous, access, ref
  * @brief 删除管理员访问、刷新和已消费记录
  * @param ctx 数据库操作上下文
  * @param family 会话族，空值表示全部管理员会话
+ * @return 已吊销的管理员会话族，供授权流程取消在途操作
  * @return 删除失败时返回数据库错误
  */
-func (s *SQLStore) RevokeAdminSessions(ctx context.Context, family string) error {
-	query := `DELETE FROM web_sessions WHERE role IN ('admin','refresh','used')`
-	if family != "" {
-		_, err := s.ExecContext(ctx, query+` AND family_id=?`, family)
+func (s *SQLStore) RevokeAdminSessions(ctx context.Context, family string) ([]string, error) {
+	const query = `DELETE FROM web_sessions WHERE role IN ('admin','refresh','used')`
+	var revoked []string
+	err := s.withAdminSessionTx(ctx, func(tx *sql.Tx) error {
+		revoked = nil
+		if family != "" {
+			result, err := s.execTx(ctx, tx, query+` AND family_id=?`, family)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if n > 0 {
+				revoked = []string{family}
+			}
+			return err
+		}
+		rows, err := s.queryTx(ctx, tx, `SELECT family_id FROM web_sessions WHERE role='refresh'`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			revoked = append(revoked, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		_, err = s.execTx(ctx, tx, query)
 		return err
-	}
-	_, err := s.ExecContext(ctx, query)
-	return err
+	})
+	return revoked, err
 }

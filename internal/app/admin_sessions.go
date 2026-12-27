@@ -36,32 +36,25 @@ func (s *AuthService) checkAdminPassword(password string) error {
 	if bcrypt.CompareHashAndPassword([]byte(setting.Value), []byte(password)) == nil {
 		return nil
 	}
-	if err := s.store.RevokeAdminSessions(ctx, ""); err != nil {
+	if _, err := s.store.RevokeAdminSessions(ctx, ""); err != nil {
 		return err
 	}
 	return s.store.UpdateSetting(ctx, config.AdminPasswordHashSettingKey, string(s.passwordHash))
 }
 
 /**
- * @brief 同步已提交的管理员会话变化，保留 API Token 网页身份。
+ * @brief 吊销管理员会话，并在提交成功后按登录身份通知授权流程。
+ * @param ctx 请求上下文，取消时停止数据库操作
  * @param family 空值表示全部管理员会话
- * @param next 轮换后生效的会话，零值表示仅吊销
- * @note 调用方持有 adminSessionMu；释放缓存锁后通知会话消费者。
+ * @return 吊销失败时返回存储错误
  */
-func (s *AuthService) replaceAdminSession(family string, next model.WebSession) {
-	var revoked []string
-	s.tokensMux.Lock()
-	for hash, session := range s.validTokens {
-		if session.Role == model.WebRoleAdmin && (family == "" || session.FamilyID == family) {
-			delete(s.validTokens, hash)
-			revoked = append(revoked, hash)
-		}
+func (s *AuthService) revokeAdminSessions(ctx context.Context, family string) error {
+	revoked, err := s.store.RevokeAdminSessions(ctx, family)
+	if err != nil {
+		return err
 	}
-	if next.TokenHash != "" {
-		s.validTokens[next.TokenHash] = next
-	}
-	s.tokensMux.Unlock()
 	s.notifyWebSessionRevoked(revoked)
+	return nil
 }
 
 /**
@@ -70,8 +63,6 @@ func (s *AuthService) replaceAdminSession(family string, next model.WebSession) 
  * @param previous 旧刷新摘要，首次登录为空
  */
 func (s *AuthService) issueAdminSession(c *gin.Context, previous string) {
-	s.adminSessionMu.Lock()
-	defer s.adminSessionMu.Unlock()
 	access, err := s.generateToken()
 	if err != nil {
 		RespondErrorMsg(c, 500, "internal error")
@@ -88,10 +79,10 @@ func (s *AuthService) issueAdminSession(c *gin.Context, previous string) {
 		RespondErrorMsg(c, 503, "authorization backend unavailable")
 		return
 	}
-	if session.FamilyID != "" {
-		s.replaceAdminSession(session.FamilyID, session)
-	}
 	if session.TokenHash == "" {
+		if session.FamilyID != "" {
+			s.notifyWebSessionRevoked([]string{session.FamilyID})
+		}
 		RespondErrorMsg(c, 401, "invalid refresh token")
 		return
 	}
@@ -119,13 +110,10 @@ func (s *AuthService) handleRefresh(c *gin.Context) {
  * @param c 已通过管理员网页登录认证的请求
  */
 func (s *AuthService) revokeAllAdminSessions(c *gin.Context) {
-	s.adminSessionMu.Lock()
-	defer s.adminSessionMu.Unlock()
-	if err := s.store.RevokeAdminSessions(c.Request.Context(), ""); err != nil {
+	if err := s.revokeAdminSessions(c.Request.Context(), ""); err != nil {
 		RespondErrorMsg(c, 503, "authorization backend unavailable")
 		return
 	}
-	s.replaceAdminSession("", model.WebSession{})
 	c.SetCookie(refreshCookie, "", -1, "/refresh", "", false, true)
 	RespondJSON(c, 200, gin.H{})
 }

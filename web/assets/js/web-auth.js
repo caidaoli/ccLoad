@@ -35,6 +35,52 @@
   let refreshing;
 
   /**
+   * @brief 打开仅用于刷新协调的 IndexedDB 空库，并返回本次打开是否升级了版本。
+   * @param version 请求的库版本，省略时打开当前版本
+   * @return 数据库连接和版本升级标记
+   */
+  function openRefreshLock(version) {
+    return new Promise((resolve, reject) => {
+      const request = globalThis.indexedDB.open('ccload-refresh-lock', version);
+      let upgraded = false;
+      request.onupgradeneeded = () => { upgraded = true; };
+      request.onsuccess = () => resolve({ db: request.result, upgraded });
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  /**
+   * @brief 串行执行使用管理员刷新 Cookie 的操作。
+   * @param operate 获得跨标签页锁后执行的操作
+   * @return 操作结果；浏览器无法提供互斥时拒绝请求
+   * @note IndexedDB 只有在旧连接全部关闭后才能升级，持有升级后的连接直到操作结束。
+   */
+  async function withRefreshLock(operate) {
+    const locks = globalThis.navigator?.locks;
+    if (locks) return locks.request('ccload-refresh', operate);
+    if (!globalThis.indexedDB) throw new Error('Session refresh coordination unavailable');
+
+    for (;;) {
+      const { db: current } = await openRefreshLock();
+      const version = current.version + 1;
+      current.close();
+      let connection;
+      try {
+        connection = await openRefreshLock(version);
+      } catch (error) {
+        if (error.name === 'VersionError') continue;
+        throw error;
+      }
+      const { db, upgraded } = connection;
+      try {
+        if (upgraded) return await operate();
+      } finally {
+        db.close();
+      }
+    }
+  }
+
+  /**
    * @brief 合并并发续期，跨标签页获得锁后重新检查凭据，避免重复消费同一 Cookie。
    * @param storage 浏览器本地存储
    * @param previous 触发续期的访问凭据
@@ -54,9 +100,39 @@
       storeWebSession(storage, data);
       return data.token;
     };
-    const locks = globalThis.navigator?.locks;
-    refreshing = (locks ? locks.request('ccload-refresh', rotate) : rotate()).finally(() => { refreshing = null; });
+    refreshing = withRefreshLock(rotate).finally(() => { refreshing = null; });
     return refreshing;
+  }
+
+  /**
+   * @brief 吊销当前网页会话后清除本地登录状态；管理员登出和续期串行使用刷新 Cookie。
+   * @param storage 浏览器本地存储
+   * @return 登出完成；请求失败时拒绝并保留本地凭据供重试
+   * @note 无法获得跨标签页锁时仍允许发起一次登出。
+   */
+  async function logout(storage) {
+    let started = false;
+    const revoke = async () => {
+      started = true;
+      const token = storage.getItem(TOKEN_KEY);
+      if (token) {
+        const url = storage.getItem(REFRESH_KEY) ? '/refresh/logout' : '/logout';
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'X-CCLoad-Refresh': '1' }
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (storage.getItem(TOKEN_KEY) !== token) return;
+      }
+      clearWebSession(storage);
+    };
+    if (!storage.getItem(REFRESH_KEY)) return revoke();
+    try {
+      return await withRefreshLock(revoke);
+    } catch (error) {
+      if (started) throw error;
+      return revoke();
+    }
   }
 
   function getWebRole(storage) {
@@ -94,6 +170,7 @@
     EXPIRY_KEY,
     REFRESH_KEY,
     refreshSession,
+    logout,
     ROLE_KEY,
     buildLoginPayload,
     storeWebSession,

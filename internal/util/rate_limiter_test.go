@@ -70,6 +70,77 @@ func TestAllowAttempt_Lockout(t *testing.T) {
 }
 
 /**
+ * @brief 并发尝试只能占用剩余容量，归还预留后保留已计入的失败。
+ * @param t 测试上下文
+ */
+func TestReserveAttempt_PendingDoesNotLock(t *testing.T) {
+	limiter := NewLoginRateLimiter()
+	defer limiter.Stop()
+	const ip = "192.168.1.4"
+	for range 4 {
+		limiter.AllowAttempt(ip)
+	}
+
+	const concurrency = 10
+	results := make(chan func(bool), concurrency)
+	for range concurrency {
+		go func() {
+			results <- limiter.ReserveAttempt(ip)
+		}()
+	}
+	var reserved []func(bool)
+	for range concurrency {
+		if finish := <-results; finish != nil {
+			reserved = append(reserved, finish)
+		}
+	}
+	if len(reserved) != 1 {
+		t.Fatalf("reserved %d attempts with one slot left", len(reserved))
+	}
+	if seconds := limiter.GetLockoutTime(ip); seconds != 0 {
+		t.Fatalf("pending attempt triggered a %d-second lockout", seconds)
+	}
+
+	reserved[0](false)
+	if count := limiter.GetAttemptCount(ip); count != 4 {
+		t.Fatalf("got %d failures after releasing a reservation, want 4", count)
+	}
+	finish := limiter.ReserveAttempt(ip)
+	if finish == nil {
+		t.Fatal("released slot should be available")
+	}
+	finish(true)
+	if limiter.ReserveAttempt(ip) != nil || limiter.GetLockoutTime(ip) == 0 {
+		t.Fatal("five completed failures should trigger lockout on the next attempt")
+	}
+}
+
+/**
+ * @brief 成功登录和清理后，已开始验证的请求仍可计入后续失败。
+ * @param t 测试上下文
+ */
+func TestReserveAttempt_InFlightAfterSuccess(t *testing.T) {
+	limiter := NewLoginRateLimiter()
+	defer limiter.Stop()
+	const ip = "192.168.1.5"
+	limiter.AllowAttempt(ip)
+	finish := limiter.ReserveAttempt(ip)
+	if finish == nil {
+		t.Fatal("expected a reservation")
+	}
+
+	limiter.RecordSuccess(ip)
+	limiter.cleanup()
+	if count := limiter.GetAttemptCount(ip); count != 0 {
+		t.Fatalf("got %d failures after success, want 0", count)
+	}
+	finish(true)
+	if count := limiter.GetAttemptCount(ip); count != 1 {
+		t.Fatalf("got %d failures after an in-flight attempt failed, want 1", count)
+	}
+}
+
+/**
  * @brief 成功登录会清除尝试次数和锁定时间，并允许再次尝试。
  * @param t 测试上下文
  */

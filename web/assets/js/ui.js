@@ -832,27 +832,17 @@ window.WebAuth = window.WebAuth || {
     return iconThemeSystem();
   }
 
+  /**
+   * @brief 注销失败时保留登录状态，允许管理员重试。
+   */
   async function onLogout() {
     if (!(await showConfirm({ message: t('confirm.logout') }))) return;
-
-    // 先清理本地Token，避免后续请求触发token检查
-    const token = localStorage.getItem('ccload_token');
-    const refreshable = localStorage.getItem('ccload_refreshable');
-    window.WebAuth.clearWebSession(localStorage);
-
-    // 如果有token，尝试调用后端登出接口（使用普通fetch，不触发token检查）
-    if (token) {
-      try {
-        await fetch(refreshable ? '/refresh/logout' : '/logout', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}`, 'X-CCLoad-Refresh': '1' }
-        });
-      } catch (error) {
-        console.error('Logout error:', error);
-      }
+    try {
+      await window.WebAuth.logout(localStorage);
+    } catch {
+      window.showNotification(t('error.logoutFailed'), 'error');
+      return;
     }
-
-    // 跳转到登录页
     location.href = '/web/login.html';
   }
 

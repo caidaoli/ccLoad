@@ -82,26 +82,27 @@ func (s *AuthService) saveAdminTOTP(c *gin.Context, old string, state adminTOTP)
  * @brief 密码通过后要求动态口令或一次性恢复码，未完成验证不发会话。
  * @param c 登录请求
  * @param code 第二步提交的验证码，首次请求为空
- * @return 未启用或已通过为真，否则已返回挑战或错误
+ * @return 未启用或已通过为真，否则已响应挑战或错误
+ * @return 仅验证码错误时为真，挑战和存储错误不消耗失败预算
  */
-func (s *AuthService) verifyAdminTOTP(c *gin.Context, code string) bool {
+func (s *AuthService) verifyAdminTOTP(c *gin.Context, code string) (verified, invalidCode bool) {
 	state, old, ok := s.readAdminTOTP(c)
 	if !ok || old == "" {
-		return ok
+		return ok, false
 	}
 	if code == "" {
 		RespondJSON(c, 200, gin.H{"totpRequired": true})
-		return false
+		return false, false
 	}
 	if totp.Validate(code, state.Secret) {
-		return true
+		return true, false
 	}
 	if i := slices.Index(state.Recovery, model.HashToken(code)); i >= 0 {
 		state.Recovery = slices.Delete(state.Recovery, i, i+1)
-		return s.saveAdminTOTP(c, old, state)
+		return s.saveAdminTOTP(c, old, state), false
 	}
 	RespondErrorMsg(c, 401, "invalid verification code")
-	return false
+	return false, true
 }
 
 /**
