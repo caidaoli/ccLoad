@@ -28,11 +28,14 @@ type LoginRateLimiter struct {
 	stopOnce sync.Once
 }
 
-// attemptRecord 尝试记录
+/**
+ * @brief 同一限流键已计费的尝试与等待验证结果的请求。
+ */
 type attemptRecord struct {
-	count       int       // 失败次数
-	lastAttempt time.Time // 最后尝试时间
-	lockUntil   time.Time // 锁定截止时间
+	count       int       ///< 失败预算已使用次数
+	pending     int       ///< 仍在验证的请求数
+	lastAttempt time.Time ///< 最近一次计入预算的时间
+	lockUntil   time.Time ///< 锁定截止时间
 }
 
 // NewLoginRateLimiter 创建登录速率限制器
@@ -54,54 +57,102 @@ func NewLoginRateLimiter() *LoginRateLimiter {
 	return limiter
 }
 
-// AllowAttempt 检查是否允许尝试登录
-// 返回值：true=允许，false=拒绝（被锁定）
+/**
+ * @brief 检查并计入一次尝试；调用方可在认证成功时重置预算。
+ * @param ip 登录限流键
+ * @return 允许尝试为真，预算用尽时为假
+ * @note 并发安全。
+ */
 func (rl *LoginRateLimiter) AllowAttempt(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
 	now := rl.now()
-	record, exists := rl.attempts[ip]
-
-	// 首次尝试
-	if !exists {
-		rl.attempts[ip] = &attemptRecord{
-			count:       1,
-			lastAttempt: now,
-		}
-		return true
-	}
-
-	// 检查是否被锁定
-	if now.Before(record.lockUntil) {
+	record := rl.admitAttempt(ip, now)
+	if record == nil {
 		return false
 	}
+	record.count++
+	record.lastAttempt = now
+	return true
+}
 
-	// 重置计数（超过1小时）
+/**
+ * @brief 为正在验证的登录预留一次预算，按验证结果计入失败或归还。
+ * @param ip 登录限流键
+ * @return 完成回调，传入 true 计入失败，false 归还预留；预算用尽时返回 nil
+ * @note 并发安全。每次预留成功后必须调用一次完成回调。
+ */
+func (rl *LoginRateLimiter) ReserveAttempt(ip string) func(failed bool) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	record := rl.admitAttempt(ip, rl.now())
+	if record == nil {
+		return nil
+	}
+	record.pending++
+	return func(failed bool) {
+		rl.mu.Lock()
+		defer rl.mu.Unlock()
+
+		record.pending--
+		if failed {
+			record.count++
+			record.lastAttempt = rl.now()
+		} else if record.pending == 0 && record.count == 0 {
+			delete(rl.attempts, ip)
+		}
+	}
+}
+
+/**
+ * @brief 检查失败预算和预留总数；只有已耗尽的失败预算触发持续锁定。
+ * @param ip 登录限流键
+ * @param now 用于比较锁定和计数过期的当前时间
+ * @return 可用于记账的记录，当前不允许尝试时返回 nil
+ * @note 调用者必须持有写锁。
+ */
+func (rl *LoginRateLimiter) admitAttempt(ip string, now time.Time) *attemptRecord {
+	record := rl.attempts[ip]
+	if record == nil {
+		record = &attemptRecord{}
+		rl.attempts[ip] = record
+	}
+	if now.Before(record.lockUntil) {
+		return nil
+	}
 	if now.Sub(record.lastAttempt) > rl.resetInterval {
 		record.count = 0
 	}
 
-	// 增加尝试次数
-	record.count++
-	record.lastAttempt = now
-
-	// 超过最大次数，锁定
-	if record.count > rl.maxAttempts {
+	if record.count >= rl.maxAttempts {
+		record.count++
+		record.lastAttempt = now
 		record.lockUntil = now.Add(rl.lockoutDuration)
-		return false
+		return nil
+	}
+	if record.count+record.pending >= rl.maxAttempts {
+		return nil
 	}
 
-	return true
+	return record
 }
 
-// RecordSuccess 记录成功登录（重置计数）
+/**
+ * @brief 成功登录后重置失败预算和锁定时间，继续限制已开始的验证。
+ * @param ip 登录限流键
+ * @note 并发安全。
+ */
 func (rl *LoginRateLimiter) RecordSuccess(ip string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	// 成功登录后，清除该IP的尝试记录
-	delete(rl.attempts, ip)
+	if record := rl.attempts[ip]; record != nil && record.pending > 0 {
+		*record = attemptRecord{pending: record.pending}
+	} else {
+		delete(rl.attempts, ip)
+	}
 }
 
 // GetLockoutTime 获取锁定剩余时间（秒）
@@ -162,7 +213,10 @@ func (rl *LoginRateLimiter) cleanupLoop() {
 	}
 }
 
-// cleanup 清理过期记录
+/**
+ * @brief 清理已过期且没有正在验证请求的记录。
+ * @note 并发安全。
+ */
 func (rl *LoginRateLimiter) cleanup() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -171,10 +225,7 @@ func (rl *LoginRateLimiter) cleanup() {
 	toDelete := make([]string, 0)
 
 	for ip, record := range rl.attempts {
-		// 清理条件：
-		// 1. 超过重置间隔且未被锁定
-		// 2. 锁定已过期且超过重置间隔
-		if now.Sub(record.lastAttempt) > rl.resetInterval && now.After(record.lockUntil) {
+		if record.pending == 0 && now.Sub(record.lastAttempt) > rl.resetInterval && now.After(record.lockUntil) {
 			toDelete = append(toDelete, ip)
 		}
 	}

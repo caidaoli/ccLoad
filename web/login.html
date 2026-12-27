@@ -78,6 +78,11 @@
             </div>
           </div>
 
+          <div id="totp-group" class="form-group hidden">
+            <label for="totp-code" class="form-label" data-i18n="totp.code">6 位验证码或恢复码</label>
+            <input id="totp-code" class="form-input" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" />
+          </div>
+
           <div id="api-token-credential-group" class="form-group hidden">
             <label for="api-token" class="form-label">
               <svg class="label-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -111,7 +116,7 @@
           </svg>
           <div class="notice-text">
             <div class="notice-title" data-i18n="login.securityTitle">安全保护</div>
-            <div class="notice-desc" data-i18n="login.securityDesc">您的登录会话将在24小时后自动过期</div>
+            <div class="notice-desc" data-i18n="login.securityDesc">管理员会话自动续期，最长 30 天；API Token 网页会话有效期为 24 小时。</div>
           </div>
         </div>
       </div>

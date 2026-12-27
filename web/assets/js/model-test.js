@@ -4402,7 +4402,6 @@ async function sendChatMessage() {
   let hasError = false;
 
   try {
-    const token = localStorage.getItem('ccload_token');
     const chatStreamEnabled = document.getElementById('chatStreamEnabled')?.checked !== false;
     const chatThinkingEffort = getChatThinkingEffort();
     const chatBuiltinSearch = isChatBuiltinSearchEnabled();
@@ -4421,11 +4420,10 @@ async function sendChatMessage() {
     const requestPayload = advancedAPI && typeof advancedAPI.buildChatRequestPayload === 'function'
       ? advancedAPI.buildChatRequestPayload(basePayload, apiMessages, chatAdvancedOptions)
       : { ...basePayload, messages: apiMessages };
-    const resp = await fetch(`/admin/channels/${chatChannel.id}/chat`, {
+    const resp = await fetchWithAuth(`/admin/channels/${chatChannel.id}/chat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(requestPayload),
       signal: abortController.signal,

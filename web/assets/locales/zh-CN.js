@@ -102,7 +102,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'login.passwordPlaceholder': '请输入管理密码',
   'login.loginButton': '登录系统',
   'login.securityTitle': '安全保护',
-  'login.securityDesc': '您的登录会话将在24小时后自动过期',
+  'login.securityDesc': '管理员会话自动续期，最长 30 天；API Token 网页会话有效期为 24 小时。',
   'login.featuresTitle': '系统特性',
   'login.feature1Title': '智能路由',
   'login.feature1Desc': '基于负载均衡的智能请求分发',
@@ -1863,6 +1863,16 @@ window.I18N_LOCALES['zh-CN'] = {
   'settings.features.reasoningAuto': '由判断模型按请求内容自动选择思考等级',
   'settings.features.privacyRedaction': '发往上游前替换敏感文本，回复返回后还原',
   'settings.features.multimodalFallback': '含图片、文件的请求自动改用回退模型',
+  'totp.title': '两步验证',
+  'totp.hint': '使用验证器应用保护管理员登录。',
+  'totp.code': '6 位验证码或恢复码',
+  'totp.prompt': '请输入 6 位验证码或恢复码。',
+  'totp.scan': '请用验证器应用扫码，并在 5 分钟内输入 6 位验证码。',
+  'totp.save': '请妥善保存这些仅显示一次的恢复码，每个码只能使用一次。',
+  'totp.invalid': '验证码无效或已过期。',
+  'settings.sessions.title': '管理员会话',
+  'settings.sessions.revoke': '吊销全部会话',
+  'settings.sessions.confirm': '所有管理员网页会话（包括当前会话）都将退出，是否继续？',
   'settings.features.customPricing': '覆盖系统默认的模型 Token 价格',
   'settings.savebar.dirty': '{count} 项未保存的更改',
   'settings.savebar.clean': '没有未保存的更改',
@@ -1899,6 +1909,7 @@ window.I18N_LOCALES['zh-CN'] = {
   // 确认对话框
   // ============================================================
   'confirm.logout': '确定要注销吗？',
+  'error.logoutFailed': '未能确认会话已注销，请重试。',
 
   // ============================================================
   // 错误消息

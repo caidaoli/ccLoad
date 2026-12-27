@@ -77,6 +77,15 @@
                   <span id="model-custom-pricing-summary" class="settings-feature-summary"></span>
                 </button>
                 <input type="hidden" id="model_custom_pricing" value="{}">
+                <section class="settings-feature-card" data-key="totp">
+                  <span class="settings-feature-name" data-i18n="totp.title">两步验证</span>
+                  <span class="settings-feature-desc" data-i18n="totp.hint">使用验证器应用保护管理员登录。</span>
+                  <button type="button" class="btn btn-secondary btn-sm" id="totp-toggle" disabled></button>
+                </section>
+                <section class="settings-feature-card" data-key="admin_sessions">
+                  <span class="settings-feature-name" data-i18n="settings.sessions.title">管理员会话</span>
+                  <button type="button" class="btn btn-danger btn-sm" id="revoke-sessions" data-i18n="settings.sessions.revoke">吊销全部会话</button>
+                </section>
               </div>
               <div id="privacyRedactionWarnings" class="privacy-redaction-warnings settings-privacy-warnings" role="status" hidden></div>
             </section>
@@ -91,6 +100,21 @@
       </div>
     </main>
   </div>
+
+  <dialog id="totp-dialog" class="app-confirm-dialog" aria-labelledby="totp-title">
+    <form id="totp-form">
+      <h2 id="totp-title" class="modal-title" data-i18n="totp.title">两步验证</h2>
+      <p id="totp-help" class="app-confirm-message"></p>
+      <img id="totp-qr" width="240" height="240" alt="TOTP QR" hidden>
+      <pre id="totp-recovery" hidden></pre>
+      <input id="totp-code" type="text" class="form-input" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" aria-labelledby="totp-help" required>
+      <p id="totp-error" class="app-confirm-detail" role="alert"></p>
+      <div class="confirm-actions">
+        <button id="totp-close" type="button" class="btn btn-secondary" data-i18n="common.close">关闭</button>
+        <button id="totp-confirm" type="submit" class="btn btn-primary" data-i18n="common.confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- 全局冷却探测规则 -->
   <div id="customRulesModal" class="modal" role="dialog" aria-modal="true"

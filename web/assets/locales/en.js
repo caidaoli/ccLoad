@@ -102,7 +102,7 @@ window.I18N_LOCALES['en'] = {
   'login.passwordPlaceholder': 'Enter admin password',
   'login.loginButton': 'Login',
   'login.securityTitle': 'Security Protection',
-  'login.securityDesc': 'Your session will expire after 24 hours',
+  'login.securityDesc': 'Admin sessions renew automatically for up to 30 days; API token web sessions last 24 hours.',
   'login.featuresTitle': 'Features',
   'login.feature1Title': 'Smart Routing',
   'login.feature1Desc': 'Load-balanced intelligent request distribution',
@@ -1863,6 +1863,16 @@ window.I18N_LOCALES['en'] = {
   'settings.features.reasoningAuto': 'A judge model picks the reasoning effort for each request',
   'settings.features.privacyRedaction': 'Replace sensitive text before it reaches upstream and restore it in replies',
   'settings.features.multimodalFallback': 'Route requests with images or files to a fallback model',
+  'totp.title': 'Two-step verification',
+  'totp.hint': 'Protect admin sign-in with an authenticator app.',
+  'totp.code': '6-digit code or recovery code',
+  'totp.prompt': 'Enter a 6-digit code or a recovery code.',
+  'totp.scan': 'Scan with your authenticator app and enter the 6-digit code within 5 minutes.',
+  'totp.save': 'Save these single-use recovery codes now; they will not be shown again.',
+  'totp.invalid': 'The code is invalid or expired.',
+  'settings.sessions.title': 'Admin sessions',
+  'settings.sessions.revoke': 'Revoke all sessions',
+  'settings.sessions.confirm': 'Sign out all admin web sessions, including this one?',
   'settings.features.customPricing': 'Override the default model token prices',
   'settings.savebar.dirty': '{count} unsaved change(s)',
   'settings.savebar.clean': 'No unsaved changes',
@@ -1899,6 +1909,7 @@ window.I18N_LOCALES['en'] = {
   // Confirmation Dialogs
   // ============================================================
   'confirm.logout': 'Are you sure you want to logout?',
+  'error.logoutFailed': 'Could not confirm sign-out. Please try again.',
 
   // ============================================================
   // Error Messages

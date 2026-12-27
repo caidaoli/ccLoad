@@ -318,6 +318,26 @@ type Store interface {
 	FillAuthTokenRPMStats(ctx context.Context, stats map[int64]*model.AuthTokenRangeStats, startTime, endTime time.Time, isToday bool) error
 
 	// === Web Session Management ===
+	/**
+	 * @brief 首次签发或原子轮换管理员会话；复用时提交整族删除
+	 * @param ctx 数据库操作上下文
+	 * @param previous 旧刷新摘要，首次签发为空
+	 * @param access 新访问摘要
+	 * @param refresh 新刷新摘要
+	 * @param accessUntil 访问期限
+	 * @param refreshUntil 首次签发时的整族期限
+	 * @return 新会话，拒绝时仅复用场景返回族标识
+	 * @return 事务失败时返回数据库错误
+	 */
+	RotateAdminSession(ctx context.Context, previous, access, refresh string, accessUntil, refreshUntil time.Time) (model.WebSession, error)
+	/**
+	 * @brief 删除管理员访问、刷新和已消费记录
+	 * @param ctx 数据库操作上下文
+	 * @param family 会话族，空值表示全部管理员会话
+	 * @return 已吊销的管理员会话族，供授权流程取消在途操作
+	 * @return 删除失败时返回数据库错误
+	 */
+	RevokeAdminSessions(ctx context.Context, family string) ([]string, error)
 	CreateWebSession(ctx context.Context, token string, session model.WebSession) error
 	GetWebSession(ctx context.Context, token string) (model.WebSession, bool, error)
 	DeleteWebSession(ctx context.Context, token string) error
@@ -328,6 +348,16 @@ type Store interface {
 	// === System Settings ===
 	GetSetting(ctx context.Context, key string) (*model.SystemSetting, error)
 	ListAllSettings(ctx context.Context) ([]*model.SystemSetting, error)
+	/**
+	 * @brief 仅当设置仍为读到的旧值时更新，防止恢复码并发重复消费。
+	 * @param ctx 数据库操作上下文
+	 * @param key 内部设置名
+	 * @param old 预期旧值
+	 * @param value 新值
+	 * @return 更新成功为真，设置已变化或不存在为假
+	 * @return 更新或读取影响行数失败时返回数据库错误
+	 */
+	CompareAndSwapSetting(ctx context.Context, key, old, value string) (bool, error)
 	UpdateSetting(ctx context.Context, key, value string) error
 	BatchUpdateSettings(ctx context.Context, updates map[string]string) error
 

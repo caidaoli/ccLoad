@@ -9872,6 +9872,24 @@ body.web-hide-channels .chart-card--channel {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
+#totp-dialog [hidden] {
+  display: none;
+}
+
+#totp-qr {
+  max-width: 100%;
+  height: auto;
+  padding: 14px;
+  margin: var(--space-3) auto;
+  background: white;
+}
+
+#totp-recovery {
+  margin-top: var(--space-3);
+  line-height: 1.7;
+  user-select: all;
+}
+
 .settings-feature-card:hover,
 .settings-feature-card:focus-visible {
   border-color: var(--primary-400);

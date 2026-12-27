@@ -227,7 +227,8 @@ AICode 渠道可以选择 Gemini 家族名，让 ccLoad 按请求的 `thinkingLe
 Token 认证系统：
 
 **认证方式**：
-- **Web界面**：可用管理员密码或 API Token 登录，获取 24 小时有效的 Web 会话令牌
+- **Web界面**：管理员访问令牌有效期为 1 小时，从登录起最长可自动续期 30 天。从不支持续期的版本升级后，管理员需重新登录一次。修改 `CCLOAD_PASS` 后重启或在设置页吊销全部会话即可让所有管理员退出。API Token 网页会话有效期为 24 小时。
+- **两步验证**：默认关闭，在设置页扫码并验码启用，保存仅显示一次的恢复码；收到 `totpRequired` 后，向 `/login` 重新提交密码和 `code`（6 位动态码或一次性恢复码）。
 - **API端点**：支持 `Authorization: Bearer <token>` 头认证
 
 **核心特性**：
@@ -246,16 +247,15 @@ curl -X POST http://localhost:8080/login \
 
 # 响应示例：
 # {
-#   "status": "success",
-#   "token": "abc123...",  # 64字符十六进制Token
-#   "expiresIn": 86400     # 24小时（秒）
+#   "success": true,
+#   "data": {"token": "abc123...", "expiresIn": 3600, "refreshable": true, "role": "admin"}
 # }
 
 # 2. 使用Token访问管理API
 curl http://localhost:8080/admin/channels \
   -H "Authorization: Bearer <your_token>"
 
-# 3. 登出（可选，Token会在24小时后自动过期）
+# 3. 登出并吊销会话族
 curl -X POST http://localhost:8080/logout \
   -H "Authorization: Bearer <your_token>"
 ```

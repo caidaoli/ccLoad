@@ -1,7 +1,64 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { runInNewContext } = require('node:vm');
 
 const WebAuth = require('./web-auth.js');
+
+function loadWebAuth(globals) {
+  const window = {};
+  runInNewContext(readFileSync(require.resolve('./web-auth.js'), 'utf8'), { window, ...globals });
+  return window.WebAuth;
+}
+
+// IDB open requests run in order. Upgrades wait for earlier connections to close.
+function sharedIndexedDB() {
+  const pending = [];
+  const connections = new Set();
+  let scheduled = false;
+  let version = 0;
+
+  function schedule() {
+    if (scheduled || pending.length === 0) return;
+    scheduled = true;
+    setImmediate(() => {
+      scheduled = false;
+      const { requestedVersion, request } = pending[0];
+      const nextVersion = requestedVersion ?? (version || 1);
+      if (nextVersion > version && connections.size) return;
+      pending.shift();
+      if (nextVersion < version) {
+        request.error = new DOMException('Outdated database version', 'VersionError');
+        request.onerror();
+      } else {
+        const db = {
+          version: nextVersion,
+          close() {
+            connections.delete(db);
+            schedule();
+          }
+        };
+        connections.add(db);
+        request.result = db;
+        if (nextVersion > version) {
+          version = nextVersion;
+          request.onupgradeneeded();
+        }
+        request.onsuccess();
+      }
+      schedule();
+    });
+  }
+
+  return {
+    open(_name, requestedVersion) {
+      const request = {};
+      pending.push({ requestedVersion, request });
+      schedule();
+      return request;
+    }
+  };
+}
 
 function memoryStorage() {
   const values = new Map();
@@ -186,4 +243,189 @@ test('hidden-channel requests discard stale and manually supplied channel filter
   assert.equal(visible.get('channel_id'), '7');
   assert.equal(visible.get('channel_name'), 'private-exact');
   assert.equal(visible.get('channel_name_like'), 'private');
+});
+
+test('admin login waits for the second factor before storing the session', async () => {
+  const storage = memoryStorage();
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      classList: { add() {}, remove() {}, toggle() {} }, dataset: {}, style: {},
+      focus() {}, addEventListener(name, handler) { this[name] = handler; }
+    });
+    return elements.get(id);
+  };
+  const requests = [];
+  const context = {
+    window: { WebAuth, location: { search: '' }, t: key => key },
+    document: { getElementById: element, querySelectorAll: () => [], addEventListener() {} },
+    localStorage: storage, URLSearchParams, setTimeout() {},
+    fetchAPI: async (_, { body }) => {
+      requests.push(JSON.parse(body));
+      return { success: true, data: requests.length === 1 ? { totpRequired: true } :
+        { token: 'access', expiresIn: 86400 } };
+    }
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('./login.js'), 'utf8'), context);
+  const submit = () => element('login-form').submit({ preventDefault() {} });
+  element('password').value = 'secret';
+  await submit();
+  assert.equal(element('totp-code').required, true);
+  assert.deepEqual(storage.keys(), []);
+  element('totp-code').value = '012345';
+  await submit();
+  assert.deepEqual(requests[1], { mode: 'admin', password: 'secret', code: '012345' });
+  assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'access');
+  assert.equal(element('totp-code').value, '');
+});
+
+test('concurrent refreshes rotate once and late 401s use the new access token', async (t) => {
+  t.mock.method(Date, 'now', () => 1_700_000_000_000);
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const fetch = t.mock.fn(async (url, options) => {
+    assert.equal(url, '/refresh');
+    assert.equal(options.headers['X-CCLoad-Refresh'], '1');
+    return { ok: true, json: async () => ({ data: { token: 'new', expiresIn: 3600, refreshable: true } }) };
+  });
+  const tab = loadWebAuth({ navigator: { locks: { request: (_, operate) => operate() } }, fetch, Date });
+  const rotate = () => tab.refreshSession(storage, 'old');
+  assert.deepEqual(await Promise.all([rotate(), rotate()]), ['new', 'new']);
+  assert.equal(Number(storage.getItem('ccload_token_expiry')), Date.now() + 3_600_000);
+  assert.equal(await rotate(), 'new');
+  assert.equal(fetch.mock.callCount(), 1);
+  WebAuth.clearWebSession(storage);
+  assert.equal(await rotate(), null);
+});
+
+test('tabs without Web Locks share one refresh request', { timeout: 2000 }, async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const indexedDB = sharedIndexedDB();
+  const fetch = t.mock.fn(async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    return { ok: true, json: async () => ({ data: { token: 'new', expiresIn: 3600, refreshable: true } }) };
+  });
+  const first = loadWebAuth({ indexedDB, fetch });
+  const second = loadWebAuth({ indexedDB, fetch });
+
+  assert.deepEqual(await Promise.all([
+    first.refreshSession(storage, 'old'),
+    second.refreshSession(storage, 'old')
+  ]), ['new', 'new']);
+  assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'new');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('a failed refresh releases the IndexedDB lock for another tab', { timeout: 2000 }, async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const indexedDB = sharedIndexedDB();
+  const first = loadWebAuth({ indexedDB, fetch: async () => ({ ok: false, status: 503 }) });
+  const fetch = t.mock.fn(async () => ({
+    ok: true, json: async () => ({ data: { token: 'new', expiresIn: 3600, refreshable: true } })
+  }));
+  const second = loadWebAuth({ indexedDB, fetch });
+
+  await assert.rejects(first.refreshSession(storage, 'old'), { message: 'HTTP 503' });
+  assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'old');
+  assert.equal(await second.refreshSession(storage, 'old'), 'new');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('a tab without either cross-tab lock cannot send a refresh request', async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const fetch = t.mock.fn();
+  const tab = loadWebAuth({ fetch });
+
+  await assert.rejects(tab.refreshSession(storage, 'old'), { message: 'Session refresh coordination unavailable' });
+  assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'old');
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('API Token logout revokes the access token and clears the local session', async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'api-session', expiresIn: 3600, role: 'api_token' });
+  const fetch = t.mock.fn(async (url, options) => {
+    assert.equal(url, '/logout');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer api-session');
+    assert.equal(options.headers['X-CCLoad-Refresh'], '1');
+    return { ok: true };
+  });
+
+  await loadWebAuth({ fetch }).logout(storage);
+  assert.deepEqual(storage.keys(), []);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('administrator logout in another tab waits for refresh and revokes the new access token', { timeout: 2000 }, async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'old', expiresIn: 1, refreshable: true });
+  const indexedDB = sharedIndexedDB();
+  const started = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const refresher = loadWebAuth({ indexedDB, fetch: () => {
+    started.resolve();
+    return response.promise;
+  } });
+  const fetch = t.mock.fn(async (url, options) => {
+    assert.equal(url, '/refresh/logout');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer new');
+    assert.equal(options.headers['X-CCLoad-Refresh'], '1');
+    return { ok: true };
+  });
+  const other = loadWebAuth({ indexedDB, fetch });
+
+  const refreshing = refresher.refreshSession(storage, 'old');
+  await started.promise;
+  const loggingOut = other.logout(storage);
+  response.resolve({ ok: true, json: async () => ({ data: { token: 'new', expiresIn: 3600, refreshable: true } }) });
+  await Promise.all([refreshing, loggingOut]);
+  assert.deepEqual(storage.keys(), []);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('administrator logout still revokes the session when the lock is unavailable', async (t) => {
+  const unavailable = {
+    'without either lock API': {},
+    'when a Web Lock cannot be acquired': { navigator: { locks: { request: async () => { throw new Error('Lock denied'); } } } },
+    'when IndexedDB cannot be opened': { indexedDB: { open() { throw new Error('Storage denied'); } } }
+  };
+  for (const [name, globals] of Object.entries(unavailable)) {
+    await t.test(name, async (t) => {
+      const storage = memoryStorage();
+      WebAuth.storeWebSession(storage, { token: 'admin-session', expiresIn: 3600, refreshable: true });
+      const fetch = t.mock.fn(async (url, options) => {
+        assert.equal(url, '/refresh/logout');
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers.Authorization, 'Bearer admin-session');
+        assert.equal(options.headers['X-CCLoad-Refresh'], '1');
+        return { ok: true };
+      });
+
+      await loadWebAuth({ ...globals, fetch }).logout(storage);
+      assert.deepEqual(storage.keys(), []);
+      assert.equal(fetch.mock.callCount(), 1);
+    });
+  }
+});
+
+test('failed administrator logout makes one request and retains the local session for retry', { timeout: 2000 }, async (t) => {
+  const storage = memoryStorage();
+  WebAuth.storeWebSession(storage, { token: 'admin-session', expiresIn: 3600, refreshable: true });
+  let response = { ok: false, status: 503 };
+  const fetch = t.mock.fn(async () => response);
+  const tab = loadWebAuth({ indexedDB: sharedIndexedDB(), fetch });
+
+  await assert.rejects(tab.logout(storage), { message: 'HTTP 503' });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(storage.getItem(WebAuth.TOKEN_KEY), 'admin-session');
+  assert.equal(storage.getItem(WebAuth.REFRESH_KEY), '1');
+  response = { ok: true };
+  await tab.logout(storage);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(storage.keys(), []);
 });

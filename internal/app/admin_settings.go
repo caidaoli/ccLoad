@@ -55,6 +55,8 @@ var internalSettingKeys = map[string]bool{
 	"TypeSafe_enabled":                     true,
 	"TypeSafe_api_key":                     true,
 	config.PrivacyPlaceholderKeySettingKey: true,
+	config.AdminTOTPSettingKey:             true,
+	config.AdminPasswordHashSettingKey:     true,
 }
 
 func isHiddenSetting(key string) bool {
