@@ -269,7 +269,7 @@ Codex OAuth 渠道出现“自动续期已失效，请重新授权”时，请�
 
 备份和恢复必须保留完整权威数据库中的凭据及刷新记录。混合存储模式下，启用后的刷新记录只写入本地 SQLite，必须与主库一并备份；本地库丢失后，恢复的凭据会重新申领一次刷新，极端情况下可能触发上游的重放检测。
 
-通过 Web 界面 `/web/channels.html` 或 API 管理渠道。下文的管理接口示例使用 Admin API Key（需 v5.4.6 或更高版本），在设置页生成，权限说明见 [Token 认证系统](configuration.zh-CN.md#token-认证系统)：
+通过 Web 界面 `/web/channels.html` 或 API 管理渠道。下文的管理接口示例使用 Admin API Key（需 v5.5.0 或更高版本），在设置页生成，权限说明见 [Token 认证系统](configuration.zh-CN.md#token-认证系统)：
 
 ```bash
 # 添加渠道，并逐 URL 声明协议能力

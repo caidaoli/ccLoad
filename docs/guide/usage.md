@@ -267,7 +267,7 @@ If a Codex OAuth channel reports that automatic renewal has failed, reauthorize 
 
 Back up and restore the complete authoritative database, including credentials and refresh records. In hybrid storage mode, refresh records are written only to the local SQLite database after it is enabled, so back up both. If the local database is lost, restored credentials claim a refresh once, which may in rare cases trigger the provider's replay detection.
 
-Manage channels via Web interface `/web/channels.html` or API. The admin API examples below use an Admin API Key (v5.4.6 or later), generated in Settings; see [Token Authentication System](configuration.md#token-authentication-system) for its permissions:
+Manage channels via Web interface `/web/channels.html` or API. The admin API examples below use an Admin API Key (v5.5.0 or later), generated in Settings; see [Token Authentication System](configuration.md#token-authentication-system) for its permissions:
 
 ```bash
 # Add a channel with per-URL protocol capabilities
