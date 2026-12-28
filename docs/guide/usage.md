@@ -267,12 +267,12 @@ If a Codex OAuth channel reports that automatic renewal has failed, reauthorize 
 
 Back up and restore the complete authoritative database, including credentials and refresh records. In hybrid storage mode, refresh records are written only to the local SQLite database after it is enabled, so back up both. If the local database is lost, restored credentials claim a refresh once, which may in rare cases trigger the provider's replay detection.
 
-Manage channels via Web interface `/web/channels.html` or API:
+Manage channels via Web interface `/web/channels.html` or API. The admin API examples below use an Admin API Key (v5.4.6 or later), generated in Settings; see [Token Authentication System](configuration.md#token-authentication-system) for its permissions:
 
 ```bash
 # Add a channel with per-URL protocol capabilities
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Claude-API",
@@ -295,7 +295,7 @@ curl -X POST http://localhost:8080/admin/channels \
 ```bash
 # Add a channel using the OpenAI wire protocol
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "OpenAI-Compatible",
@@ -386,11 +386,11 @@ API-key channels can optionally bind an upstream management account for balance 
 ```bash
 # Refresh balance
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/balance \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 
 # Manual check-in
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/checkin \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 ```
 
 > **CSV round-trip**: Export includes `management_daily_checkin_enabled` and `management_daily_checkin_time` columns; import can update check-in settings without touching credentials. The `oauth_credential` column carries both OAuth credentials and management envelopes for cross-instance migration.
@@ -444,7 +444,7 @@ Supports CSV format for channel config import/export:
 ```bash
 # Web interface: Visit /web/channels.html, click "Export CSV" button
 # API call:
-curl -H "Authorization: Bearer your_token" \
+curl -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/export > channels.csv
 ```
 
@@ -452,7 +452,7 @@ curl -H "Authorization: Bearer your_token" \
 ```bash
 # Web interface: Visit /web/channels.html, click "Import CSV" button
 # API call:
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   -F "file=@channels.csv" \
   http://localhost:8080/admin/channels/import
 ```

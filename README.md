@@ -275,6 +275,7 @@ Setup: [Usage Guide](docs/guide/usage.md#dynamic-reasoning-effort).
 - **Cost accounting**: OpenAI `service_tier` multipliers, tiered long-context pricing, cache-token discounts, and image-generation tool billing.
 - **OAuth quota cost**: Per-credential weekly and monthly standard cost aligned with upstream quota windows.
 - **Read-only token login**: After an administrator enables `api_token_login_enabled` (off by default; restart required after saving), an API token can sign in to the web console and see its own usage. Channel information stays hidden unless `api_token_show_channels` is enabled.
+- **Admin security** (v5.4.6 or later): Optional two-step verification with recovery codes, per-session revocation, and a rotatable Admin API Key for scripts.
 - **Privacy masking**: Keys, passwords, personal data and custom word lists or rules are replaced with placeholders before the upstream sees them, and restored in HTTP, SSE and Responses WebSocket replies. Mappings are isolated per caller token and kept in memory only.
 
 ### Observability

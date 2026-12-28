@@ -617,7 +617,7 @@ supports_websockets = true</code></pre>
       <div class="www-container">
         <div class="www-section-header">
           <h2 data-i18n-html="www.usage.api.title">Channel Management API</h2>
-          <p data-i18n-html="www.usage.api.desc">The web UI is best for daily operations; bulk import, automation and migration can call the admin API directly.</p>
+          <p data-i18n-html="www.usage.api.desc">The web UI is best for daily operations; bulk import, automation and migration can call the admin API directly. Generate an Admin API Key in Settings (v5.4.6 or later) and send it as <code>X-Admin-API-Key</code>. It can export channel credentials and change settings, so protect it like the admin password.</p>
         </div>
 
         <div class="www-doc-grid">
@@ -630,7 +630,7 @@ supports_websockets = true</code></pre>
               </div>
               <div class="www-code-content">
                 <pre><code>curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer admin_session_or_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Claude-API",
@@ -658,10 +658,10 @@ supports_websockets = true</code></pre>
                 <button class="www-code-copy" data-i18n="www.common.copy">Copy</button>
               </div>
               <div class="www-code-content">
-                <pre><code>curl -H "Authorization: Bearer your_token" \
+                <pre><code>curl -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/export > channels.csv
 
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   -F "file=@channels.csv" \
   http://localhost:8080/admin/channels/import</code></pre>
               </div>
@@ -678,10 +678,10 @@ curl -X POST -H "Authorization: Bearer your_token" \
               </div>
               <div class="www-code-content">
                 <pre><code><span data-i18n-html="www.usage.api.code.manual"># Manual check-in and balance refresh</span>
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/42/management-account/checkin
 
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/42/management-account/balance
 
 <span data-i18n-html="www.usage.api.code.csv"># CSV carries management_daily_checkin_enabled and

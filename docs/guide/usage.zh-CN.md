@@ -269,14 +269,12 @@ Codex OAuth 渠道出现“自动续期已失效，请重新授权”时，请�
 
 备份和恢复必须保留完整权威数据库中的凭据及刷新记录。混合存储模式下，启用后的刷新记录只写入本地 SQLite，必须与主库一并备份；本地库丢失后，恢复的凭据会重新申领一次刷新，极端情况下可能触发上游的重放检测。
 
-渠道可通过 Web 界面或 Admin API 管理：
-
-通过 Web 界面 `/web/channels.html` 或 API 管理渠道：
+通过 Web 界面 `/web/channels.html` 或 API 管理渠道。下文的管理接口示例使用 Admin API Key（需 v5.4.6 或更高版本），在设置页生成，权限说明见 [Token 认证系统](configuration.zh-CN.md#token-认证系统)：
 
 ```bash
 # 添加渠道，并逐 URL 声明协议能力
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Claude-API",
@@ -299,7 +297,7 @@ curl -X POST http://localhost:8080/admin/channels \
 ```bash
 # 添加使用 OpenAI 线协议的渠道
 curl -X POST http://localhost:8080/admin/channels \
-  -H "Authorization: Bearer your_admin_token" \
+  -H "X-Admin-API-Key: your_admin_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "OpenAI-Compatible",
@@ -388,11 +386,11 @@ API Key 渠道可以选择绑定上游管理账户，用于余额查询和每日
 ```bash
 # 刷新余额
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/balance \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 
 # 手动签到
 curl -X POST http://localhost:8080/admin/channels/:id/management-account/checkin \
-  -H "Authorization: Bearer your_admin_token"
+  -H "X-Admin-API-Key: your_admin_api_key"
 ```
 
 > **CSV 往返**：导出包含 `management_daily_checkin_enabled` 和 `management_daily_checkin_time` 列；导入可以只更新签到设置而不影响凭据。`oauth_credential` 列同时承载 OAuth 凭据和管理封套，可用于跨实例迁移。
@@ -446,7 +444,7 @@ curl -X POST http://localhost:8080/admin/channels/:id/management-account/checkin
 ```bash
 # Web界面: 访问 /web/channels.html，点击"导出CSV"按钮
 # API调用:
-curl -H "Authorization: Bearer your_token" \
+curl -H "X-Admin-API-Key: your_admin_api_key" \
   http://localhost:8080/admin/channels/export > channels.csv
 ```
 
@@ -454,7 +452,7 @@ curl -H "Authorization: Bearer your_token" \
 ```bash
 # Web界面: 访问 /web/channels.html，点击"导入CSV"按钮
 # API调用:
-curl -X POST -H "Authorization: Bearer your_token" \
+curl -X POST -H "X-Admin-API-Key: your_admin_api_key" \
   -F "file=@channels.csv" \
   http://localhost:8080/admin/channels/import
 ```
