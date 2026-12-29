@@ -1,10 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"math"
 	"net/http"
@@ -183,7 +187,7 @@ func TestReasoningDecisionSystemOneFixtures(t *testing.T) {
 			}))
 			ids := env.scenarioChannels(t, []testChannel{{name: "judge", models: tc.modelName, apiKey: "judge-key", authType: model.AuthTypeSystemOne}}, map[int]string{0: upstream.URL})
 			env.server.reasoningAuto.Store(&model.ReasoningAutoConfig{Enabled: true, DecisionModel: tc.modelName, BusinessModels: []string{"gpt-5.6"}, TimeoutMS: 1000})
-			result, err := env.server.executeReasoningDecision(t.Context(), "task data "+tc.name, levels)
+			result, err := env.server.executeReasoningDecision(t.Context(), reasoningProjection{text: "task data " + tc.name}, levels)
 			if (err == nil) != tc.valid {
 				t.Fatalf("decision=%+v, error=%v", result, err)
 			}
@@ -265,7 +269,7 @@ func TestReasoningDecisionDebugLog(t *testing.T) {
 				_, _ = io.WriteString(w, answer)
 			})
 			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.TimeoutMS = 200 })
-			_, _ = env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+			_, _ = env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 			entry := waitForDecisionLog(t, env)
 			var debug *model.DebugLogEntry
 			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -312,7 +316,7 @@ func TestReasoningDecisionTimeoutCancellationAndCapacity(t *testing.T) {
 	})
 	editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.TimeoutMS = 100 })
 	start := time.Now()
-	result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+	result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 	if err == nil || result.reason != "timeout" || time.Since(start) > time.Second {
 		t.Fatalf("timeout result=%+v, error=%v", result, err)
 	}
@@ -321,7 +325,7 @@ func TestReasoningDecisionTimeoutCancellationAndCapacity(t *testing.T) {
 	}
 	start = time.Now()
 	// A distinct transcript keeps this call from joining the timed-out flight before singleflight drops its key.
-	result, err = env.server.executeReasoningDecision(context.Background(), "capacity task", reasoningDefaultLevels)
+	result, err = env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "capacity task"}, reasoningDefaultLevels)
 	if err == nil || result.reason != "queue_full" || time.Since(start) > 100*time.Millisecond {
 		t.Fatalf("capacity result=%+v, error=%v", result, err)
 	}
@@ -331,7 +335,7 @@ func TestReasoningDecisionTimeoutCancellationAndCapacity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	callsBefore := calls.Load()
-	_, err = env.server.executeReasoningDecision(ctx, "cancelled task", reasoningDefaultLevels)
+	_, err = env.server.executeReasoningDecision(ctx, reasoningProjection{text: "cancelled task"}, reasoningDefaultLevels)
 	if err == nil || calls.Load() != callsBefore {
 		t.Fatalf("cancel error=%v, calls=%d, want %d", err, calls.Load(), callsBefore)
 	}
@@ -348,7 +352,7 @@ func TestReasoningDecisionMissingUsageWithCustomPrice(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"answers":{"effort":{"type":"choice","choice":"high"}}`+usage+`}`)
 			})
-			result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+			result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 			if err != nil || result.effort != "high" || !result.costUnknown || calls.Load() != 1 {
 				t.Fatalf("decision=%+v error=%v calls=%d", result, err, calls.Load())
 			}
@@ -376,7 +380,7 @@ func TestReasoningDecisionSharesIdenticalInput(t *testing.T) {
 	})
 	decide := func(transcript string, levels []string) reasoningCallResult {
 		t.Helper()
-		result, err := env.server.executeReasoningDecision(context.Background(), transcript, levels)
+		result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: transcript}, levels)
 		if err != nil || result.effort != "xhigh" {
 			t.Fatalf("decision=%+v error=%v", result, err)
 		}
@@ -397,7 +401,7 @@ func TestReasoningDecisionSharesIdenticalInput(t *testing.T) {
 		t.Fatalf("distinct input calls=%d, want 3", got)
 	}
 	for range 2 {
-		if _, err := env.server.executeReasoningDecision(context.Background(), "invalid task", reasoningDefaultLevels); err == nil {
+		if _, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "invalid task"}, reasoningDefaultLevels); err == nil {
 			t.Fatal("invalid answer accepted")
 		}
 	}
@@ -429,7 +433,7 @@ func TestReasoningDecisionSharedLeaderCancelled(t *testing.T) {
 	defer cancelLeader()
 	leaderDone := make(chan error, 1)
 	go func() {
-		_, err := env.server.executeReasoningDecision(leaderCtx, "same task", reasoningDefaultLevels)
+		_, err := env.server.executeReasoningDecision(leaderCtx, reasoningProjection{text: "same task"}, reasoningDefaultLevels)
 		leaderDone <- err
 	}()
 	<-entered
@@ -437,7 +441,7 @@ func TestReasoningDecisionSharedLeaderCancelled(t *testing.T) {
 	followerDone := make(chan reasoningCallResult, followers)
 	for range followers {
 		go func() {
-			result, err := env.server.executeReasoningDecision(context.Background(), "same task", reasoningDefaultLevels)
+			result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "same task"}, reasoningDefaultLevels)
 			if err != nil {
 				result.reason = "error: " + err.Error()
 			}
@@ -454,7 +458,7 @@ func TestReasoningDecisionSharedLeaderCancelled(t *testing.T) {
 			t.Fatalf("follower=%+v", result)
 		}
 	}
-	if result, err := env.server.executeReasoningDecision(context.Background(), "same task", reasoningDefaultLevels); err != nil || result.effort != "xhigh" {
+	if result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "same task"}, reasoningDefaultLevels); err != nil || result.effort != "xhigh" {
 		t.Fatalf("cached decision=%+v error=%v", result, err)
 	}
 	if got := calls.Load(); got != 2 {
@@ -541,7 +545,7 @@ func TestReasoningDecisionGeminiKeyFailover(t *testing.T) {
 				started := time.Now()
 				if automatic {
 					env.server.reasoningAuto.Store(&model.ReasoningAutoConfig{Enabled: true, DecisionModel: "decision-auto", TimeoutMS: 2000})
-					result, err := env.server.executeReasoningDecision(t.Context(), "test task "+tc.name, reasoningDefaultLevels)
+					result, err := env.server.executeReasoningDecision(t.Context(), reasoningProjection{text: "test task " + tc.name}, reasoningDefaultLevels)
 					if err != nil || result.effort != "medium" {
 						t.Fatalf("effort=%q err=%v, want medium", result.effort, err)
 					}
@@ -620,7 +624,7 @@ func TestReasoningDecisionRejectsChatChannel(t *testing.T) {
 	env, calls := reasoningExecutorEnv(t, nil, testChannel{name: "judge", models: "gpt-5.6", apiKey: "judge-key", upstreamProtocol: "openai"}, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+	result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 	if err == nil || result.effort != "" || calls.Load() != 0 {
 		t.Fatalf("decision=%+v error=%v calls=%d", result, err, calls.Load())
 	}
@@ -773,7 +777,7 @@ func TestReasoningDecisionSameChannelRetrySkipsRestrictedKey(t *testing.T) {
 	if err := env.store.CreateAPIKeysBatch(t.Context(), []*model.APIKey{{ChannelID: 2, KeyIndex: 1, APIKey: "paid-judge", Priority: -1}}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := env.server.executeReasoningDecision(t.Context(), "Review retrying a decision after skipping a restricted key.", reasoningDefaultLevels)
+	result, err := env.server.executeReasoningDecision(t.Context(), reasoningProjection{text: "Review retrying a decision after skipping a restricted key."}, reasoningDefaultLevels)
 	if err != nil || result.effort != "xhigh" {
 		t.Fatalf("decision=%+v error=%v", result, err)
 	}
@@ -1111,7 +1115,7 @@ func TestReasoningDecisionSystemOneRedirectAndCustomPrice(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.editAPIKeys(t, 2, func(key *model.APIKey) { key.CostMultiplier = 1 })
-	result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+	result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 	if err != nil || result.effort != "high" || result.actualModel != "jev-latest" || result.costUnknown || calls.Load() != 1 {
 		t.Fatalf("decision=%+v error=%v calls=%d", result, err, calls.Load())
 	}
@@ -1357,7 +1361,7 @@ func TestReasoningDecisionNativeProviders(t *testing.T) {
 				t.Fatal(err)
 			}
 			env.server.InvalidateChannelListCache()
-			result, err := env.server.executeReasoningDecision(context.Background(), "task data", levels)
+			result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, levels)
 			if err != nil || result.effort != tc.effort || result.actualModel != tc.actualModel || result.costUnknown != tc.unknown || calls.Load() != 1 {
 				t.Fatalf("native decision=%+v error=%v calls=%d", result, err, calls.Load())
 			}
@@ -1416,7 +1420,7 @@ func TestReasoningDecisionRequestCompression(t *testing.T) {
 				_, _ = io.WriteString(w, tc.response)
 			})
 			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.PromptTemplate = "gemini" })
-			result, err := env.server.executeReasoningDecision(context.Background(), tc.transcript, []string{"low", "medium", "high", "xhigh", "max"})
+			result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: tc.transcript}, []string{"low", "medium", "high", "xhigh", "max"})
 			if err != nil || result.effort != "high" || calls.Load() != 1 {
 				t.Fatalf("decision=%+v error=%v calls=%d", result, err, calls.Load())
 			}
@@ -1464,7 +1468,7 @@ func TestReasoningDecisionCompressionFallback(t *testing.T) {
 			})
 			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.PromptTemplate = "gemini" })
 			for i := range 2 {
-				result, err := env.server.executeReasoningDecision(context.Background(), transcript+strconv.Itoa(i), []string{"low", "medium", "high", "xhigh", "max"})
+				result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: transcript + strconv.Itoa(i)}, []string{"low", "medium", "high", "xhigh", "max"})
 				if (err == nil) != tc.valid || (tc.valid && result.effort != "high") {
 					t.Fatalf("decision=%+v error=%v", result, err)
 				}
@@ -1507,7 +1511,7 @@ func TestReasoningDecisionNativeInvalidAnswers(t *testing.T) {
 				_, _ = io.WriteString(w, `{"answers":`+tc.answer+`,"usage":{"input_tokens":12,"output_tokens":0}}`)
 			})
 			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.PromptTemplate = tc.template })
-			result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+			result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 			if err == nil || result.effort != "" || result.reason != "invalid_response" || result.usage.InputTokens != 12 {
 				t.Fatalf("invalid native decision=%+v error=%v", result, err)
 			}
@@ -1557,7 +1561,7 @@ func TestReasoningDecisionPromptSnapshotAndAdminTest(t *testing.T) {
 	env = setupReasoningAutoTestEnv(t, first.URL, []testChannel{{name: "second-judge", models: "judge", authType: model.AuthTypeSystemOne,
 		modelEntries: []model.ModelEntry{{Model: "judge", RedirectModel: "gpt-6-luna"}}, apiKey: "judge-key", priority: -10}}, []string{second.URL})
 	editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.PromptTemplate = "jev" })
-	result, err := env.server.executeReasoningDecision(context.Background(), "task data", reasoningDefaultLevels)
+	result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "task data"}, reasoningDefaultLevels)
 	if err != nil || result.effort != "high" || secondCalls.Load() != 1 {
 		t.Fatalf("snapshot decision=%+v error=%v calls=%d", result, err, secondCalls.Load())
 	}
@@ -1629,7 +1633,7 @@ func TestReasoningDecisionBuiltInBilling(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, tc.response)
 			})
-			result, err := env.server.executeReasoningDecision(context.Background(), "settled task", reasoningDefaultLevels)
+			result, err := env.server.executeReasoningDecision(context.Background(), reasoningProjection{text: "settled task"}, reasoningDefaultLevels)
 			if err != nil || result.costUnknown {
 				t.Fatalf("decision=%+v error=%v", result, err)
 			}
@@ -1654,6 +1658,169 @@ func TestReasoningDecisionBuiltInBilling(t *testing.T) {
 					breakdown := buildLogCostBreakdown(logged, nil)
 					if breakdown == nil || math.Abs(breakdown.Total-tc.cost) > 1e-12 || breakdown.Output.PricePerMillion != 0 {
 						t.Fatalf("breakdown=%+v", breakdown)
+					}
+				}
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证六种原生判档接口经模型重定向后保留对话和附件，只有 Jev 缩放图片。
+ * @param t 测试上下文。
+ */
+func TestReasoningDecisionImageWire(t *testing.T) {
+	t.Parallel()
+	const (
+		mimeType       = "image/png"
+		dataURLPrefix  = "data:" + mimeType + ";base64,"
+		scoreResponse  = `{"answers":{"effort":{"type":"score","probabilities":{"0":0,"1":0,"2":1,"3":0}}},"usage":{"input_tokens":1}}`
+		openAIResponse = `{"answers":[{"name":"effort","type":"score","probabilities":[{"value":0,"label":"low","probability":0},{"value":1,"label":"medium","probability":0},{"value":2,"label":"high","probability":1},{"value":3,"label":"xhigh","probability":0}]}],"usage":{"input_tokens":1}}`
+	)
+	projection := reasoningProjection{text: strings.Repeat("Compare the wiring diagrams and explain the differences.\n", 100)}
+	for _, bounds := range []image.Rectangle{image.Rect(0, 0, 2000, 300), image.Rect(0, 0, 3110, 1820)} {
+		var encoded bytes.Buffer
+		if err := png.Encode(&encoded, image.NewGray(bounds)); err != nil {
+			t.Fatal(err)
+		}
+		projection.images = append(projection.images, reasoningImage{mime: mimeType, data: base64.StdEncoding.EncodeToString(encoded.Bytes()), dimensions: bounds.Size()})
+	}
+	for _, tc := range []struct {
+		actualModel, path, encoding, template, response string
+	}{
+		{"jev-1.16.0", "/v1/systemone", "zstd", "gemini", scoreResponse},
+		{"gpt-6-luna", "/v1/decisions", "zstd", "gemini", openAIResponse},
+		{"gemini-decision-2", "/v1beta/decisions", "gzip", "aliyun", scoreResponse},
+		{"subq-snap-1.3", "/v1/systemone", "", "gemini", scoreResponse},
+		{"decision-model", "/compatible-mode/v1/systemone", "", "gemini", scoreResponse},
+		{"vllm-sr/d3-ultra", "/v1/systemone", "zstd", "gemini", scoreResponse},
+	} {
+		t.Run(tc.actualModel, func(t *testing.T) {
+			t.Parallel()
+			var requestBody []byte
+			env, calls := reasoningExecutorEnv(t, nil, testChannel{
+				name: "judge", models: "logical-judge", apiKey: "judge-key", authType: model.AuthTypeSystemOne,
+				modelEntries: []model.ModelEntry{{Model: "logical-judge", RedirectModel: tc.actualModel}},
+			}, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != tc.path {
+					t.Errorf("endpoint = %s %s, want POST %s", r.Method, r.URL.Path, tc.path)
+				}
+				encoding := r.Header.Get("Content-Encoding")
+				if encoding != tc.encoding {
+					t.Errorf("Content-Encoding = %q, want %q", encoding, tc.encoding)
+				}
+				wantImagesHeader := ""
+				if tc.actualModel == "jev-1.16.0" {
+					wantImagesHeader = "true"
+				}
+				if got := r.Header.Get("TypeSafe-Danger-Zone-Images"); got != wantImagesHeader {
+					t.Errorf("TypeSafe-Danger-Zone-Images = %q, want %q", got, wantImagesHeader)
+				}
+				var err error
+				// 测试传输已解压 zstd，并保留原始 Content-Encoding。
+				if encoding == "gzip" {
+					requestBody, err = readTestUpstreamRequestBody(r)
+				} else {
+					requestBody, err = io.ReadAll(r.Body)
+				}
+				if err != nil {
+					t.Errorf("read outbound request: %v", err)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.response)
+			})
+			editReasoningAuto(env.server, func(cfg *model.ReasoningAutoConfig) { cfg.PromptTemplate = tc.template })
+			result, err := env.server.executeReasoningDecision(t.Context(), projection, reasoningDefaultLevels)
+			if err != nil || result.effort != "high" || result.actualModel != tc.actualModel || calls.Load() != 1 {
+				t.Fatalf("decision=%+v error=%v calls=%d", result, err, calls.Load())
+			}
+			if !gjson.ValidBytes(requestBody) {
+				t.Fatal("outbound request is not valid JSON")
+			}
+			body := gjson.ParseBytes(requestBody)
+			if got := body.Get("model").String(); got != tc.actualModel {
+				t.Errorf("outbound model = %q, want %q", got, tc.actualModel)
+			}
+			state, images := body.Get("state"), body.Get("images")
+			switch tc.actualModel {
+			case "gpt-6-luna":
+				input := body.Get("input").Array()
+				if len(input) != 1 || input[0].Get("role").String() != "user" {
+					t.Fatal("OpenAI input must contain one user message")
+				}
+				images = input[0].Get("content")
+				if images.Get("0.type").String() != "input_text" {
+					t.Error("OpenAI input must start with input_text")
+				}
+				state = images.Get("0.text")
+			case "gemini-decision-2":
+				images = body.Get("input")
+				if images.Get("0.type").String() != "text" {
+					t.Error("Gemini input must start with text")
+				}
+				state = images.Get("0.text")
+			case "jev-1.16.0":
+				images = state.Get("images")
+			}
+			if tc.actualModel != "jev-1.16.0" {
+				if state.Type != gjson.String {
+					t.Fatal("decision state must be a JSON string")
+				}
+				state = gjson.Parse(state.String())
+			}
+			if !state.IsObject() || state.Get("conversation").String() != projection.text {
+				t.Error("conversation missing from decision state")
+			}
+			parts := images.Array()
+			if tc.actualModel == "gpt-6-luna" || tc.actualModel == "gemini-decision-2" {
+				if len(parts) == 0 {
+					t.Fatal("input parts missing")
+				}
+				parts = parts[1:]
+			}
+			if !images.IsArray() || len(parts) != len(projection.images) {
+				t.Fatalf("image parts = %d, want %d", len(parts), len(projection.images))
+			}
+			assets := body.Get("assets").Map()
+			if tc.actualModel == "jev-1.16.0" && (len(assets) != len(parts) || parts[0].String() == parts[1].String()) {
+				t.Fatal("Jev must reference each asset by a distinct ID")
+			}
+			for i, part := range parts {
+				want := projection.images[i].data
+				switch tc.actualModel {
+				case "jev-1.16.0":
+					asset := assets[part.String()]
+					if part.Type != gjson.String || part.String() == "" || asset.Get("type").String() != "image" || asset.Get("format").String() != "png" {
+						t.Fatalf("Jev image %d missing its PNG asset", i)
+					}
+					decoded, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(asset.Get("data_base64").String())))
+					if err != nil {
+						t.Fatalf("Jev image %d invalid PNG: %v", i, err)
+					}
+					bounds := decoded.Bounds()
+					if bounds.Dx() < 280 || bounds.Dx() > 1568 || bounds.Dy() < 280 || bounds.Dy() > 1568 {
+						t.Errorf("Jev image %d dimensions = %v, want both sides in 280..1568", i, bounds.Size())
+					}
+				case "gpt-6-luna":
+					if part.Get("type").String() != "input_image" || part.Get("image_url").String() != dataURLPrefix+want {
+						t.Errorf("OpenAI input_image %d missing original PNG data URL", i)
+					}
+				case "gemini-decision-2":
+					if part.Get("type").String() != "image" || part.Get("mime_type").String() != mimeType || part.Get("data").String() != want {
+						t.Errorf("Gemini image part %d missing original PNG and MIME type", i)
+					}
+				case "subq-snap-1.3":
+					if part.Get("mediaType").String() != mimeType || part.Get("base64").String() != want {
+						t.Errorf("SubQ image %d missing original PNG and MIME type", i)
+					}
+				case "decision-model":
+					if part.Get("url").String() != dataURLPrefix+want {
+						t.Errorf("Aliyun image %d missing original PNG data URL", i)
+					}
+				case "vllm-sr/d3-ultra":
+					if part.String() != dataURLPrefix+want {
+						t.Errorf("D3 image %d missing original PNG data URL", i)
 					}
 				}
 			}

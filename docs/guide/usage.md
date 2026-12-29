@@ -184,6 +184,10 @@ Configure the same decision model on multiple System One channels to enable fail
 For covered models:
 
 - Requests with no thinking suffix or with `(auto)` normally go to the judge, whose result overrides the baseline effort. Explicit levels, `(none)` and numeric budgets skip the judge.
+- In automatic mode, Claude Code's standard compaction summary uses `medium`. The resumed task gets a fresh decision and does not inherit the summary's effort.
+- A Codex subagent that starts with only an encrypted assignment keeps the client's effort until readable task details or tool results arrive.
+- When judging a turn, ccLoad sends inline PNG, JPEG and WebP images from the current user or tool input to the decision channel and potentially to backup channels during failover. Jev, GPT, Gemini, SubQ, Alibaba Cloud and vllm-sr are supported. Earlier images appear as placeholders. Resizing and padding for Jev affect only the decision copy. External URLs, file IDs, other attachments and image batches that no candidate can accept trigger effort fallback.
+- **Image privacy**. Text redaction does not detect or mask information in screenshots. Debug logs may store images sent for judging. Before enabling this feature, confirm that all decision channels can receive these images.
 - Codex Persistent skips judging and reuse of previous decisions. Select it directly, since `(auto)` clears the baseline effort. The latest effort update in a session takes precedence over the baseline. Codex resolves Ultra to a fixed effort that remains subject to dynamic adjustment.
 - Candidate levels come from the requested model's catalog (low–xhigh when unknown), so `max` is a candidate only when the catalog lists it; each attempt is then clamped to the actual upstream model, as with suffixes.
 - A timeout, error or low-confidence answer keeps the session's previous level; when there is none, the request is sent as is and `(auto)` falls back to the model default.

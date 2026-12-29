@@ -2154,6 +2154,50 @@ func TestDataPrefixInJSON(t *testing.T) {
 }
 
 /**
+ * @brief 判档请求保留原生图片数据、格式和资产引用，相同值出现在普通文本或工具字段时仍遮蔽。
+ * @param t 测试上下文。
+ */
+func TestMaskJSONDecisionImages(t *testing.T) {
+	const assetID = "eef92031-a13b-43ce-8bc8-60becd60759a"
+	const missingID = "40eac913-ed19-4fca-a27f-59ac6c117e94"
+	const payload = "U2VjcmV0"
+	cfg := enabled()
+	cfg.Rules = []privacy.Rule{{Kind: "CUSTOM", Regex: `U2VjcmV0|image/(?:png|webp)|jpeg|` + assetID + `|` + missingID}}
+	s := newSession(t, privacy.NewEngine(), "decision-images", cfg)
+	judge := s.DecisionSession()
+	body := []byte(fmt.Sprintf(`{
+		"state":{"images":[%q,%q],"conversation":%q},
+		"assets":{%q:{"type":"image","format":"jpeg","data_base64":%q,"note":%q}},
+		"images":[{"mediaType":"image/png","base64":%q},{"mediaType":"image/webp","base64":"%s plain text"}],
+		"arguments":{"images":[{"mediaType":"image/png","base64":%q}],"state":{"images":[%q]}}
+	}`, assetID, missingID, assetID, assetID, payload, payload, payload, payload, payload, assetID))
+	masked, err := judge.MaskJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"state.images.0", "assets." + assetID + ".format", "assets." + assetID + ".data_base64", "images.0.mediaType", "images.0.base64"} {
+		if got, want := gjson.GetBytes(masked, path).Str, gjson.GetBytes(body, path).Str; got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	for _, path := range []string{"state.images.1", "state.conversation", "assets." + assetID + ".note", "images.1.mediaType", "images.1.base64", "arguments.images.0.mediaType", "arguments.images.0.base64", "arguments.state.images.0"} {
+		if got := gjson.GetBytes(masked, path).Str; !strings.HasPrefix(got, "{{CCLOAD_CUSTOM_") {
+			t.Errorf("%s was not masked: %q", path, got)
+		}
+	}
+	ordinary, err := s.MaskJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gjson.GetBytes(ordinary, "images.0.base64").Str == payload || gjson.GetBytes(ordinary, "state.images.0").Str == assetID {
+		t.Errorf("ordinary request exempted decision media: %s", ordinary)
+	}
+	if restored, err := judge.RestoreJSON(masked); err != nil || string(restored) != string(body) {
+		t.Errorf("RestoreJSON = %s, %v, want %s", restored, err, body)
+	}
+}
+
+/**
  * @brief 同样的十一位数字在电话、日志、计量及路径语境中应分别判定，已知值也遵守该边界。
  * @param t 测试上下文。
  */

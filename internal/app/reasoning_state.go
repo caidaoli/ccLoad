@@ -179,38 +179,36 @@ func (t *reasoningTurn) acceptSuggestion(effort string, confidence *float64) {
 	}
 }
 
-/**
- * @brief 载入同一对话最近发往 Claude 上游的等级记录，并以其生效等级作为本轮起点
- * @param state 会话判断状态
- * @param body 客户端 Claude 请求正文
- * @note 调用方须持有 state.mu
- * @details 主线程与子代理共用会话身份，会话级等级可能由另一段对话写入
- */
-func (t *reasoningTurn) resumeClaudeEffort(state *reasoningState, body []byte) {
-	t.conversation = anthropicMessageDigest(gjson.GetBytes(body, "messages.0"))
-	if t.claude = state.claude[t.conversation]; t.claude != nil {
-		t.effort = t.claude.effective()
-	}
-}
-
 func (t *reasoningTurn) fallback(reason string) {
 	t.metadata.Status, t.metadata.Reason = "fallback", reason
 	t.pending, t.pendingCount, t.force = "", 0, true
 }
 
-func (s *Server) reasoningStateFor(r *proxyRequestContext) *reasoningState {
+/**
+ * @brief 取得会话判档状态。压缩后的首轮即使只有工具结果，也要独立重判，避免继承同一会话其他线程的等级。
+ * @param r 当前业务请求
+ * @return 可靠身份对应的会话状态，无身份时为独立状态
+ * @return Claude 消息级切档使用的首条消息摘要
+ */
+func (s *Server) reasoningStateFor(r *proxyRequestContext) (*reasoningState, [sha256.Size]byte) {
 	identity := responsesExecutionSessionID(r.header)
+	var conversation [sha256.Size]byte
 	if r.clientProtocol == protocol.Anthropic {
 		// Claude Code names its session in a header or metadata.user_id.
 		if identity = anthropicSessionIDFromHeaders(r.header); identity == "" {
 			identity = anthropicSessionIDFromBody(r.body)
 		}
+		first := parseJSONBytesNoCopy(r.body).Get("messages.0")
+		conversation = anthropicMessageDigest(first)
+		if identity != "" && claudeCodePromptKind(first.Get("content"), true) == "claude_resume" {
+			identity += "\x00" + string(conversation[:])
+		}
 	}
 	if identity == "" || r.tokenHash == "" {
-		return &reasoningState{}
+		return &reasoningState{}, conversation
 	}
 	key := responsesExecutionSessionKey(r.tokenHash, string(r.clientProtocol)+"\x00"+identity+"\x00"+r.originalModel)
-	return s.reasoningStates.get(key, time.Now(), s.responsesExecutionSessions.sessionTTL())
+	return s.reasoningStates.get(key, time.Now(), s.responsesExecutionSessions.sessionTTL()), conversation
 }
 
 type reasoningRequestContextKey struct{}
@@ -438,43 +436,42 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 		}}
 		return
 	}
-	// Claude Code's background forks replay the session with its parameters to
-	// share the prompt cache. They read the session's level without judging and
-	// neither move it nor count toward its downgrade.
-	if r.clientProtocol == protocol.Anthropic && claudeCodeAuxiliaryRequest(original) {
-		t := &reasoningTurn{state: &reasoningState{}, levels: levels, metadata: model.ReasoningDecision{
-			Status: "skipped", Trigger: "auxiliary", ClientEffort: r.thinkingEffort}}
-		if explicit {
-			t.metadata.Reason = "client_explicit"
-		} else {
-			state := s.reasoningStateFor(r)
-			state.mu.Lock()
-			t.effort = state.effort
-			t.resumeClaudeEffort(state, r.body)
-			state.mu.Unlock()
-			t.metadata.PreviousEffort = t.effort
-			if t.effort != "" {
-				t.metadata.Status = "reused"
-			}
-		}
-		r.reasoning = t
-		return
-	}
-	state := s.reasoningStateFor(r)
-	state.mu.Lock()
-	state.version++
-	t := &reasoningTurn{state: state, version: state.version, effort: state.effort,
-		pending: state.pending, pendingCount: state.pendingCount, toolTurns: state.toolTurns, force: state.force, levels: levels}
+	// Forks and compaction requests reuse the cached prefix, but their
+	// outgoing switches must never be committed to the main conversation.
+	var special string
 	if r.clientProtocol == protocol.Anthropic {
-		t.resumeClaudeEffort(state, r.body)
+		special = claudeCodeSpecialRequest(original)
 	}
-	state.lastAccess = time.Now()
+	state, conversation := s.reasoningStateFor(r)
+	state.mu.Lock()
+	t := &reasoningTurn{effort: state.effort, levels: levels, conversation: conversation, claude: state.claude[conversation]}
+	if t.claude != nil {
+		t.effort = t.claude.effective()
+	}
+	if special != "" {
+		t.state = &reasoningState{}
+	} else {
+		state.version++
+		state.lastAccess = time.Now()
+		t.state, t.version = state, state.version
+		t.pending, t.pendingCount, t.toolTurns, t.force = state.pending, state.pendingCount, state.toolTurns, state.force
+	}
 	state.mu.Unlock()
-	t.metadata = model.ReasoningDecision{Status: "skipped", ClientEffort: r.thinkingEffort, PreviousEffort: t.effort}
+	t.metadata = model.ReasoningDecision{Status: "skipped", Trigger: special, ClientEffort: r.thinkingEffort, PreviousEffort: t.effort}
 	r.reasoning = t
 	if explicit {
 		t.pending, t.pendingCount, t.force = "", 0, true
 		t.metadata.Reason = "client_explicit"
+		return
+	}
+	switch special {
+	case "claude_compaction":
+		t.metadata.Status, t.effort = "fixed", "medium"
+		return
+	case "auxiliary":
+		if t.effort != "" {
+			t.metadata.Status = "reused"
+		}
 		return
 	}
 	user, failed := reasoningTurnInput(original, r.clientProtocol)
@@ -502,19 +499,30 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 	t.metadata.Trigger = trigger
 	// Reused turns only need completeness; skip building the decision text.
 	projection := projectReasoningContext(transcript, r.clientProtocol, !reuse)
+	// The screenshot becomes historical after this tool turn. Claude's per-turn
+	// control still requires genuine user input before changing effort.
+	if reuse && t.claude == nil && len(projection.images) > 0 {
+		t.metadata.Trigger, reuse = "tool_image", false
+		projection = projectReasoningContext(transcript, r.clientProtocol, true)
+	}
 	t.metadata.ContextIncomplete = projection.incomplete
 	if projection.incomplete {
 		t.fallback("incomplete_context")
+		return
+	}
+	if projection.deferred && t.effort == "" {
+		t.metadata.Reason = "encrypted_task"
 		return
 	}
 	if reuse {
 		t.metadata.Status = "reused"
 		return
 	}
-	result, err := s.executeReasoningDecision(ctx, projection.text, levels)
+	result, err := s.executeReasoningDecision(ctx, projection, levels)
 	// Decision cost belongs to the System One log row, not the business turn.
 	t.metadata.DurationMS = result.duration.Milliseconds()
 	if err != nil {
+		t.metadata.ContextIncomplete = result.reason == "incomplete_context"
 		t.fallback(result.reason)
 		return
 	}
@@ -569,7 +577,7 @@ func (s *Server) testSystemOneChannel(ctx context.Context, cfg *model.Config, ap
 	}
 	row, _ := s.firstModelRow(cfg, modelName)
 	decision := s.reasoningAuto.Load()
-	result, err := s.callSystemOne(ctx, cfg, apiKey, urls[0].url, row, state, reasoningDefaultLevels, decision.PromptTemplate, decision.CustomPrompt)
+	result, err := s.callSystemOne(ctx, cfg, apiKey, urls[0].url, row, reasoningProjection{text: state}, reasoningDefaultLevels, decision.PromptTemplate, decision.CustomPrompt)
 	defer func() {
 		if result.upstreamStatus != 0 && result.upstreamStatus != out["status_code"] {
 			out["upstream_status_code"] = result.upstreamStatus

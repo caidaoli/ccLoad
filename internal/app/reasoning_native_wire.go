@@ -30,10 +30,9 @@ import (
  * @param transcript 已完成隐私遮蔽的判断文本
  * @param levels 按强度升序排列的候选等级
  * @param prompt 已解析的提示词；包含 Depth 时保留 Jev 双题语义
- * @return 上游原生 JSON 请求
- * @return JSON 编码失败时返回错误；成功时为 nil
+ * @return 上游原生请求对象
  */
-func reasoningDecisionBody(provider, actualModel, transcript string, levels []string, prompt model.ReasoningPrompt) ([]byte, error) {
+func reasoningDecisionBody(provider, actualModel, transcript string, levels []string, prompt model.ReasoningPrompt) map[string]any {
 	state, _ := json.Marshal(map[string]string{"conversation": transcript})
 	questionType := "score"
 	if prompt.Depth != nil {
@@ -74,7 +73,7 @@ func reasoningDecisionBody(provider, actualModel, transcript string, levels []st
 	if provider == "openai" {
 		body["questions"] = openAIQuestions
 	}
-	return json.Marshal(body)
+	return body
 }
 
 /**
@@ -550,7 +549,7 @@ func reasoningDecisionUsage(response []byte, provider string) (*fwResult, bool) 
  * @param key 已选中的凭据
  * @param baseURL 已选中的上游地址
  * @param row 本次调用固定的模型行，用于重定向和定价
- * @param transcript 判断文本
+ * @param transcript 判断文本及本轮图片
  * @param levels 按强度升序排列的候选等级
  * @param template 本次判断快照中的提示词模板
  * @param custom 本次判断快照中的自定义提示词；非自定义模板时忽略
@@ -558,7 +557,7 @@ func reasoningDecisionUsage(response []byte, provider string) (*fwResult, bool) 
  * @return 限流、传输、隐私遮蔽或响应格式错误；策略拦截可用 errors.Is 判为 privacy.ErrBlocked；成功时为 nil
  * @note 请求遵守渠道请求规则与隐私边界，响应体最多读取 1 MiB
  */
-func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, baseURL string, row modelRoutingSelection, transcript string, levels []string, template string, custom *model.ReasoningPrompt) (result reasoningCallResult, err error) {
+func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, baseURL string, row modelRoutingSelection, transcript reasoningProjection, levels []string, template string, custom *model.ReasoningPrompt) (result reasoningCallResult, err error) {
 	start := time.Now()
 	defer func() { result.duration = time.Since(start) }()
 	result.actualModel = s.resolveFinalUpstreamModel(cfg, row, string(protocol.SystemOne))
@@ -572,12 +571,21 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 	if session != nil {
 		// Rejected decisions are logged too, so record the time spent before any exit.
 		defer func() { result.privacyMaskNS = session.MaskDuration().Nanoseconds() }()
-		transcript, err = session.MaskText(transcript)
+		transcript.text, err = session.MaskText(transcript.text)
 		if err != nil {
 			return result, privacyRequestError(err)
 		}
 	}
-	body, err := reasoningDecisionBody(provider, result.actualModel, transcript, levels, prompt)
+	payload := reasoningDecisionBody(provider, result.actualModel, transcript.text, levels, prompt)
+	var imageProtocol string
+	if len(transcript.images) > 0 {
+		imageProtocol = reasoningImageProtocol(result.actualModel)
+		if err := attachReasoningImages(ctx, payload, imageProtocol, transcript); err != nil {
+			result.reason = "incomplete_context"
+			return result, err
+		}
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return result, err
 	}
@@ -586,12 +594,19 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if imageProtocol == "jev" {
+		req.Header.Set("TypeSafe-Danger-Zone-Images", "true")
+	}
 	setDecisionAuth(req.Header, provider, key)
 	applyHeaderRules(req.Header, cfg.HeaderRules())
 	body = applyBodyRules("application/json", body, cfg.BodyRules())
 	body, err = maskPrivacyBodyFromContext(ctx, body, "application/json")
 	if err != nil {
 		return result, err
+	}
+	if len(body) > reasoningImageRequestLimit && (imageProtocol == "jev" || imageProtocol == "subq") {
+		result.reason = "incomplete_context"
+		return result, errors.New("decision image request exceeds 32 MiB")
 	}
 	req = cloneRequestWithBody(req, body)
 	// Same capture as proxy attempts: the request actually sent and the raw

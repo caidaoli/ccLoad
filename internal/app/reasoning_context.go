@@ -24,9 +24,14 @@ const (
 	reasoningMinExcerptBytes = 128                     ///< Minimum excerpt for a long entry.
 )
 
+/**
+ * @brief Decision input and conditions that prevent judging it.
+ */
 type reasoningProjection struct {
-	text       string
-	incomplete bool
+	text       string           ///< Bounded conversation text for the judge.
+	images     []reasoningImage ///< Readable images from the latest input.
+	incomplete bool             ///< Unavailable conversation history or latest input.
+	deferred   bool             ///< Codex delegation without readable task evidence.
 }
 
 /**
@@ -49,13 +54,15 @@ type reasoningEntry struct {
  * @brief Projection state shared by protocol readers.
  */
 type reasoningWalk struct {
-	withText   bool             ///< False when only validating a continuation.
-	entries    []reasoningEntry ///< Projected messages in wire order.
-	hasUser    bool             ///< User input was present.
-	incomplete bool             ///< Malformed structure or history held upstream.
-	media      bool             ///< Media after the last model output.
-	parent     string           ///< Author of the delegated task.
-	modelStart int              ///< One-based position of the first model output, even when its text is hidden.
+	withText           bool             ///< False when only validating a continuation.
+	entries            []reasoningEntry ///< Projected messages in wire order.
+	hasUser            bool             ///< User input was present.
+	incomplete         bool             ///< Malformed structure or history held upstream.
+	media              []gjson.Result   ///< Raw media parts after the last model output.
+	parent             string           ///< Author of the delegated task.
+	modelStart         int              ///< One-based position of the first model output, even when its text is hidden.
+	codexUserTask      bool             ///< Readable user input outside injected context.
+	codexEncryptedTask bool             ///< Latest delegation is opaque and has no readable follow-up.
 }
 
 // Fernet tokens: Codex encrypts agent messages and reasoning content this way,
@@ -63,14 +70,28 @@ type reasoningWalk struct {
 // thought signatures never reach the projection.
 var reasoningEncryptedPayload = regexp.MustCompile(`gAAAAA[0-9A-Za-z_-]{60,}=*`)
 
-// The judge only sees text. Media and unknown parts become placeholders so one
-// replayed screenshot or new client item type does not void every later turn;
-// only media in the newest input, which the judge cannot see, does.
-func (w *reasoningWalk) placeholder(text *strings.Builder, kind string, media bool) {
-	w.media = w.media || media
+/**
+ * @brief Keep raw media out of the transcript and delay image validation until history is known.
+ * @param text Transcript for the enclosing message.
+ * @param kind Content type displayed in the placeholder.
+ * @param part Original wire block.
+ * @param media Whether the part is known to carry media.
+ */
+func (w *reasoningWalk) placeholder(text *strings.Builder, kind string, part gjson.Result, media bool) {
+	if media {
+		w.media = append(w.media, part)
+	}
 	if w.withText {
 		text.WriteString("[" + kind + "]\n")
 	}
+}
+
+/**
+ * @brief Drop input superseded by a model output, including any media the model generated.
+ */
+func (w *reasoningWalk) finishModelOutput() {
+	clear(w.media)
+	w.media = w.media[:0]
 }
 
 /**
@@ -108,7 +129,7 @@ func (w *reasoningWalk) add(entry reasoningEntry) {
  * @param body Client request with any locally available history merged.
  * @param client Incoming protocol.
  * @param withText False for reused turns that only need completeness checks.
- * @return Bounded decision text and whether the available input is incomplete.
+ * @return Bounded decision text, current images, and conditions that prevent judging.
  */
 func projectReasoningContext(body []byte, client protocol.Protocol, withText bool) reasoningProjection {
 	p := reasoningProjection{}
@@ -132,7 +153,18 @@ func projectReasoningContext(body []byte, client protocol.Protocol, withText boo
 	default:
 		w.incomplete = true
 	}
-	p.incomplete = w.incomplete || w.media || !w.hasUser
+	p.incomplete = w.incomplete || !w.hasUser
+	if p.incomplete {
+		return p
+	}
+	for _, part := range w.media {
+		img, ok := parseReasoningImage(part)
+		if !ok {
+			return reasoningProjection{incomplete: true}
+		}
+		p.images = append(p.images, img)
+	}
+	p.deferred = w.codexEncryptedTask && !w.codexUserTask && len(p.images) == 0
 	size := -len("\n\n")
 	for _, entry := range w.entries {
 		size += len(entry.role) + len(": ") + len(entry.text) + len("\n\n")
@@ -219,7 +251,7 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	kind := item.Get("type").String()
 	// Model output (messages, reasoning and every *_call) closes the previous input.
 	if role == "assistant" || kind == "reasoning" || strings.HasSuffix(kind, "_call") {
-		w.media = false
+		defer w.finishModelOutput()
 	}
 	if role == "user" {
 		w.hasUser = true
@@ -229,12 +261,36 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	}
 	var text, reminders strings.Builder
 	switch kind {
-	case "", "message", "reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "agent_message":
+	case "", "message", "reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "computer_call_output", "agent_message":
 	default:
 		// Other Codex items (compaction, web_search_call, ...) only mark their place.
-		w.placeholder(&text, kind, false)
+		w.placeholder(&text, kind, item, false)
 	}
 	content := item.Get("content")
+	agent := kind == "agent_message"
+	result := reasoningResultRole(role)
+	if role == "tool" && content.Type == gjson.String {
+		if parts := reasoningToolParts(content, protocol.OpenAI); parts.Exists() {
+			content = parts
+		}
+	}
+	newTask := agent && strings.HasPrefix(strings.TrimSpace(content.Get("0.text").Str), "Message Type: NEW_TASK")
+	if client == protocol.Codex && newTask {
+		w.hasUser = true
+		w.codexEncryptedTask = false
+	}
+	var readable bool
+	observe := func(value string) {
+		if client != protocol.Codex || readable {
+			return
+		}
+		switch {
+		case agent || result:
+			readable = (newTask || w.codexEncryptedTask) && reasoningReadableText(value)
+		case role == "user" && !w.codexUserTask:
+			w.codexUserTask = !codexInjectedUserContext(value) && !claudeCodeNonInput(value) && reasoningReadableText(value)
+		}
+	}
 	// Chat tool calls and Codex reasoning may explicitly carry null instead of omitting content.
 	nullable := content.Type == gjson.Null && (kind == "reasoning" ||
 		(client == protocol.OpenAI && role == "assistant" && item.Get("tool_calls").IsArray() && item.Get("tool_calls.#").Int() > 0))
@@ -242,10 +298,11 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 		w.incomplete = true
 	}
 	if content.Type == gjson.String && w.withText {
-		text.WriteString(content.String())
+		text.WriteString(content.Str)
+		observe(content.Str)
 	}
 	if content.IsArray() {
-		content.ForEach(func(_, part gjson.Result) bool {
+		content.ForEach(func(index, part gjson.Result) bool {
 			switch partType := part.Get("type").String(); partType {
 			case "text", "input_text", "output_text":
 				if !w.withText {
@@ -260,12 +317,20 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 					reminders.WriteString(value + "\n")
 				} else {
 					text.WriteString(value + "\n")
+					if agent && index.Int() == 0 && strings.HasPrefix(strings.TrimSpace(value), "Message Type: ") {
+						// The sender and task name alone are not the assignment.
+						_, value, _ = strings.Cut(value, "\nPayload:")
+					}
+					observe(value)
 				}
 			case "encrypted_content":
 				// Codex multi-agent messages carry their payload encrypted end to end.
-				w.placeholder(&text, "encrypted", false)
+				if client == protocol.Codex && newTask && part.Get("encrypted_content").Str != "" {
+					w.codexEncryptedTask = true
+				}
+				w.placeholder(&text, "encrypted", part, false)
 			default:
-				w.placeholder(&text, partType, codexNonTextTypes[partType] || openaiNonTextTypes[partType])
+				w.placeholder(&text, partType, part, reasoningResponsesMedia(partType))
 			}
 			return true
 		})
@@ -273,27 +338,40 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	// Responses tool outputs can carry image/file parts directly or as JSON
 	// encoded in a string; render their text so media payloads stay out.
 	output := item.Get("output")
-	if kind == "function_call_output" || kind == "custom_tool_call_output" {
-		parts := output
-		if parts.Type == gjson.String && gjson.Valid(parts.String()) {
-			parts = gjson.Parse(parts.String())
-		}
-		if parts.IsArray() && parts.Get("0.type").Exists() {
+	if kind == "function_call_output" || kind == "custom_tool_call_output" || kind == "computer_call_output" {
+		if output.IsObject() && reasoningResponsesMedia(output.Get("type").Str) {
+			w.placeholder(&text, output.Get("type").Str, output, true)
+			output = gjson.Result{}
+		} else if parts := reasoningToolParts(output, protocol.Codex); parts.Exists() {
 			var rendered strings.Builder
 			parts.ForEach(func(_, part gjson.Result) bool {
 				switch partType := part.Get("type").String(); partType {
 				case "text", "input_text", "output_text":
-					rendered.WriteString(part.Get("text").String() + "\n")
+					if w.withText {
+						value := part.Get("text").String()
+						rendered.WriteString(value + "\n")
+						observe(value)
+					}
+				case "":
+					if w.withText {
+						rendered.WriteString(part.Raw + "\n")
+						observe(part.Raw)
+					}
 				default:
-					w.placeholder(&rendered, partType, codexNonTextTypes[partType] || openaiNonTextTypes[partType])
+					w.placeholder(&rendered, partType, part, reasoningResponsesMedia(partType))
 				}
 				return true
 			})
 			output = gjson.Result{Type: gjson.String, Str: rendered.String()}
+		} else if w.withText {
+			observe(output.String())
 		}
 	}
 	if !w.withText {
 		return
+	}
+	if readable {
+		w.codexEncryptedTask = false
 	}
 	var parts []reasoningEntry
 	var id string
@@ -328,7 +406,6 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	}
 	w.add(reasoningEntry{role: role, text: reminders.String(), instruction: true})
 	rendered := text.String()
-	result := reasoningResultRole(role)
 	if result || reasoningCallRole(role) {
 		parts = []reasoningEntry{reasoningTool(role, id, rendered[:idStart]+rendered[idEnd:], result && reasoningToolSignal(item) == toolFailure)}
 	}
@@ -336,18 +413,84 @@ func (w *reasoningWalk) responsesItem(item gjson.Result, client protocol.Protoco
 	w.add(reasoningEntry{role: role, text: rendered, parts: parts,
 		instruction: role == "system" || role == "developer" ||
 			(injected && !strings.HasPrefix(strings.TrimSpace(rendered), "<environment_context>")),
-		task: role == "user" && !injected, delegated: kind == "agent_message" && w.delegated(item)})
+		task: role == "user" && !injected, delegated: agent && w.delegated(item.Get("author").String(), newTask)})
 }
 
-// Codex multi-agent v2 hands a subagent its task as a NEW_TASK agent message;
-// later messages from the same author are follow-up instructions. Main threads
-// only receive reports addressed to them.
-func (w *reasoningWalk) delegated(item gjson.Result) bool {
-	author := item.Get("author").String()
-	if strings.HasPrefix(strings.TrimSpace(item.Get("content.0.text").String()), "Message Type: NEW_TASK") {
+/**
+ * @brief Recognize tool parts without mistaking ordinary JSON records for attachments.
+ * @param value Raw result array or tool output string.
+ * @param client Protocol of the tool result.
+ * @return Structured content, or an absent result to preserve literal tool output.
+ */
+func reasoningToolParts(value gjson.Result, client protocol.Protocol) gjson.Result {
+	encoded := value.Type == gjson.String
+	if encoded {
+		raw := strings.TrimSpace(value.Str)
+		if !strings.HasPrefix(raw, "[") || !gjson.Valid(raw) {
+			return gjson.Result{}
+		}
+		value = gjson.Parse(raw)
+	}
+	if !value.IsArray() {
+		return gjson.Result{}
+	}
+	found := false
+	value.ForEach(func(index, part gjson.Result) bool {
+		kind := part.Get("type").Str
+		switch {
+		case !encoded:
+			found = index.Int() == 0 && kind != "" || reasoningResponsesMedia(kind)
+		case client == protocol.Anthropic:
+			found = anthropicNonTextTypes[kind] && part.Get("source").Exists()
+		case client == protocol.Codex && (kind == "text" || kind == "input_text" || kind == "output_text"):
+			found = index.Int() == 0 && part.Get("text").Exists()
+		case kind == "input_image" || kind == "image_url" || kind == "computer_screenshot":
+			found = part.Get("image_url").Exists() || part.Get("file_id").Exists()
+		case kind == "input_file":
+			found = part.Get("file_id").Exists() || part.Get("file_data").Exists() || part.Get("file_url").Exists()
+		case reasoningResponsesMedia(kind):
+			found = part.Get(kind).Exists()
+		}
+		return !found
+	})
+	if found {
+		return value
+	}
+	return gjson.Result{}
+}
+
+/**
+ * @brief Identify Chat and Responses content that requires media validation.
+ * @param kind Type of the content part.
+ * @return True for images and other known media.
+ */
+func reasoningResponsesMedia(kind string) bool {
+	return codexNonTextTypes[kind] || openaiNonTextTypes[kind] || kind == "input_video" || kind == "computer_screenshot"
+}
+
+/**
+ * @brief Attribute a delegation and its follow-ups to their parent agent.
+ * @param author Sender of this agent message.
+ * @param newTask Whether this message starts a delegation.
+ * @return True for messages from the delegating parent.
+ */
+func (w *reasoningWalk) delegated(author string, newTask bool) bool {
+	if newTask {
 		w.parent = author
 	}
 	return author != "" && author == w.parent
+}
+
+/**
+ * @brief Test raw text for evidence beyond whitespace or opaque Codex tokens.
+ * @param value Wire text of a task or its result.
+ * @return True when the judge can see some of the content.
+ */
+func reasoningReadableText(value string) bool {
+	if strings.Contains(value, "gAAAAA") {
+		value = reasoningEncryptedPayload.ReplaceAllLiteralString(value, "")
+	}
+	return strings.TrimSpace(value) != ""
 }
 
 /**
@@ -454,7 +597,7 @@ func (w *reasoningWalk) anthropic(body []byte) {
 		case "user":
 			w.hasUser = true
 		case "assistant":
-			w.media = false
+			defer w.finishModelOutput()
 		case "system":
 		default:
 			w.incomplete = true
@@ -473,6 +616,9 @@ func (w *reasoningWalk) anthropic(body []byte) {
 		content.ForEach(func(_, block gjson.Result) bool {
 			switch blockType := block.Get("type").String(); blockType {
 			case "text":
+				if !w.withText {
+					break
+				}
 				value := block.Get("text").String()
 				if role == "user" && claudeCodeLocalCommand(value) {
 					break
@@ -489,7 +635,13 @@ func (w *reasoningWalk) anthropic(body []byte) {
 				}
 				text.tool("function_call", block.Get("id").String(), "tool_use: "+block.Get("name").String()+" "+block.Get("input").Raw+"\n", false)
 			case "tool_result":
-				result := w.anthropicText(block.Get("content"))
+				content := block.Get("content")
+				if content.Type == gjson.String {
+					if parts := reasoningToolParts(content, protocol.Anthropic); parts.Exists() {
+						content = parts
+					}
+				}
+				result := w.anthropicText(content)
 				if !w.withText {
 					break
 				}
@@ -499,7 +651,7 @@ func (w *reasoningWalk) anthropic(body []byte) {
 				}
 				tools.tool("tool", block.Get("tool_use_id").String(), status+result+"\n", reasoningToolSignal(block) == toolFailure)
 			default:
-				w.placeholder(&text.Builder, blockType, anthropicNonTextTypes[blockType])
+				w.placeholder(&text.Builder, blockType, block, anthropicNonTextTypes[blockType])
 			}
 			return true
 		})
@@ -510,8 +662,11 @@ func (w *reasoningWalk) anthropic(body []byte) {
 	})
 }
 
-// Text of a string or an array of text blocks; media blocks appear in tool
-// results. Claude Code's tool_reference entries only announce loaded tools.
+/**
+ * @brief Project Claude instructions or tool results without embedding media in text.
+ * @param value String or array of content blocks.
+ * @return Transcript text, empty when an array has no projected text.
+ */
 func (w *reasoningWalk) anthropicText(value gjson.Result) string {
 	if value.Type == gjson.String || !value.Exists() {
 		return value.String()
@@ -524,10 +679,12 @@ func (w *reasoningWalk) anthropicText(value gjson.Result) string {
 	value.ForEach(func(_, block gjson.Result) bool {
 		switch blockType := block.Get("type").String(); blockType {
 		case "text":
-			text.WriteString(block.Get("text").String() + "\n")
+			if w.withText {
+				text.WriteString(block.Get("text").String() + "\n")
+			}
 		case "tool_reference":
 		default:
-			w.placeholder(&text, blockType, anthropicNonTextTypes[blockType])
+			w.placeholder(&text, blockType, block, anthropicNonTextTypes[blockType])
 		}
 		return true
 	})
@@ -558,7 +715,7 @@ func (w *reasoningWalk) gemini(body []byte) {
 			w.hasUser = true
 		case "model":
 			role = "assistant"
-			w.media = false
+			defer w.finishModelOutput()
 		default:
 			w.incomplete = true
 		}
@@ -580,42 +737,63 @@ func (w *reasoningWalk) geminiParts(parts gjson.Result, role string) {
 	}
 	var text, tools reasoningBlocks
 	parts.ForEach(func(_, part gjson.Result) bool {
-		switch {
+		switch response := reasoningGeminiFunctionResponse(part); {
 		case part.Get("thought").Bool():
 		case part.Get("text").Exists():
-			text.WriteString(part.Get("text").String() + "\n")
+			if w.withText {
+				text.WriteString(part.Get("text").String() + "\n")
+			}
 		case part.Get("functionCall").Exists() && role != "system":
 			if !w.withText {
 				break
 			}
 			call := part.Get("functionCall")
 			text.tool("function_call", call.Get("id").String(), "function_call: "+call.Get("name").String()+" "+call.Get("args").Raw+"\n", false)
-		case part.Get("functionResponse").Exists() && role != "system":
-			response := part.Get("functionResponse")
-			media := forEachJSONValue(response.Get("parts"), 0, geminiMediaPart)
-			w.media = w.media || media
+		case role != "system" && response.Exists():
+			mediaStart := len(w.media)
+			forEachJSONValue(response.Get("parts"), 0, func(value gjson.Result) bool {
+				if geminiMediaPart(value) {
+					w.media = append(w.media, value)
+				}
+				return false
+			})
 			if !w.withText {
 				break
 			}
 			value := response.Get("response")
 			result := response.Get("name").String() + ": " + value.Raw + "\n"
-			if media {
+			if len(w.media) > mediaStart {
 				result += "[media]\n"
 			}
 			tools.tool("tool", response.Get("id").String(), result, value.Get("error").Exists() || reasoningToolSignal(value) == toolFailure)
-		case part.Get("thoughtSignature").Exists():
 		default:
+			media := geminiMediaPart(part)
+			if !media && (part.Get("thoughtSignature").Exists() || part.Get("thought_signature").Exists()) {
+				break
+			}
 			kind := "part"
 			part.ForEach(func(key, _ gjson.Result) bool {
 				kind = key.String()
 				return false
 			})
-			w.placeholder(&text.Builder, kind, geminiMediaPart(part))
+			w.placeholder(&text.Builder, kind, part, media)
 		}
 		return true
 	})
 	w.add(tools.entry("tool"))
 	w.add(text.entry(role))
+}
+
+/**
+ * @brief Read the function result from either Gemini request spelling.
+ * @param part Gemini content part.
+ * @return Function result, or an absent result when this is another part type.
+ */
+func reasoningGeminiFunctionResponse(part gjson.Result) gjson.Result {
+	if response := part.Get("functionResponse"); response.Type != gjson.Null {
+		return response
+	}
+	return part.Get("function_response")
 }
 
 // Codex CLI interleaves tool definitions and its own configuration changes with
@@ -696,7 +874,12 @@ var claudeCodeAuxiliaryPrompts = []string{
 	"<system-reminder>This is a side question from the user.",
 }
 
-func claudeCodeAuxiliaryRequest(body []byte) bool {
+/**
+ * @brief 只识别最后一条用户消息中的 Claude Code 固定请求，忽略工具结果和历史提示。
+ * @param body 原始 Messages 请求
+ * @return 判档日志中的特殊触发类型，普通业务请求返回空字符串
+ */
+func claudeCodeSpecialRequest(body []byte) string {
 	array := parseJSONBytesNoCopy(body).Get("messages").Array()
 	for _, message := range slices.Backward(array) {
 		switch message.Get("role").String() {
@@ -704,30 +887,46 @@ func claudeCodeAuxiliaryRequest(body []byte) bool {
 			continue
 		case "user":
 		default:
-			return false
+			return ""
 		}
-		content := message.Get("content")
-		if content.Type == gjson.String {
-			return claudeCodeAuxiliaryPrompt(content.String())
-		}
-		auxiliary := false
-		content.ForEach(func(_, block gjson.Result) bool {
-			auxiliary = block.Get("type").String() == "text" && claudeCodeAuxiliaryPrompt(block.Get("text").String())
-			return !auxiliary
-		})
-		return auxiliary
+		return claudeCodePromptKind(message.Get("content"), false)
 	}
-	return false
+	return ""
 }
 
-func claudeCodeAuxiliaryPrompt(text string) bool {
-	text = strings.TrimSpace(text)
-	for _, prefix := range claudeCodeAuxiliaryPrompts {
-		if strings.HasPrefix(text, prefix) {
-			return true
+/**
+ * @brief 区分 Claude Code 的旁路提示、压缩指令和压缩后的会话开头。
+ * @param content 消息的字符串或内容块数组
+ * @param first 检查首条消息的续接标记，否则检查末条用户消息的请求类型
+ * @return 特殊提示类型，未匹配时返回空字符串
+ */
+func claudeCodePromptKind(content gjson.Result, first bool) string {
+	var kind string
+	content.ForEach(func(_, block gjson.Result) bool {
+		if block.Get("type").Str == "text" {
+			block = block.Get("text")
 		}
-	}
-	return false
+		text := strings.TrimSpace(block.Str)
+		if first {
+			if strings.HasPrefix(text, "This session is being continued from a previous conversation that ran out of context.") {
+				kind = "claude_resume"
+			}
+			return kind == ""
+		}
+		if strings.HasPrefix(text, "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.") &&
+			strings.Contains(text, "Your task is to create a detailed summary of the conversation so far") {
+			kind = "claude_compaction"
+			return false
+		}
+		for _, prefix := range claudeCodeAuxiliaryPrompts {
+			if strings.HasPrefix(text, prefix) {
+				kind = "auxiliary"
+				return false
+			}
+		}
+		return true
+	})
+	return kind
 }
 
 func truncateUTF8(text string, limit int) string {
@@ -790,7 +989,7 @@ func reasoningTurnInput(body []byte, client protocol.Protocol) (user, failed boo
 /**
  * @brief Recognize user input merged with Claude Code tool results, excluding reminders and local commands.
  * @param body Incoming Anthropic request.
- * @return Whether the latest relevant message includes genuine user text.
+ * @return Whether the latest relevant message includes genuine user input.
  * @return Whether a tool failure or new constraint requires early reevaluation.
  */
 func anthropicTurnInput(body []byte) (user, failed bool) {
@@ -811,27 +1010,29 @@ func anthropicTurnInput(body []byte) (user, failed bool) {
 		if content.Type == gjson.String {
 			return true, false
 		}
-		hasText, hasTool := false, false
+		hasInput, hasTool := false, false
 		content.ForEach(func(_, block gjson.Result) bool {
 			switch block.Get("type").String() {
 			case "tool_result":
 				hasTool = true
 				failed = failed || reasoningToolSignal(block) != toolUnchanged
 			case "text":
-				hasText = hasText || !claudeCodeNonInput(block.Get("text").String())
+				hasInput = hasInput || !claudeCodeNonInput(block.Get("text").String())
+			case "image":
+				hasInput = true
 			}
 			return true
 		})
-		if !hasText && !hasTool {
+		if !hasInput && !hasTool {
 			continue
 		}
-		return hasText, failed
+		return hasInput, failed
 	}
 	return false, false
 }
 
 /**
- * @brief Distinguish visible user text from Gemini function responses and thoughts.
+ * @brief Distinguish visible user input from Gemini function responses and thoughts.
  * @param body Incoming Gemini request.
  * @return Whether the final content supplies user input.
  * @return Whether a tool failure or new constraint requires early reevaluation.
@@ -846,9 +1047,10 @@ func geminiTurnInput(body []byte) (user, failed bool) {
 		return false, false
 	}
 	last.Get("parts").ForEach(func(_, part gjson.Result) bool {
-		if response := part.Get("functionResponse.response"); part.Get("functionResponse").Exists() {
+		if call := reasoningGeminiFunctionResponse(part); call.Exists() {
+			response := call.Get("response")
 			failed = failed || response.Get("error").Exists() || reasoningToolSignal(response) != toolUnchanged
-		} else if part.Get("text").Exists() && !part.Get("thought").Bool() {
+		} else if !part.Get("thought").Bool() && (part.Get("text").Exists() || part.Get("inlineData").Exists() || part.Get("inline_data").Exists()) {
 			user = true
 		}
 		return true

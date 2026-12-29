@@ -16,6 +16,8 @@
 - **Codex 预热**：`generate:false` 请求没有可判断的输入，记 `skipped/prewarm`，按客户端等级发送，不改动会话状态与待确认降级。
 - **Codex guardian 审批子代理**（请求头 `X-OpenAI-Subagent: guardian`）：审查的是另一代理的计划动作，判断模型会按被审任务定级，故记 `skipped/guardian` 并按客户端等级发送。
 - **Claude Code 旁路 fork**：下一句建议、离开回顾、会话命名、子代理进度标签、`/btw` 这类回放主会话并追加固定提示的单轮请求，按最后一条 user 消息的提示前缀识别（前缀见 `reasoning_context.go`）。它们带主会话 ID 且复用主请求参数以共享 prompt cache，只读沿用会话当前生效等级（无则保留客户端设置），trigger 记 `auxiliary`，不推进会话等级与降级确认。
+- **Claude Code 压缩摘要**仅匹配最后一条 user 消息中的固定文本指令。自动档按 `medium` 发送，保留原对话的顶层等级与消息级切档历史，摘要自己的切档不写回。日志记 `status=fixed`、`trigger=claude_compaction`，不填模型建议。显式后缀仍优先。压缩后的首条消息含 Claude Code 续接标记时，首条消息摘要参与会话身份，即使恢复时只有工具结果也会重新判断。
+- **Codex 加密委派**在没有已生效等级、没有可读用户任务且 `NEW_TASK` 仅有加密正文时保留客户端档位，记 `skipped/encrypted_task`。出现可读的任务、代理消息或工具输出后再判断。已有会话的普通加密片段不触发跳过。
 
 Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于客户端注入的主动委派指令，判档不会改变这一点。上游只看到目录指定的 `xhigh`（`X-Codex-Turn-Metadata.reasoning_effort=ultra` 是唯一标记），子代理请求按各自的上下文分别判档，可以用更低的档位提速。
 
@@ -47,7 +49,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 
 ## 判断投影
 
-判断 state 只发 `conversation`，不发当前生效等级：回放显示它把判断锚向现等级、只会阻碍降档，迟滞由降级确认负责。
+判断文本只发 `conversation`，不发当前生效等级。图片按实际模型的原生协议另附。回放显示当前等级会阻碍降档，迟滞由降级确认负责。
 
 ### 内容取舍
 
@@ -56,10 +58,12 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 - **剔除**：Claude Code 本地命令块（`<local-command-caveat>`/`<local-command-stdout>`/`<local-command-stderr>` 及无参数的 `<command-name>`）既非任务也非指令。只含提醒或本地命令块的 user 消息不算本轮输入。Codex 的 `additional_tools`、`configuration_update` item 不是会话内容，投影与“本轮是否为用户输入”判断均跳过。Anthropic 投影跳过 thinking 块。
 - **占位**：历史中的媒体和未知 item/block/part 类型都投影为 `[类型]`，照常判断，以免整段会话被一张旧截图或一个新类型永久作废。Fernet 密文（`gAAAAA…`，Codex agent 消息与 reasoning 密文，含 JSON 参数和 code-mode 源码）统一替换为 `[encrypted]`；Anthropic thinking 签名与 Gemini thoughtSignature 本就不进投影。
 - **Codex 多代理 v2**：`agent_message`（派发任务、代理间消息与最终回报）是会话内容，加密的 `encrypted_content` 部分投影为 `[encrypted]`。子代理线程的 user 消息只有注入上下文，没有真实用户任务时，以父代理的 NEW_TASK 及同一发送方后续消息作为截断摘要中的原始任务与最新要求；主线程只收到发给自己的回报，不受影响。
+- **图片**：最后一次模型输出之后的内联 PNG、JPEG、WebP 按出现顺序附在判档请求中，正文保留占位。工具新图触发 `tool_image` 提前重评，Claude 消息级切档仍须等待用户输入。判档缓存键包含图片类型、内容和顺序。文本脱敏不做 OCR，调试日志按实际请求记录图片。
+- **图片协议**：按重定向后的模型选择。Jev 使用 `state.images` 引用 `assets` 并开启图片请求头，每边限制 280–1568 像素，必要时等比缩小、补白或将 WebP 转 PNG。GPT 和 Gemini 分别使用消息中的 `input_image` 和 `input` 里的 `image`。SubQ、阿里云、vllm-sr 的 `images` 分别为 Base64 对象、URL 对象和 data URL 字符串。无法接收整批图片的候选在本地跳过，不计费、不冷却。
 - **上下文不完整**只有三种：
   - 请求结构损坏（JSON 无效、未知 role、content 形状错误；Chat 工具调用与 Codex `reasoning` 的 `content: null` 属正常形状）；
   - 仍带 `previous_response_id`（WS 与本进程 HTTP 续接已先用内存历史补全，剩下的说明历史只在上游）；
-  - 最新一段输入（最后一个模型产出之后，含工具结果的数组或字符串化内容）带图片/文件，复用轮也须检查。
+  - 最新一段输入含无法读取的媒体（如外链、文件 ID、非图片附件），或所有候选都无法接收全部图片。复用轮也须检查本轮媒体。
 
 ### 超限裁剪
 

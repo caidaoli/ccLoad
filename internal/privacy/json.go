@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -322,6 +323,7 @@ type jsonPatcher struct {
 	rawNext         int
 	known           bool // collect session values instead of policy detections
 	replacements    map[int]string
+	decisionMedia   map[int]bool ///< 原生判档图片字段及有效资产引用的原文位置。
 	reasoning       map[int]reasoningJSONPatch
 	reasoningBytes  int
 }
@@ -431,7 +433,7 @@ func (p *jsonPatcher) collectEncrypted(body []byte, from int) int {
 		}
 		payload := value[1:]
 		n := bytes.IndexByte(payload, '"')
-		if n < minCiphertext || !validBase64Payload(payload[:n]) {
+		if n < minCiphertext || !validBase64Payload(payload[:n], "+/_-") {
 			continue
 		}
 		at := len(body) - len(payload)
@@ -647,12 +649,85 @@ func (s *Session) walk(value gjson.Result, restore bool, ctx jsonContext, p *jso
 		})
 		return err
 	case value.Type == gjson.String:
+		if p.decisionMedia[value.Index] {
+			return nil
+		}
 		if assigned, err := p.replaceAssigned(value); assigned {
 			return err
 		}
 		return s.walkString(value, restore, ctx, p)
 	}
 	return nil
+}
+
+/**
+ * @brief 识别判档请求中由上游按媒体格式解析的字段，Jev 的引用须指向请求中的有效资产。
+ * @param members 顶层判档请求对象的成员。
+ * @return 应原样写出的字符串位置，无有效图片时为 nil。
+ */
+func decisionImageFields(members []jsonMember) map[int]bool {
+	var fields map[int]bool
+	keepImage := func(media, payload gjson.Result) bool {
+		data := JSONString(payload)
+		if len(data) == 0 || len(data)%4 != 0 || !validBase64Payload([]byte(data), "+/") {
+			return false
+		}
+		if fields == nil {
+			fields = make(map[int]bool)
+		}
+		fields[media.Index], fields[payload.Index] = true, true
+		return true
+	}
+	if images := last(members, "images"); images.IsArray() {
+		images.ForEach(func(_, image gjson.Result) bool {
+			if image.IsObject() {
+				var buf [2]jsonMember
+				item := objectMembers(image, buf[:0])
+				media := last(item, "mediaType")
+				switch JSONString(media) {
+				case "image/png", "image/jpeg", "image/webp":
+					keepImage(media, last(item, "base64"))
+				}
+			}
+			return true
+		})
+	}
+	state, assets := last(members, "state"), last(members, "assets")
+	if !state.IsObject() || !assets.IsObject() {
+		return fields
+	}
+	references := last(objectMembers(state, nil), "images")
+	if !references.IsArray() {
+		return fields
+	}
+	byID := make(map[string]gjson.Result)
+	assets.ForEach(func(key, asset gjson.Result) bool {
+		byID[JSONString(key)] = asset
+		return true
+	})
+	references.ForEach(func(_, ref gjson.Result) bool {
+		id := JSONString(ref)
+		if len(id) != 36 || uuid.Validate(id) != nil {
+			return true
+		}
+		asset := byID[id]
+		if !asset.IsObject() {
+			return true
+		}
+		var buf [3]jsonMember
+		item := objectMembers(asset, buf[:0])
+		if lastString(item, "type") == "image" {
+			media := last(item, "format")
+			switch JSONString(media) {
+			case "png", "jpg", "jpeg":
+				if keepImage(media, last(item, "data_base64")) {
+					fields[ref.Index] = true
+				}
+			}
+		}
+		return true
+	})
+	return fields
 }
 
 /**
@@ -665,6 +740,9 @@ func (s *Session) walk(value gjson.Result, restore bool, ctx jsonContext, p *jso
  * @return 遍历或替换失败时的错误，成功为 nil。
  */
 func (s *Session) walkObject(members []jsonMember, restore bool, parent jsonContext, p *jsonPatcher, depth int) error {
+	if parent.root && !restore && s != nil && s.parent != nil {
+		p.decisionMedia = decisionImageFields(members)
+	}
 	event, role := lastString(members, "type"), lastString(members, "role")
 	if !parent.data && !parent.definition && (parent.root || parent.reasoning == reasoningJSONBlock || parent.reasoning == reasoningJSONRootItem) {
 		if event == "" && parent.key == "reasoning_details" {
@@ -799,20 +877,21 @@ func base64PayloadSize[T string | []byte](text T) int {
 	if encoding < 0 || !bytes.EqualFold(header[encoding:], []byte(";base64")) {
 		return -1
 	}
-	if len(bytes.Trim(header[:encoding], alnum+"!#$&^_.+-/;=")) != 0 || !validBase64Payload(payload) {
+	if len(bytes.Trim(header[:encoding], alnum+"!#$&^_.+-/;=")) != 0 || !validBase64Payload(payload, "+/_-") {
 		return -1
 	}
 	return len(payload)
 }
 
 /**
- * @brief 检查标准与 URL-safe Base64 字符集及末尾填充，不解码载荷。
+ * @brief 检查指定的 Base64 字符集及末尾填充，不解码载荷。
  * @param payload 待检查的字符串内容。
+ * @param extra 字母和数字之外允许的字符。
  * @return 字符均合法且填充不超过两个等号时为真。
  */
-func validBase64Payload(payload []byte) bool {
+func validBase64Payload(payload []byte, extra string) bool {
 	unpadded := bytes.TrimRight(payload, "=")
-	return len(payload)-len(unpadded) <= 2 && len(bytes.Trim(unpadded, alnum+"+/_-")) == 0
+	return len(payload)-len(unpadded) <= 2 && len(bytes.Trim(unpadded, alnum+extra)) == 0
 }
 
 /**

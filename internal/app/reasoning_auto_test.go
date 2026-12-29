@@ -27,10 +27,21 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+/**
+ * @brief 判档服务收到的会话和原生图片附件。
+ */
 type reasoningAutoJudgeRequest struct {
-	Conversation string `json:"conversation"`
-	// Levels are the criteria keys in request order.
-	Levels []string `json:"-"`
+	Conversation string                    `json:"conversation"` ///< 判档会话正文
+	Levels       []string                  `json:"-"`            ///< 按请求顺序排列的档位
+	Images       []reasoningAutoJudgeImage `json:"-"`            ///< state 之外的图片附件
+}
+
+/**
+ * @brief System One 判档请求中的原生图片附件。
+ */
+type reasoningAutoJudgeImage struct {
+	MediaType string `json:"mediaType"` ///< 图片 MIME 类型
+	Base64    string `json:"base64"`    ///< 不含数据 URL 前缀的图片正文
 }
 
 type reasoningAutoJudgeFixture struct {
@@ -40,7 +51,24 @@ type reasoningAutoJudgeFixture struct {
 	respond  func(http.ResponseWriter, *http.Request, int)
 }
 
+/**
+ * @brief 启动默认模型的 System One 模拟服务。
+ * @param t 测试生命周期
+ * @param efforts 按请求顺序返回的档位，可带置信度
+ * @return 模拟服务及其已接收的请求
+ */
 func newReasoningAutoJudge(t testing.TB, efforts ...string) *reasoningAutoJudgeFixture {
+	return newReasoningAutoJudgeForModel(t, "judge", efforts...)
+}
+
+/**
+ * @brief 启动指定实际判档模型的 System One 模拟服务。
+ * @param t 测试生命周期
+ * @param decisionModel 上游应收到的实际模型
+ * @param efforts 按请求顺序返回的档位，可带置信度
+ * @return 模拟服务及其已接收的请求
+ */
+func newReasoningAutoJudgeForModel(t testing.TB, decisionModel string, efforts ...string) *reasoningAutoJudgeFixture {
 	t.Helper()
 	judge := &reasoningAutoJudgeFixture{}
 	judge.respond = func(w http.ResponseWriter, _ *http.Request, index int) {
@@ -57,7 +85,7 @@ func newReasoningAutoJudge(t testing.TB, efforts ...string) *reasoningAutoJudgeF
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"model": "judge", "answers": map[string]any{"effort": answer},
+			"model": decisionModel, "answers": map[string]any{"effort": answer},
 			"usage": map[string]any{"input_tokens": 1000, "output_tokens": 100},
 		})
 	}
@@ -68,8 +96,9 @@ func newReasoningAutoJudge(t testing.TB, efforts ...string) *reasoningAutoJudgeF
 			return
 		}
 		var body struct {
-			Model     string `json:"model"`
-			State     string `json:"state"`
+			Model     string                    `json:"model"`
+			State     string                    `json:"state"`
+			Images    []reasoningAutoJudgeImage `json:"images"`
 			Questions struct {
 				Effort struct {
 					Criteria json.RawMessage `json:"criteria"`
@@ -90,9 +119,10 @@ func newReasoningAutoJudge(t testing.TB, efforts ...string) *reasoningAutoJudgeF
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if body.Model != "judge" || !utf8.ValidString(request.Conversation) {
+		if body.Model != decisionModel || !utf8.ValidString(request.Conversation) {
 			t.Errorf("invalid decision state: model=%q, valid UTF-8=%v", body.Model, utf8.ValidString(request.Conversation))
 		}
+		request.Images = body.Images
 		gjson.ParseBytes(body.Questions.Effort.Criteria).ForEach(func(level, _ gjson.Result) bool {
 			request.Levels = append(request.Levels, level.String())
 			return true
@@ -917,6 +947,74 @@ func TestReasoningAutoCodexAgentMessages(t *testing.T) {
 }
 
 /**
+ * @brief Defer judgment of an encrypted subagent task until readable evidence arrives.
+ * @param t Test case.
+ */
+func TestReasoningAutoCodexEncryptedSubagentTask(t *testing.T) {
+	t.Parallel()
+	judge := newReasoningAutoJudge(t, "high", "medium", "low")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+		name: "codex-subagent", upstreamProtocol: "codex", models: "gpt-5.6-sol",
+	}}, []string{business.server.URL})
+	text := func(value string) map[string]any { return map[string]any{"type": "input_text", "text": value} }
+	input := []any{
+		map[string]any{"type": "message", "role": "user", "content": []any{text("# AGENTS.md instructions for /repo\n\nUse gofmt.")}},
+		map[string]any{"type": "agent_message", "author": "/root", "recipient": "/root/storage_review", "content": []any{
+			text("Message Type: NEW_TASK\nTask name: /root/storage_review\nSender: /root\nPayload:\n"),
+			map[string]any{"type": "encrypted_content", "encrypted_content": "gAAAAABqy1lo" + strings.Repeat("Ab0-", 120) + "=="},
+		}},
+	}
+	request := func(thread string, input []any) {
+		reasoningAutoRequest(t, env, "/v1/responses", map[string]any{
+			"model": "gpt-5.6-sol", "stream": true, "input": input, "reasoning": map[string]string{"effort": "xhigh"},
+		}, map[string]string{"Session-Id": "codex-root", "Thread-Id": thread})
+	}
+	request("encrypted", input)
+	if got := len(judge.snapshot()); got != 0 {
+		t.Fatalf("encrypted task without readable evidence made %d decision requests, want 0", got)
+	}
+	assertReasoningAutoEfforts(t, business.snapshot(), "xhigh")
+	entry := waitForProxyLogMatching(t, env, func(e *model.LogEntry) bool { return e.ReasoningDecision != nil })
+	if d := entry.ReasoningDecision; d.Status != "skipped" || d.Reason != "encrypted_task" || d.ContextIncomplete || d.ClientEffort != "xhigh" {
+		t.Fatalf("encrypted task log metadata=%+v", d)
+	}
+	for i, output := range []string{"Found the migration test.", "The migration test passed."} {
+		callID := fmt.Sprintf("call-%d", i)
+		input = append(input,
+			map[string]any{"type": "function_call", "call_id": callID, "name": "shell", "arguments": "{}"},
+			map[string]any{"type": "function_call_output", "call_id": callID, "output": output},
+		)
+		request("encrypted", input)
+	}
+	assertReasoningAutoEfforts(t, business.snapshot(), "xhigh", "high", "high")
+	decisions := judge.snapshot()
+	if len(decisions) != 1 || !strings.Contains(decisions[0].Conversation, "Found the migration test.") {
+		t.Fatalf("expected one decision on the first readable tool result, got %+v", decisions)
+	}
+	request("plaintext", []any{input[0], map[string]any{
+		"type": "agent_message", "author": "/root", "recipient": "/root/storage_review", "content": []any{
+			text("Message Type: NEW_TASK\nTask name: /root/storage_review\nSender: /root\nPayload:\nReview the storage migration."),
+		},
+	}})
+	assertReasoningAutoEfforts(t, business.snapshot(), "xhigh", "high", "high", "medium")
+	decisions = judge.snapshot()
+	if len(decisions) != 2 || !strings.Contains(decisions[1].Conversation, "Review the storage migration.") {
+		t.Fatalf("expected judgment of the plaintext task, got %+v", decisions)
+	}
+	// An encrypted follow-up adds no evidence. A readable one can replace the missing task.
+	followup := func(payload string) map[string]any {
+		return map[string]any{"type": "agent_message", "author": "/root", "recipient": "/root/storage_review", "content": []any{
+			text("Message Type: MESSAGE\nTask name: /root/storage_review\nSender: /root\nPayload:\n" + payload),
+			map[string]any{"type": "encrypted_content", "encrypted_content": "opaque"},
+		}}
+	}
+	request("followup", []any{input[1], followup("")})
+	request("followup", []any{input[1], followup("Only list the migration files.")})
+	assertReasoningAutoEfforts(t, business.snapshot()[4:], "xhigh", "low")
+}
+
+/**
  * @brief Preserve a parent task when the subagent has only injected user messages.
  * @param t Test case.
  */
@@ -1064,6 +1162,78 @@ func TestReasoningAutoClaudeCodeAuxiliaryRequestsLeaveSessionState(t *testing.T)
 		if d := entry.ReasoningDecision; d.SuggestedEffort != "" || d.AppliedEffort != applied {
 			t.Fatalf("%s background request log metadata=%+v", status, d)
 		}
+	}
+}
+
+/**
+ * @brief 压缩摘要独立切档，重建历史后的首个工具轮按剩余业务重新判断。
+ * @param t 测试生命周期
+ */
+func TestReasoningAutoClaudeCompaction(t *testing.T) {
+	t.Parallel()
+	const summary = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nYour task is to create a detailed summary of the conversation so far."
+	const resumed = "This session is being continued from a previous conversation that ran out of context. The summary follows."
+	for _, beta := range []string{"per-turn-control-2026-07-01", ""} {
+		t.Run("beta="+beta, func(t *testing.T) {
+			judge := newReasoningAutoJudge(t, "low", "high", "medium:0.4", "xhigh")
+			business := newReasoningAutoBusiness(t)
+			env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+				name: "compact", upstreamProtocol: "anthropic", models: "claude-opus-5-6",
+			}}, []string{business.server.URL})
+			headers := map[string]string{"X-Claude-Code-Session-Id": "0b6f6a4e-3f0e-4a59-9a0d-6f2b8c1d2e31", "Anthropic-Beta": beta}
+			send := func(messages ...any) {
+				reasoningAutoRequest(t, env, "/v1/messages", map[string]any{
+					"model": "claude-opus-5-6", "max_tokens": 1024, "messages": messages,
+				}, headers)
+			}
+			user := func(blocks ...any) map[string]any { return map[string]any{"role": "user", "content": blocks} }
+			text := func(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+			task := user(text("Inspect the current test result."))
+			call := map[string]any{"role": "assistant", "content": []any{map[string]any{
+				"type": "tool_use", "id": "toolu_1", "name": "read", "input": map[string]any{},
+			}}}
+			result := map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Tests passed."}
+			send(task)
+			send(task, call, user(result, text(summary)))
+			if got := len(judge.snapshot()); got != 1 {
+				t.Fatalf("summary invoked the judge, calls=%d", got)
+			}
+			entry := waitForProxyLogMatching(t, env, func(e *model.LogEntry) bool {
+				return e.ReasoningDecision != nil && e.ReasoningDecision.Trigger == "claude_compaction"
+			})
+			if d := entry.ReasoningDecision; d.Status != "fixed" || d.PreviousEffort != "low" || d.AppliedEffort != "medium" || d.SuggestedEffort != "" {
+				t.Fatalf("summary metadata=%+v", d)
+			}
+			wire := business.snapshot()[1]
+			if beta != "" {
+				if gjson.GetBytes(wire, "output_config.effort").Str != "low" || gjson.GetBytes(wire, "messages.3.output_config.effort").Str != "medium" {
+					t.Fatal("summary did not preserve the cached base and apply a message-level switch")
+				}
+			} else {
+				assertReasoningAutoEfforts(t, [][]byte{wire}, "medium")
+			}
+			send(user(text("Check a separate task in the same session.")))
+			replay := user(text("<system-reminder>context</system-reminder>"), text(resumed))
+			send(replay, call, user(result))
+			send(user(text("Review another independent issue.")))
+			send(replay, call, user(result), call, user(result))
+			assertReasoningAutoEfforts(t, business.snapshot()[2:], "high", "medium", "xhigh", "medium")
+			if got := judge.snapshot(); len(got) != 4 || !strings.Contains(got[2].Conversation, resumed) {
+				t.Fatalf("expected one new decision for the resumed task, total calls=%d", len(got))
+			}
+			if beta != "" {
+				send(task, call, user(result))
+				assertReasoningAutoEfforts(t, business.snapshot()[6:], "low")
+				if gjson.GetBytes(business.snapshot()[6], "messages.#").Int() != 3 {
+					t.Fatal("summary switch leaked into the original history")
+				}
+			}
+			reasoningAutoRequest(t, env, "/v1/messages", map[string]any{
+				"model": "claude-opus-5-6(high)", "max_tokens": 1024, "messages": []any{user(text(summary))},
+			}, headers)
+			requests := business.snapshot()
+			assertReasoningAutoEfforts(t, requests[len(requests)-1:], "high")
+		})
 	}
 }
 
@@ -1622,6 +1792,233 @@ func TestReasoningAutoHistoricalMediaAndUnknownTypesStayJudged(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 可完整解码的单像素图片，用来区分图片内容与媒体类型。
+ */
+const (
+	reasoningAutoBlackPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==" ///< 黑色 PNG
+	reasoningAutoWhitePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==" ///< 白色 PNG
+	reasoningAutoGrayJPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEi" +
+		"MEExNDk7Pj4+JS5ESUM8SDc9Pjv/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AL//Z" ///< 灰色 JPEG
+)
+
+/**
+ * @brief 验证各 API 入口把本轮用户与工具图片作为原生附件交给判档模型。
+ * @param t 测试生命周期
+ */
+func TestReasoningAutoImageInputs(t *testing.T) {
+	t.Parallel()
+	const (
+		responsesPath = "/v1/responses"
+		claudePath    = "/v1/messages"
+		geminiPath    = "/v1beta/models/gpt-5.6-sol:streamGenerateContent?alt=sse"
+		codexImage    = `{"type":"input_image","image_url":"data:image/png;base64,` + reasoningAutoBlackPNG + `"}`
+		claudeImage   = `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + reasoningAutoBlackPNG + `"}}`
+		geminiImage   = `{"inlineData":{"mimeType":"image/jpeg","data":"` + reasoningAutoGrayJPEG + `"}}`
+		greenWebP     = "UklGRhwAAABXRUJQVlA4TA8AAAAvA0AAAAdQwIj+ByKi/wEA"
+	)
+	const decisionModel = "subq-snap-1.3"
+	codexOutput := fmt.Sprintf("%q", `[{"type":"input_text","text":"Captured the diagram."},`+codexImage+`]`)
+	for _, tc := range []struct {
+		name, path, upstream, body string
+		image                      reasoningAutoJudgeImage
+		text                       string
+	}{
+		{
+			"codex", responsesPath, "codex",
+			`{"model":"gpt-5.6-sol","input":[{"role":"user","content":[{"type":"input_text","text":"Inspect the diagram."},` + codexImage + `]}]}`,
+			reasoningAutoJudgeImage{"image/png", reasoningAutoBlackPNG}, "Inspect the diagram.",
+		},
+		{
+			"codex_single_part", responsesPath, "codex",
+			`{"model":"gpt-5.6-sol","input":[{"role":"user","content":"Inspect the diagram."},` +
+				`{"type":"function_call_output","call_id":"call-1","output":` + codexImage + `}]}`,
+			reasoningAutoJudgeImage{"image/png", reasoningAutoBlackPNG}, "Inspect the diagram.",
+		},
+		{
+			"computer_screenshot", responsesPath, "codex",
+			`{"model":"gpt-5.6-sol","input":[{"role":"user","content":"Inspect the screen."},` +
+				`{"type":"computer_call_output","call_id":"call-1","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,` + reasoningAutoBlackPNG + `"}}]}`,
+			reasoningAutoJudgeImage{"image/png", reasoningAutoBlackPNG}, "Inspect the screen.",
+		},
+		{
+			"codex_tool", responsesPath, "codex",
+			`{"model":"gpt-5.6-sol","input":[{"role":"user","content":"Inspect the diagram."},` +
+				`{"type":"function_call","call_id":"call-1","name":"capture","arguments":"{}"},` +
+				`{"type":"function_call_output","call_id":"call-1","output":` + codexOutput + `}]}`,
+			reasoningAutoJudgeImage{"image/png", reasoningAutoBlackPNG}, "Captured the diagram.",
+		},
+		{
+			"claude", claudePath, "anthropic",
+			`{"model":"gpt-5.6-sol","max_tokens":1024,"messages":[{"role":"user","content":[{"type":"text","text":"Inspect the diagram."},` + claudeImage + `]}]}`,
+			reasoningAutoJudgeImage{"image/png", reasoningAutoBlackPNG}, "Inspect the diagram.",
+		},
+		{
+			"claude_tool", claudePath, "anthropic",
+			`{"model":"gpt-5.6-sol","max_tokens":1024,"messages":[{"role":"user","content":"Inspect the diagram."},` +
+				`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"capture","input":{}}]},` +
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"Captured the diagram."},` + claudeImage + `]}]}]}`,
+			reasoningAutoJudgeImage{"image/png", reasoningAutoBlackPNG}, "Captured the diagram.",
+		},
+		{
+			"gemini", geminiPath, "codex",
+			`{"contents":[{"role":"user","parts":[` + geminiImage + `]}]}`,
+			reasoningAutoJudgeImage{"image/jpeg", reasoningAutoGrayJPEG}, "[inlineData]",
+		},
+		{
+			"gemini_webp", geminiPath, "codex",
+			`{"contents":[{"role":"user","parts":[{"text":"Inspect this WebP."},{"inline_data":{"mime_type":"image/webp","data":"` + greenWebP + `"}}]}]}`,
+			reasoningAutoJudgeImage{"image/webp", greenWebP}, "Inspect this WebP.",
+		},
+		{
+			"gemini_tool", geminiPath, "codex",
+			`{"contents":[{"role":"user","parts":[{"text":"Inspect the diagram."}]},` +
+				`{"role":"model","parts":[{"functionCall":{"name":"capture","args":{}}}]},` +
+				`{"role":"user","parts":[{"functionResponse":{"name":"capture","response":{"result":"Captured the diagram."},"parts":[` + geminiImage + `]}}]}]}`,
+			reasoningAutoJudgeImage{"image/jpeg", reasoningAutoGrayJPEG}, "Captured the diagram.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			judge := newReasoningAutoJudgeForModel(t, decisionModel, "high")
+			business := newReasoningAutoBusiness(t)
+			env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+				name: "image-client", upstreamProtocol: tc.upstream, models: "gpt-5.6-sol",
+			}}, []string{business.server.URL})
+			updateReasoningTestChannel(t, env, 1, func(cfg *model.Config) {
+				cfg.ModelEntries[0].RedirectModel = decisionModel
+			})
+			reasoningAutoRequest(t, env, tc.path, json.RawMessage(tc.body), nil)
+			decisions := judge.snapshot()
+			if len(decisions) != 1 {
+				t.Fatalf("decision requests=%d, want 1", len(decisions))
+			}
+			if got := decisions[0].Images; !slices.Equal(got, []reasoningAutoJudgeImage{tc.image}) {
+				t.Errorf("decision images=%+v, want %+v", got, tc.image)
+			}
+			conversation := decisions[0].Conversation
+			if !strings.Contains(conversation, tc.text) || strings.Contains(conversation, tc.image.Base64) {
+				t.Errorf("decision conversation=%q, want %q and no image payload", conversation, tc.text)
+			}
+			assertReasoningAutoEfforts(t, business.snapshot(), "high")
+		})
+	}
+}
+
+/**
+ * @brief 工具的新截图触发重判，首选渠道无法接收所有图片时整批切换。
+ * @param t 测试生命周期。
+ */
+func TestReasoningAutoToolImageFailover(t *testing.T) {
+	t.Parallel()
+	const backup = "subq-snap-latest"
+	first := newReasoningAutoJudge(t, "low")
+	second := newReasoningAutoJudgeForModel(t, backup, "high")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, first.server.URL, []testChannel{
+		{name: "business", upstreamProtocol: "openai", models: "gpt-5.6-sol"},
+		{name: "backup", authType: model.AuthTypeSystemOne, models: "judge", apiKey: "sk-judge", priority: -10,
+			modelEntries: []model.ModelEntry{{Model: "judge", RedirectModel: backup}}},
+	}, []string{business.server.URL, second.server.URL})
+	headers := map[string]string{"Session-Id": "image-turn"}
+	const path = "/v1/chat/completions"
+	reasoningAutoRequest(t, env, path, reasoningAutoChatBody("Inspect the screen."), headers)
+	updateReasoningTestChannel(t, env, 1, func(cfg *model.Config) {
+		cfg.ModelEntries[0].RedirectModel = "decision-model"
+	})
+	var parts []string
+	for range 5 {
+		parts = append(parts, `{"type":"image_url","image_url":{"url":"data:image/png;base64,`+reasoningAutoBlackPNG+`"}}`)
+	}
+	body := reasoningAutoToolBody("[" + strings.Join(parts, ",") + "]")
+	reasoningAutoRequest(t, env, path, body, headers)
+	assertReasoningAutoEfforts(t, business.snapshot(), "low", "high")
+	got := second.snapshot()
+	if len(first.snapshot()) != 1 || len(got) != 1 || len(got[0].Images) != len(parts) || strings.Contains(got[0].Conversation, reasoningAutoBlackPNG) {
+		t.Fatal("expected only the backup to receive the complete image batch as attachments")
+	}
+}
+
+/**
+ * @brief 验证 Chat 历史图片只留占位，且本轮图片参与判档缓存区分。
+ * @param t 测试生命周期
+ */
+func TestReasoningAutoChatImageCache(t *testing.T) {
+	t.Parallel()
+	const decisionModel = "subq-snap-1.3"
+	judge := newReasoningAutoJudgeForModel(t, decisionModel, "high", "medium")
+	business := newReasoningAutoBusiness(t)
+	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+		name: "chat-image", upstreamProtocol: "openai", models: "gpt-5.6-sol",
+	}}, []string{business.server.URL})
+	updateReasoningTestChannel(t, env, 1, func(cfg *model.Config) {
+		cfg.ModelEntries[0].RedirectModel = decisionModel
+	})
+	for _, png := range []string{reasoningAutoBlackPNG, reasoningAutoWhitePNG, reasoningAutoBlackPNG} {
+		body := fmt.Sprintf(`{"model":"gpt-5.6-sol","messages":[`+
+			`{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,%s"}}]},`+
+			`{"role":"assistant","content":"I have read the old diagram."},`+
+			`{"role":"user","content":[{"type":"text","text":"Inspect the new diagram."},`+
+			`{"type":"image_url","image_url":{"url":"data:image/png;base64,%s"}}]}]}`, reasoningAutoGrayJPEG, png)
+		reasoningAutoRequest(t, env, "/v1/chat/completions", json.RawMessage(body), nil)
+	}
+	decisions := judge.snapshot()
+	if len(decisions) != 2 {
+		t.Fatalf("decision requests=%d, want 2 for two distinct images", len(decisions))
+	}
+	for i, png := range []string{reasoningAutoBlackPNG, reasoningAutoWhitePNG} {
+		if got := decisions[i].Images; !slices.Equal(got, []reasoningAutoJudgeImage{{"image/png", png}}) {
+			t.Errorf("decision %d images=%+v, want only the current PNG", i+1, got)
+		}
+		conversation := decisions[i].Conversation
+		if !strings.Contains(conversation, "user: [image_url]") || !strings.Contains(conversation, "Inspect the new diagram.") ||
+			strings.Contains(conversation, png) || strings.Contains(conversation, reasoningAutoGrayJPEG) {
+			t.Errorf("decision %d conversation=%q, want task and historical placeholder without image payloads", i+1, conversation)
+		}
+	}
+	assertReasoningAutoEfforts(t, business.snapshot(), "high", "medium", "high")
+}
+
+/**
+ * @brief 验证不支持的媒体与判档模型保留客户端等级。
+ * @param t 测试生命周期
+ */
+func TestReasoningAutoImageFallback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, decisionModel, content string }{
+		{"corrupt_png", "subq-snap-1.3", `{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}`},
+		{"wrong_mime", "subq-snap-1.3", `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,` + reasoningAutoBlackPNG + `"}}`},
+		{"mixed_media", "subq-snap-1.3", `{"type":"image_url","image_url":{"url":"data:image/png;base64,` + reasoningAutoBlackPNG + `"}},{"type":"file","file":{"file_id":"file-1"}}`},
+		{"remote_url", "subq-snap-1.3", `{"type":"image_url","image_url":{"url":"https://example.invalid/diagram.png"}}`},
+		{"pdf", "subq-snap-1.3", `{"type":"file","file":{"filename":"diagram.pdf","file_data":"data:application/pdf;base64,JVBERg=="}}`},
+		{"unknown_model", "judge", `{"type":"image_url","image_url":{"url":"data:image/png;base64,` + reasoningAutoBlackPNG + `"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			judge := newReasoningAutoJudgeForModel(t, tc.decisionModel)
+			business := newReasoningAutoBusiness(t)
+			env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+				name: "image-fallback", upstreamProtocol: "openai", models: "gpt-5.6-sol",
+			}}, []string{business.server.URL})
+			updateReasoningTestChannel(t, env, 1, func(cfg *model.Config) {
+				cfg.ModelEntries[0].RedirectModel = tc.decisionModel
+			})
+			body := `{"model":"gpt-5.6-sol","reasoning_effort":"low","messages":[{"role":"user","content":[{"type":"text","text":"Inspect the diagram."},` + tc.content + `]}]}`
+			reasoningAutoRequest(t, env, "/v1/chat/completions", json.RawMessage(body), nil)
+			if got := len(judge.snapshot()); got != 0 {
+				t.Errorf("decision requests=%d, want 0", got)
+			}
+			assertReasoningAutoEfforts(t, business.snapshot(), "low")
+			if entry := waitForProxyLogMatching(t, env, func(entry *model.LogEntry) bool {
+				d := entry.ReasoningDecision
+				return d != nil && d.ContextIncomplete && d.Status == "fallback" && d.Reason == "incomplete_context"
+			}); entry == nil {
+				t.Fatal("missing decision fallback in business log")
+			}
+		})
+	}
+}
+
 func TestReasoningAutoTruncatedContextKeepsInstructions(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"chat", "codex_agents", "codex_user_instructions"} {
@@ -2085,8 +2482,14 @@ func TestReasoningAutoToolMultimodalOutputBreaksDowngrade(t *testing.T) {
 
 func TestReasoningAutoTextToolOutputRemainsComplete(t *testing.T) {
 	t.Parallel()
+	const listing = `[{"type":"file","name":"a.go"}]`
+	if text := reasoningAutoDecisionText(t, "openai", "/v1/chat/completions", reasoningAutoToolBody(listing)); !strings.Contains(text, listing) {
+		t.Fatal("a file listing is ordinary tool text")
+	}
+	const records = `[{"error":"database offline"},{"type":"record","details":"rollback failed"}]`
 	for _, kind := range []string{"function_call_output", "custom_tool_call_output"} {
 		for _, output := range []any{
+			records,
 			`{"metadata":{"exit_code":0},"text":"completed"}`,
 			`[{"file":"a.go","size":12}]`,
 			`[1,2,3]`,
@@ -2108,6 +2511,9 @@ func TestReasoningAutoTextToolOutputRemainsComplete(t *testing.T) {
 				reasoningAutoRequest(t, env, "/v1/responses", body, nil)
 				if got := len(judge.snapshot()); got != 1 {
 					t.Fatalf("pure text output skipped judgment: requests=%d", got)
+				}
+				if output == records && !strings.Contains(judge.snapshot()[0].Conversation, records) {
+					t.Fatal("the original tool records were not preserved")
 				}
 				assertReasoningAutoEfforts(t, business.snapshot(), "high")
 			})

@@ -193,16 +193,22 @@ func (s *reasoningDecisionShare) store(key string, result reasoningCallResult, n
  * @param levels 候选等级
  * @return 十六进制 SHA-256 摘要
  */
-func reasoningDecisionKey(cfg *model.ReasoningAutoConfig, transcript string, levels []string) string {
+func reasoningDecisionKey(cfg *model.ReasoningAutoConfig, transcript reasoningProjection, levels []string) string {
 	input, _ := json.Marshal(struct {
 		Model      string                 `json:"model"`
 		Template   string                 `json:"template"`
 		Custom     *model.ReasoningPrompt `json:"custom"`
 		Levels     []string               `json:"levels"`
 		Transcript string                 `json:"transcript"`
-	}{cfg.DecisionModel, cfg.PromptTemplate, cfg.CustomPrompt, levels, transcript})
-	sum := sha256.Sum256(input)
-	return hex.EncodeToString(sum[:])
+	}{cfg.DecisionModel, cfg.PromptTemplate, cfg.CustomPrompt, levels, transcript.text})
+	h := sha256.New()
+	h.Write(input)
+	for _, img := range transcript.images {
+		// Neither MIME types nor base64 payloads contain a NUL.
+		h.Write([]byte("\x00" + img.mime + "\x00"))
+		h.Write([]byte(img.data))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 /**
@@ -214,7 +220,7 @@ func reasoningDecisionKey(cfg *model.ReasoningAutoConfig, transcript string, lev
  * @return 候选耗尽、容量满或上下文结束时返回错误；成功时为 nil
  * @note 只缓存成功结果；合并时首个请求被取消，其余请求在自身预算内重新合并判定
  */
-func (s *Server) executeReasoningDecision(parent context.Context, transcript string, levels []string) (reasoningCallResult, error) {
+func (s *Server) executeReasoningDecision(parent context.Context, transcript reasoningProjection, levels []string) (reasoningCallResult, error) {
 	start := time.Now()
 	cfg := s.reasoningAuto.Load() // one snapshot per decision, even if the setting is saved meanwhile
 	ctx, cancel := context.WithTimeout(reasoningDecisionContext(parent), time.Duration(cfg.TimeoutMS)*time.Millisecond)
@@ -259,7 +265,7 @@ func (s *Server) executeReasoningDecision(parent context.Context, transcript str
  * @return 候选耗尽、容量满或上下文结束时返回错误；成功时为 nil
  * @note 每个实际尝试独立计费、写日志和冷却；取消后不再尝试其他渠道
  */
-func (s *Server) runReasoningDecision(ctx context.Context, start time.Time, cfg *model.ReasoningAutoConfig, transcript string, levels []string) (result reasoningCallResult, err error) {
+func (s *Server) runReasoningDecision(ctx context.Context, start time.Time, cfg *model.ReasoningAutoConfig, transcript reasoningProjection, levels []string) (result reasoningCallResult, err error) {
 	result.reason = "decision_unavailable"
 	defer func() {
 		result.duration = time.Since(start)
@@ -312,7 +318,7 @@ func (s *Server) runReasoningDecision(ctx context.Context, start time.Time, cfg 
  * @return 成功或确定不应换渠道时为 ActionReturnClient。
  * @return 最后一次尝试的错误；命中隐私拦截可用 errors.Is 判为 privacy.ErrBlocked，成功时为 nil。
  */
-func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Config, cfg *model.ReasoningAutoConfig, transcript string, levels []string) (reasoningCallResult, cooldown.Action, error) {
+func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Config, cfg *model.ReasoningAutoConfig, transcript reasoningProjection, levels []string) (reasoningCallResult, cooldown.Action, error) {
 	result := reasoningCallResult{reason: "decision_unavailable"}
 	keys, err := s.getAPIKeys(ctx, channel.ID)
 	if err != nil {
