@@ -19,6 +19,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+/**
+ * @brief 验证会话中途思考指令和后缀在上游请求与代理日志中的优先级。
+ * @param t 测试上下文。
+ */
 func TestProxy_AnthropicMidConversationEffort(t *testing.T) {
 	for _, upstreamProtocol := range []string{"anthropic", "openai"} {
 		for _, suffix := range []string{"", "(low)", "(none)", "(8192)", "(auto)"} {
@@ -65,9 +69,6 @@ func TestProxy_AnthropicMidConversationEffort(t *testing.T) {
 				}
 				if upstreamProtocol == "openai" {
 					want := wantLog
-					if suffix == "(none)" {
-						want = ""
-					}
 					if suffix == "(auto)" {
 						want = "xhigh"
 					}

@@ -8177,6 +8177,10 @@ func TestProxy_AntigravityOAuthSanitizesClaudeSignatureHistoryBeforeForward(t *t
 	}
 }
 
+/**
+ * @brief 验证 Antigravity 收到的 Claude 思考等级与会话中途指令一致。
+ * @param t 测试上下文。
+ */
 func TestProxy_AntigravityOAuthClampsAnthropicThinkingLevelOnWire(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -8203,8 +8207,8 @@ func TestProxy_AntigravityOAuthClampsAnthropicThinkingLevelOnWire(t *testing.T) 
 				if got := gjson.GetBytes(wireBody, "request.generationConfig.thinkingConfig.thinkingLevel").String(); got != strings.ToUpper(tt.want) {
 					t.Errorf("Antigravity thinkingLevel=%q, want %s; body=%s", got, strings.ToUpper(tt.want), wireBody)
 				}
-				if !gjson.GetBytes(wireBody, "request.generationConfig.thinkingConfig.includeThoughts").Bool() {
-					t.Errorf("Antigravity includeThoughts=false; body=%s", wireBody)
+				if gjson.GetBytes(wireBody, "request.generationConfig.thinkingConfig.includeThoughts").Bool() != (tt.directive != "none") {
+					t.Errorf("unexpected Antigravity includeThoughts; body=%s", wireBody)
 				}
 				if tt.directive == "none" {
 					if budget := gjson.GetBytes(wireBody, "request.generationConfig.thinkingConfig.thinkingBudget"); budget.Type != gjson.Number || budget.Int() != 0 {
@@ -19548,7 +19552,7 @@ func TestProxy_AnthropicThinkingSuffixUsesTargetCapabilities(t *testing.T) {
 }
 
 /**
- * @brief 四种客户端协议经模型重定向后都将 Hydrogen 的 xhigh 后缀发送为真实等级。
+ * @brief 四种客户端按重定向后的 Hydrogen 能力应用后缀，原生零预算仍透传。
  * @param t 测试上下文。
  */
 func TestProxy_GeminiHydrogenThinkingSuffix(t *testing.T) {
@@ -19583,27 +19587,37 @@ func TestProxy_GeminiHydrogenThinkingSuffix(t *testing.T) {
 				}, nil
 			})}
 			path := "/v1/chat/completions"
-			body := map[string]any{"model": "latest(xhigh)", "messages": []map[string]string{{"role": "user", "content": "hi"}}}
+			body := map[string]any{"messages": []map[string]string{{"role": "user", "content": "hi"}}}
 			switch client {
 			case "gemini":
-				path = "/v1beta/models/latest(xhigh):generateContent"
 				body = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": "hi"}}}}}
 			case "codex":
 				path = "/v1/responses"
-				body = map[string]any{"model": "latest(xhigh)", "input": "hi"}
+				body = map[string]any{"input": "hi"}
 			case "anthropic":
 				path = "/v1/messages"
 				body["max_tokens"] = 128
 			}
-			w := doProxyRequest(t, env.engine, path, body, nil)
-			if w.Code != http.StatusOK {
-				t.Fatalf("status=%d: %s", w.Code, w.Body.String())
+			for _, tc := range []struct{ model, level string }{{"latest(xhigh)", "xhigh"}, {"latest(none)", "low"}} {
+				if client == "gemini" {
+					path = "/v1beta/models/" + tc.model + ":generateContent"
+				} else {
+					body["model"] = tc.model
+				}
+				w := doProxyRequest(t, env.engine, path, body, nil)
+				if w.Code != http.StatusOK {
+					t.Fatalf("status=%d: %s", w.Code, w.Body.String())
+				}
+				if gjson.GetBytes(gotBody, geminiThinkingLevelPath).Str != tc.level || gjson.GetBytes(gotBody, geminiThinkingBudgetPath).Exists() {
+					t.Fatalf("%s: want only thinkingLevel=%q, got %s", tc.model, tc.level, gotBody)
+				}
 			}
-			if got := gjson.GetBytes(gotBody, geminiThinkingLevelPath).String(); got != "xhigh" {
-				t.Fatalf("thinkingLevel=%q, want xhigh: %s", got, gotBody)
-			}
-			if gjson.GetBytes(gotBody, geminiThinkingBudgetPath).Exists() {
-				t.Fatalf("Hydrogen request unexpectedly contains a thinking budget: %s", gotBody)
+			if client == "gemini" {
+				body["generationConfig"] = map[string]any{"thinkingConfig": map[string]any{"thinkingBudget": 0}}
+				w := doProxyRequest(t, env.engine, "/v1beta/models/latest:generateContent", body, nil)
+				if w.Code != http.StatusOK || gjson.GetBytes(gotBody, geminiThinkingBudgetPath).Raw != "0" || gjson.GetBytes(gotBody, geminiThinkingLevelPath).Exists() {
+					t.Fatalf("native zero budget changed: status=%d body=%s", w.Code, gotBody)
+				}
 			}
 		})
 	}

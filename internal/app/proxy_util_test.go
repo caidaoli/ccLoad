@@ -360,8 +360,10 @@ func TestThinkingEffortFromRequestPrefersModelSuffix(t *testing.T) {
 	}
 }
 
-// 后缀改写的产物必须是一个合法的客户端协议请求体：Anthropic/Gemini 只接受各自枚举
-// 里的档位，auto 在 OpenAI/Codex 上根本不是合法值。
+/**
+ * @brief 验证思考后缀写入客户端协议允许的字段和档位。
+ * @param t 测试上下文。
+ */
 func TestApplyThinkingSuffixWritesClientProtocolFields(t *testing.T) {
 	t.Parallel()
 
@@ -497,12 +499,28 @@ func TestApplyThinkingSuffixWritesClientProtocolFields(t *testing.T) {
 			wantStrings:    map[string]string{geminiThinkingLevelPath: "high"},
 		},
 		{
-			name:           "gemini none 用预算 0 关闭",
+			name:           "gemini none 使用模型最低预算",
 			clientProtocol: protocol.Gemini,
 			requestedModel: "gemini-2.5-pro(none)",
 			body:           `{"contents":[],"generationConfig":{"thinkingConfig":{"thinkingLevel":"high"}}}`,
+			wantInts:       map[string]int64{geminiThinkingBudgetPath: 128},
+			wantAbsent:     []string{geminiThinkingLevelPath},
+		},
+		{
+			name:           "Gemini 协议下的 Claude 目标保留零预算供 Antigravity 清理",
+			clientProtocol: protocol.Gemini,
+			requestedModel: "claude-opus-5-5-high(none)",
+			body:           `{"contents":[]}`,
 			wantInts:       map[string]int64{geminiThinkingBudgetPath: 0},
 			wantAbsent:     []string{geminiThinkingLevelPath},
+		},
+		{
+			name:           "Gemini 关闭后缀使用最低等级并清理原预算",
+			clientProtocol: protocol.Gemini,
+			requestedModel: "gemini-3-flash-preview(0)",
+			body:           `{"contents":[],"generation_config":{"thinking_config":{"thinking_budget":512}}}`,
+			wantStrings:    map[string]string{"generation_config.thinking_config.thinking_level": "minimal"},
+			wantAbsent:     []string{"generation_config.thinking_config.thinking_budget"},
 		},
 		{
 			name:           "Gemini SDK 限额和摘要开关与显式等级并存",

@@ -1428,6 +1428,7 @@ window.I18N_LOCALES['en'] = {
   'modelTest.chat.uploadImage': 'Upload image',
   'modelTest.chat.thinking': 'Thinking',
   'modelTest.chat.thinkingLevel': 'Thinking level',
+  'modelTest.chat.thinkingLevelHint': 'A thinking suffix in the model name takes precedence. Some models cannot turn thinking off completely.',
   'modelTest.chat.thinkingDefault': 'Default',
   'modelTest.chat.thinkingNone': 'Off',
   'modelTest.chat.thinkingMinimal': 'Minimal',

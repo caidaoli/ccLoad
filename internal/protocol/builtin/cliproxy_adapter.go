@@ -43,7 +43,11 @@ func cliproxyOpenAIRequestToGemini(_ context.Context, model string, raw []byte, 
 	if err := cliproxyValidateOpenAIRequest(raw); err != nil {
 		return nil, err
 	}
-	return cliproxyJSONRequest("openai request to gemini", model, raw, stream, oaigemini.ConvertOpenAIRequestToGemini)
+	out, err := cliproxyJSONRequest("openai request to gemini", model, raw, stream, oaigemini.ConvertOpenAIRequestToGemini)
+	if err != nil {
+		return nil, err
+	}
+	return protocol.ApplyGeminiThinkingOff(protocol.OpenAI, model, raw, out, false)
 }
 
 func cliproxyGeminiResponseToOpenAIStream(ctx context.Context, model string, original, translated, raw []byte, param *any) ([][]byte, error) {
@@ -180,7 +184,11 @@ func cliproxyAnthropicRequestToGemini(_ context.Context, model string, raw []byt
 	if err != nil {
 		return nil, err
 	}
-	return cliproxyJSONRequest("anthropic request to gemini", model, raw, stream, claudegemini.ConvertClaudeRequestToGemini)
+	out, err := cliproxyJSONRequest("anthropic request to gemini", model, raw, stream, claudegemini.ConvertClaudeRequestToGemini)
+	if err != nil {
+		return nil, err
+	}
+	return protocol.ApplyGeminiThinkingOff(protocol.Anthropic, model, raw, out, false)
 }
 
 func cliproxyGeminiResponseToAnthropicStream(ctx context.Context, model string, original, translated, raw []byte, param *any) ([][]byte, error) {
@@ -254,7 +262,11 @@ func cliproxyCodexRequestToGemini(_ context.Context, model string, raw []byte, s
 	if err := cliproxyValidateCodexRequest(raw, true, false); err != nil {
 		return nil, err
 	}
-	return cliproxyJSONRequest("codex request to gemini", model, raw, stream, openairespgemini.ConvertOpenAIResponsesRequestToGemini)
+	out, err := cliproxyJSONRequest("codex request to gemini", model, raw, stream, openairespgemini.ConvertOpenAIResponsesRequestToGemini)
+	if err != nil {
+		return nil, err
+	}
+	return protocol.ApplyGeminiThinkingOff(protocol.Codex, model, raw, out, false)
 }
 
 func cliproxyGeminiResponseToCodexStream(ctx context.Context, model string, original, translated, raw []byte, param *any) ([][]byte, error) {

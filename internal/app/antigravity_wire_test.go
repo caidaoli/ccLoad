@@ -898,6 +898,48 @@ func TestProxyAntigravityTOSViolationCredentialReplacement(t *testing.T) {
 }
 
 /**
+ * @brief 验证 Antigravity 信封按实际目标处理跨协议关闭，原生 Gemini 零预算不改写。
+ * @param t 测试上下文。
+ */
+func TestAntigravityThinkingOffOnWire(t *testing.T) {
+	cfg := &model.Config{AuthType: model.AuthTypeAntigravityOAuth, AntigravityProjectID: "test-project"}
+	for client, input := range map[protocol.Protocol]string{
+		protocol.Anthropic: `{"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`,
+		protocol.Codex:     `{"input":"hi","reasoning":{"effort":"none"}}`,
+		protocol.OpenAI:    `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none"}`,
+		protocol.Gemini:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}}`,
+	} {
+		for _, target := range []string{"gemini-3.8-flash-high", "gemini-4-carbon", "claude-opus-5-5-high"} {
+			t.Run(string(client)+"/"+target, func(t *testing.T) {
+				body, err := translateAntigravityRequest(client, target, []byte(input), false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire, err := prepareAntigravityRequestBody(cfg, target, body, []byte(input), nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := gjson.GetBytes(wire, "request.generationConfig.thinkingConfig")
+				switch {
+				case target == "claude-opus-5-5-high":
+					if got.Exists() {
+						t.Fatalf("unexpected Claude thinking config: %s", got.Raw)
+					}
+				case client == protocol.Gemini:
+					if got.Get("thinkingBudget").Raw != "0" || got.Get("thinkingLevel").Exists() {
+						t.Fatalf("native zero budget changed: %s", got.Raw)
+					}
+				default:
+					if got.Get("thinkingLevel").Str != "LOW" || got.Get("thinkingBudget").Exists() || got.Get("includeThoughts").Bool() {
+						t.Fatalf("unexpected minimum thinking config: %s", got.Raw)
+					}
+				}
+			})
+		}
+	}
+}
+
+/**
  * @brief 验证最终发送的 Antigravity 请求按模型能力保留 xhigh、兼容旧等级映射，并以大写枚举名发送。
  * @param t 测试上下文。
  */

@@ -165,15 +165,37 @@ func TestRegistryAnthropicMidConversationEffort(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 关闭思考时仍保留 Chat 调用方显式要求的摘要设置。
+ * @param t 测试上下文。
+ */
+func TestRegistryOpenAIThinkingOffWithSummary(t *testing.T) {
+	reg := protocol.NewRegistry()
+	builtin.Register(reg)
+	raw := []byte(`{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none","generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":1024}}}`)
+	out, err := reg.TranslateRequest(protocol.OpenAI, protocol.Gemini, "gemini-3-flash-preview", raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := gjson.GetBytes(out, "generationConfig.thinkingConfig")
+	if cfg.Get("includeThoughts").Type != gjson.True || cfg.Get("thinkingBudget").Exists() || cfg.Get("thinkingLevel").Str != "minimal" {
+		t.Fatalf("unexpected thinking configuration: %s", out)
+	}
+}
+
+/**
+ * @brief 验证会话中途指令、关闭和 between_tools 转换后各自的优先级。
+ * @param t 测试上下文。
+ */
 func TestRegistryAnthropicEffortDirectiveControls(t *testing.T) {
 	reg := protocol.NewRegistry()
 	builtin.Register(reg)
 	for _, tc := range []struct {
 		name, thinking, role, directive, wantChat, wantCodex, wantGemini string
 	}{
-		{"disabled", "disabled", "system", `"high"`, "none", "none", ""},
+		{"disabled", "disabled", "system", `"high"`, "none", "none", "low"},
 		{"between_tools", "between_tools", "system", `"high"`, "", "medium", ""},
-		{"none", "adaptive", "system", `"none"`, "none", "none", ""},
+		{"none", "adaptive", "system", `"none"`, "none", "none", "low"},
 		{"auto", "adaptive", "system", `"auto"`, "xhigh", "xhigh", ""},
 		{"user", "adaptive", "user", `"high"`, "medium", "medium", "medium"},
 		{"invalid_type", "adaptive", "system", `42`, "medium", "medium", "medium"},
@@ -195,9 +217,10 @@ func TestRegistryAnthropicEffortDirectiveControls(t *testing.T) {
 				if got := gjson.GetBytes(out, target.path).String(); got != target.want {
 					t.Fatalf("%s effort=%q, want %q: %s", target.protocol, got, target.want, out)
 				}
-				if tc.name == "none" && target.protocol == protocol.Gemini {
-					if budget := gjson.GetBytes(out, "generationConfig.thinkingConfig.thinkingBudget"); budget.Type != gjson.Number || budget.Int() != 0 {
-						t.Fatalf("none directive did not disable Gemini thinking: %s", out)
+				if target.protocol == protocol.Gemini && (tc.name == "none" || tc.name == "disabled") {
+					config := gjson.GetBytes(out, "generationConfig.thinkingConfig")
+					if config.Get("thinkingBudget").Exists() || config.Get("includeThoughts").Bool() {
+						t.Fatalf("unexpected thinking budget or summary: %s", out)
 					}
 				}
 			}

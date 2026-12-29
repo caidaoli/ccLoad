@@ -1428,6 +1428,7 @@ window.I18N_LOCALES['zh-CN'] = {
   'modelTest.chat.uploadImage': '上传图片',
   'modelTest.chat.thinking': '思考',
   'modelTest.chat.thinkingLevel': '思考等级',
+  'modelTest.chat.thinkingLevelHint': '模型名中的思考后缀优先。部分模型不支持完全关闭思考。',
   'modelTest.chat.thinkingDefault': '默认',
   'modelTest.chat.thinkingNone': '关闭',
   'modelTest.chat.thinkingMinimal': '最少',

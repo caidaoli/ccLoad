@@ -586,25 +586,13 @@ func (s *Server) buildChannelTestRequestPlan(
 		return nil, err
 	}
 	zaiMessages := cfgForBuild.UsesZAIOAuth() && upstreamProtocol == util.ProtocolAnthropic
-	if zaiMessages {
-		effort := normalizeThinkingEffort(testReq.ThinkingEffort)
-		// 检测模板的 medium 不是用户选择，缺省值应由 ZAI 决定。
-		if effort == "" {
-			switch clientProtocol {
-			case util.ProtocolAnthropic:
-				body = deleteAnthropicOutputEffort(body)
-			case util.ProtocolCodex:
-				body = deleteJSONPath(body, "reasoning.effort")
-			}
-		}
-		// 通用测试器把 none 编码为缺失字段；为跨协议转换保留显式关闭。
-		if effort == "none" {
-			switch clientProtocol {
-			case util.ProtocolOpenAI:
-				body = setJSONRaw(body, "reasoning_effort", `"none"`)
-			case util.ProtocolCodex:
-				body = setJSONRaw(body, "reasoning.effort", `"none"`)
-			}
+	if zaiMessages && normalizeThinkingEffort(testReq.ThinkingEffort) == "" {
+		// ZAI 决定缺省等级，忽略检测模板中的 medium。
+		switch clientProtocol {
+		case util.ProtocolAnthropic:
+			body = deleteAnthropicOutputEffort(body)
+		case util.ProtocolCodex:
+			body = deleteJSONPath(body, "reasoning.effort")
 		}
 	}
 	// 测试器只保留显式参数；模型默认值复用正式 Anthropic 构造层的目录。
@@ -615,7 +603,15 @@ func (s *Server) buildChannelTestRequestPlan(
 		!anthropicModelSupportsEffort(testReq.Model) {
 		body = deleteAnthropicOutputEffort(body)
 	}
-	body = applyThinkingSuffixForModel(body, protocol.Protocol(clientProtocol), protocol.Protocol(upstreamProtocol), requestedModel, testReq.Model)
+	// 与代理一样，在协议转换和思考等级选择前确定实际搜索模型。
+	targetModel := testReq.Model
+	if cfgForBuild.UsesAntigravityOAuth() && wantsAntigravityWebSearch(body) {
+		targetModel = antigravityWebSearchModel(targetModel)
+	}
+	if clientProtocol == util.ProtocolGemini && upstreamProtocol == util.ProtocolGemini && normalizeThinkingEffort(testReq.ThinkingEffort) == "none" {
+		body = applyGeminiThinking(body, thinking.ThinkingConfig{Mode: thinking.ModeNone}, targetModel, protocol.Gemini)
+	}
+	body = applyThinkingSuffixForModel(body, protocol.Protocol(clientProtocol), protocol.Protocol(upstreamProtocol), requestedModel, targetModel)
 	var anthropicThinkingLevel thinking.ThinkingLevel
 	nativeClaudeTest := clientProtocol == util.ProtocolAnthropic && upstreamProtocol == util.ProtocolAnthropic
 	translatedGeminiTest := clientProtocol == util.ProtocolGemini && upstreamProtocol != util.ProtocolGemini
@@ -679,7 +675,7 @@ func (s *Server) buildChannelTestRequestPlan(
 		protocol.Protocol(upstreamProtocol),
 		protocol.Protocol(upstreamProtocol),
 		requestedModel,
-		testReq.Model,
+		targetModel,
 	)
 
 	transformPlan, err := protocol.BuildTransformPlan(
@@ -690,7 +686,7 @@ func (s *Server) buildChannelTestRequestPlan(
 		body,
 		body,
 		testReq.Model,
-		testReq.Model,
+		targetModel,
 		testReq.Stream,
 	)
 	if err != nil {

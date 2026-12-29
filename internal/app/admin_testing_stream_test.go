@@ -2087,7 +2087,7 @@ func TestHandleChannelChat_XAIOAuthWithoutAPIKeyUsesProviderWire(t *testing.T) {
 }
 
 /**
- * @brief 验证渠道对话转换为 Codex 请求时保留认证、工具及兼容的默认详细度
+ * @brief 验证渠道对话转换为 Codex 请求时保留认证、工具，并按模型能力处理关闭思考。
  * @param t 测试上下文
  */
 func TestHandleChannelChat_CodexOAuthTransformsOpenAIClientProtocol(t *testing.T) {
@@ -2152,8 +2152,12 @@ func TestHandleChannelChat_CodexOAuthTransformsOpenAIClientProtocol(t *testing.T
 	if store, ok := payload["store"].(bool); !ok || store {
 		t.Fatalf("Codex store = %#v; body=%s", payload["store"], upstreamBody)
 	}
-	if reasoning, exists := payload["reasoning"]; exists {
-		t.Fatalf("Codex reasoning = %#v; want request thinking_effort=none to remove template reasoning; body=%s", reasoning, upstreamBody)
+	reasoning, ok := payload["reasoning"].(map[string]any)
+	if !ok || len(reasoning) != 1 || reasoning["effort"] != "low" {
+		t.Fatalf(`Codex reasoning = %#v, want {"effort":"low"} for gpt-5.6-sol; body=%s`, payload["reasoning"], upstreamBody)
+	}
+	if include, ok := payload["include"].([]any); !ok || len(include) != 1 || include[0] != "reasoning.encrypted_content" {
+		t.Fatalf(`Codex include = %#v, want ["reasoning.encrypted_content"]; body=%s`, payload["include"], upstreamBody)
 	}
 	textConfig, _ := payload["text"].(map[string]any)
 	if got, _ := textConfig["verbosity"].(string); got != "medium" {

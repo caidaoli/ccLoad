@@ -206,14 +206,16 @@ func openAIStyleEffort(cfg thinking.ThinkingConfig, baseModel string) string {
 func applyAnthropicThinking(body []byte, cfg thinking.ThinkingConfig, baseModel string, upstream protocol.Protocol) []byte {
 	body = clearAnthropicEffortDirectives(body)
 	if cfg.Mode == thinking.ModeNone {
-		switch anthropicClaude55Family(anthropicCanonicalModelName(baseModel)) {
-		case "claude-sonnet-5-5":
-			return deleteAnthropicThinkingEffort(setJSONRaw(body, "thinking", `{"type":"between_tools"}`))
-		case "claude-haiku-5-5":
-			return deleteAnthropicThinkingEffort(setJSONRaw(body, "thinking", `{"type":"disabled"}`))
+		modelName := anthropicCanonicalModelName(baseModel)
+		switch family := anthropicClaude55Family(modelName); {
+		case upstream != protocol.Anthropic, family == "claude-haiku-5-5", anthropicClaude5RequiresExplicitThinkingDisable(modelName):
+			body = setJSONRaw(body, "thinking", `{"type":"disabled"}`)
+		case family == "claude-sonnet-5-5":
+			body = setJSONRaw(body, "thinking", `{"type":"between_tools"}`)
+		default:
+			body = deleteJSONPath(body, "thinking")
 		}
-		out, _ := sjson.DeleteBytes(body, "thinking")
-		return deleteAnthropicThinkingEffort(out)
+		return deleteAnthropicThinkingEffort(body)
 	}
 	if cfg.Mode == thinking.ModeBudget {
 		return setAnthropicThinkingBudget(body, cfg.Budget)
@@ -380,8 +382,11 @@ func deleteAnthropicThinkingEffort(body []byte) []byte {
 func applyGeminiThinking(body []byte, cfg thinking.ThinkingConfig, baseModel string, upstream protocol.Protocol) []byte {
 	var level string
 	switch cfg.Mode {
-	case thinking.ModeNone, thinking.ModeAuto, thinking.ModeBudget:
-		// 解析得到的预算 0 关闭思考，-1 使用模型默认值。
+	case thinking.ModeNone:
+		if upstream == protocol.Gemini {
+			level, cfg.Budget = protocol.GeminiMinimumThinking(baseModel)
+		}
+	case thinking.ModeAuto, thinking.ModeBudget:
 	case thinking.ModeLevel:
 		level = string(cfg.Level)
 		switch upstream {

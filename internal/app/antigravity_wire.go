@@ -217,6 +217,15 @@ func antigravityThinkingSignatureRetryBody(cfg *model.Config, plan protocol.Tran
 	return body, true
 }
 
+/**
+ * @brief 将客户端请求转换为 Antigravity 信封并按目标模型处理显式关闭思考。
+ * @param clientProtocol 客户端协议。
+ * @param modelName 实际上游模型。
+ * @param body 客户端请求正文。
+ * @param stream 是否请求流式响应。
+ * @return 转换后的信封，转换失败时为空。
+ * @return 协议不支持、转换失败或信封无效时返回 *protocol.RequestTranslationError。
+ */
 func translateAntigravityRequest(clientProtocol protocol.Protocol, modelName string, body []byte, stream bool) ([]byte, error) {
 	var translated []byte
 	var err error
@@ -235,11 +244,14 @@ func translateAntigravityRequest(clientProtocol protocol.Protocol, modelName str
 	default:
 		return nil, &protocol.RequestTranslationError{From: clientProtocol, To: protocol.Gemini, Err: fmt.Errorf("unsupported Antigravity client protocol")}
 	}
+	if err == nil && !gjson.ValidBytes(translated) {
+		err = errors.New("antigravity adapter produced invalid JSON")
+	}
+	if err == nil {
+		translated, err = protocol.ApplyGeminiThinkingOff(clientProtocol, modelName, body, translated, true)
+	}
 	if err != nil {
 		return nil, &protocol.RequestTranslationError{From: clientProtocol, To: protocol.Gemini, Err: err}
-	}
-	if !gjson.ValidBytes(translated) {
-		return nil, &protocol.RequestTranslationError{From: clientProtocol, To: protocol.Gemini, Err: fmt.Errorf("antigravity adapter produced invalid JSON")}
 	}
 	return translated, nil
 }

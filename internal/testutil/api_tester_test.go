@@ -107,6 +107,28 @@ func TestOpenAITesterBuild_MapsMaxThinkingEffortToXHigh(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 OpenAI 测试请求明确发送关闭思考选项。
+ * @param t 测试上下文。
+ */
+func TestOpenAITesterBuild_DisablesThinkingWhenRequested(t *testing.T) {
+	cfg := &model.Config{URLs: model.ChannelURLs{{URL: "https://api.example.com"}}}
+	req := &TestChannelRequest{Model: "gpt-test", Content: "hello", ThinkingEffort: "none"}
+
+	_, _, body, err := (&OpenAITester{}).Build(cfg, "sk-test", req)
+	if err != nil {
+		t.Fatalf("Build() error = %v", err)
+	}
+
+	var payload map[string]any
+	if err := sonic.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("unmarshal body failed: %v; body=%s", err, body)
+	}
+	if got := payload["reasoning_effort"]; got != "none" {
+		t.Fatalf("reasoning_effort = %#v, want none; body=%s", got, body)
+	}
+}
+
 func TestOpenAITesterBuild_AppliesSamplingAndSystemPrompt(t *testing.T) {
 	cfg := &model.Config{URLs: model.ChannelURLs{{URL: "https://api.example.com"}}}
 	temperature := 0.7
@@ -364,6 +386,10 @@ func TestCodexTesterBuild_SupportsStructuredImageMessages(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 验证 Codex 测试请求明确发送关闭思考选项并省略模板的思考摘要及加密内容请求。
+ * @param t 测试上下文。
+ */
 func TestCodexTesterBuild_DisablesThinkingWhenRequested(t *testing.T) {
 	cfg := &model.Config{URLs: model.ChannelURLs{{URL: "https://api.example.com"}}}
 	req := &TestChannelRequest{Model: "gpt-5.5", Content: "hello", ThinkingEffort: "none"}
@@ -377,8 +403,9 @@ func TestCodexTesterBuild_DisablesThinkingWhenRequested(t *testing.T) {
 	if err := sonic.Unmarshal(body, &payload); err != nil {
 		t.Fatalf("unmarshal body failed: %v; body=%s", err, body)
 	}
-	if _, ok := payload["reasoning"]; ok {
-		t.Fatalf("reasoning should be removed when thinking_effort=none; body=%s", body)
+	reasoning, ok := payload["reasoning"].(map[string]any)
+	if !ok || len(reasoning) != 1 || reasoning["effort"] != "none" {
+		t.Fatalf(`reasoning = %#v, want {"effort":"none"}; body=%s`, payload["reasoning"], body)
 	}
 	if _, ok := payload["include"]; ok {
 		t.Fatalf("include should be removed when thinking_effort=none; body=%s", body)

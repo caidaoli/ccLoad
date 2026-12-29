@@ -400,6 +400,13 @@ func testGeminiThinkingLevel(effort string) string {
 	}
 }
 
+/**
+ * @brief 将管理测试选项写入 Chat Completions 正文，保留显式关闭思考的请求。
+ * @param body 基础 Chat Completions 请求正文。
+ * @param req 管理测试选项。
+ * @return 应用选项后的正文，编码失败时为空。
+ * @return JSON 字段写入失败时返回错误。
+ */
 func applyOpenAITestOptions(body []byte, req *TestChannelRequest) ([]byte, error) {
 	effort := normalizeTestThinkingEffort(req.ThinkingEffort)
 	if effort == "" && !req.BuiltinSearch && !hasTestSamplingOptions(req) && req.ImageGeneration == nil {
@@ -425,9 +432,7 @@ func applyOpenAITestOptions(body []byte, req *TestChannelRequest) ([]byte, error
 			updated, err = prependRawJSONItem(updated, "messages", message)
 		}
 	}
-	if err == nil && effort == "none" {
-		updated, err = sjson.DeleteBytes(updated, "reasoning_effort")
-	} else if err == nil && effort != "" {
+	if err == nil && effort != "" {
 		updated, err = sjson.SetBytes(updated, "reasoning_effort", effort)
 	}
 	if err == nil && req.BuiltinSearch {
@@ -453,6 +458,13 @@ func applyOpenAITestOptions(body []byte, req *TestChannelRequest) ([]byte, error
 	return updated, nil
 }
 
+/**
+ * @brief 将管理测试选项写入 Codex Responses 正文，显式关闭思考时省略模板的摘要和加密内容选项。
+ * @param body 基础 Codex Responses 请求正文。
+ * @param req 管理测试选项。
+ * @return 应用选项后的正文，编码失败时为空。
+ * @return JSON 字段写入失败时返回错误。
+ */
 func applyCodexTestOptions(body []byte, req *TestChannelRequest) ([]byte, error) {
 	effort := normalizeTestThinkingEffort(req.ThinkingEffort)
 	if effort == "" && !req.BuiltinSearch && !hasTestSamplingOptions(req) {
@@ -479,7 +491,7 @@ func applyCodexTestOptions(body []byte, req *TestChannelRequest) ([]byte, error)
 		}
 	}
 	if err == nil && effort == "none" {
-		updated, err = sjson.DeleteBytes(updated, "reasoning")
+		updated, err = sjson.SetRawBytes(updated, "reasoning", []byte(`{"effort":"none"}`))
 		if err == nil {
 			updated, err = sjson.DeleteBytes(updated, "include")
 		}

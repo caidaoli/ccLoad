@@ -427,6 +427,61 @@ func TestAnthropicAdaptiveOnlyNativeRequestContract(t *testing.T) {
 }
 
 /**
+ * @brief 验证显式关闭思考及模型后缀在 Anthropic 出站请求中的语义。
+ * @param t 当前测试上下文。
+ */
+func TestAnthropicThinkingDisabledWireContract(t *testing.T) {
+	for _, tc := range []struct {
+		model, mode, wantMode string
+		noneSuffix            bool
+		forceTool             bool
+	}{
+		{model: "claude-opus-5", mode: "disabled", wantMode: "disabled"},
+		{model: "claude-sonnet-5", mode: "disabled", wantMode: "disabled", forceTool: true},
+		{model: "anthropic/claude-sonnet-5-20260827", mode: "off", wantMode: "disabled"},
+		{model: "claude-sonnet-5", mode: "none", wantMode: "disabled"},
+		{model: "claude-opus-5[1m]", mode: "adaptive", wantMode: "disabled", noneSuffix: true},
+		{model: "claude-sonnet-5", mode: "adaptive", wantMode: "disabled", noneSuffix: true},
+		{model: "claude-sonnet-4-5", mode: "adaptive", noneSuffix: true},
+		{model: "claude-opus-5-5", mode: "adaptive", noneSuffix: true},
+		{model: "anthropic/claude-sonnet-5.5-20261001", mode: "adaptive", wantMode: "between_tools", noneSuffix: true},
+		{model: "claude-haiku-5-5", mode: "adaptive", wantMode: "disabled", noneSuffix: true},
+		{model: "claude-opus-5-6[1m]", mode: "adaptive", noneSuffix: true},
+		{model: "anthropic/claude-sonnet-5.6-20261221", mode: "adaptive", noneSuffix: true},
+	} {
+		t.Run(tc.model+"/"+tc.mode, func(t *testing.T) {
+			source := fmt.Appendf(nil, `{"model":%q,"max_tokens":4096,"thinking":{"type":%q},"output_config":{"effort":"high","format":{"type":"json_schema","schema":{"type":"object"}}},"messages":[{"role":"user","content":"hello"},{"role":"system","content":[],"output_config":{"effort":"medium"}}]}`, tc.model, tc.mode)
+			if tc.forceTool {
+				source = setJSONRaw(source, "tools", `[{"name":"lookup","input_schema":{"type":"object"}}]`)
+				source = setJSONRaw(source, "tool_choice", `{"type":"any"}`)
+			}
+			body := source
+			if tc.noneSuffix {
+				body = applyThinkingSuffixForModel(body, protocol.Anthropic, protocol.Anthropic, "client-alias(none)", tc.model)
+			}
+			got, _, err := (newTestServer(&Server{})).prepareTranslatedUpstreamBody(&model.Config{Name: "anthropic"},
+				protocol.Anthropic, "/v1/messages", tc.model, body, source, anthropicGoldenAPIKey,
+				anthropicGoldenCallerHeaders(), false, anthropicOfficialTestURL, false, protocol.Anthropic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := gjson.ParseBytes(got)
+			if wire.Get("thinking.type").Str != tc.wantMode || (tc.wantMode == "" && wire.Get("thinking").Exists()) {
+				t.Fatalf("thinking = %s, want mode %q", wire.Get("thinking").Raw, tc.wantMode)
+			}
+			if wire.Get("output_config.effort").Exists() || wire.Get("output_config.format.type").Str != "json_schema" {
+				t.Fatalf("unexpected output_config: %s", wire.Get("output_config").Raw)
+			}
+			for _, message := range wire.Get("messages").Array() {
+				if message.Get("output_config.effort").Exists() {
+					t.Fatalf("message-level effort survived: %s", message.Raw)
+				}
+			}
+		})
+	}
+}
+
+/**
  * @brief 验证 Sonnet/Haiku 5.5 的最低思考模式、参数限制及模拟后的语义保留。
  * @param t 当前测试上下文。
  */

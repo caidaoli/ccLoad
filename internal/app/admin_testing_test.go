@@ -7892,7 +7892,86 @@ func TestBuildTestUpstreamRequestPlanAppliesThinkingSuffix(t *testing.T) {
 	}
 }
 
-// 跨协议转到 Codex 时，patch 不能用模板默认 medium 盖掉后缀。
+/**
+ * @brief 验证管理测试的关闭选项经过模板、协议转换和提供商处理后仍在出站请求中生效。
+ * @param t 测试上下文。
+ */
+func TestChannelTestThinkingOffOnWire(t *testing.T) {
+	srv := newTestServer(&Server{})
+	cfg := &model.Config{AuthType: model.AuthTypeAPIKey}
+	for _, tc := range []struct {
+		upstream, target, path, want string
+	}{
+		{"openai", "gpt-5.6-sol", "reasoning_effort", "none"},
+		{"codex", "gpt-5.6-sol", "reasoning.effort", "none"},
+		{"anthropic", "claude-opus-5", "thinking.type", "disabled"},
+		{"anthropic", "claude-haiku-5-5", "thinking.type", "disabled"},
+		{"gemini", "gemini-2.5-flash", geminiThinkingBudgetPath, "0"},
+		{"gemini", "gemini-2.5-pro", geminiThinkingBudgetPath, "128"},
+		{"gemini", "gemini-3-flash-preview", geminiThinkingLevelPath, "minimal"},
+	} {
+		for _, client := range []string{"anthropic", "openai", "codex", "gemini"} {
+			t.Run(client+"/"+tc.upstream+"/"+tc.target, func(t *testing.T) {
+				testReq := &testutil.TestChannelRequest{
+					Model: tc.target, ClientProtocol: client, Content: "hello", ThinkingEffort: "none",
+				}
+				req, _, cancel, err := srv.buildTestUpstreamRequestForProtocol(t.Context(), cfg, "sk-test",
+					testReq, "alias", client, tc.upstream, "https://upstream.example.com")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cancel()
+				body, err := readTestUpstreamRequestBody(req)
+				_ = req.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire := gjson.ParseBytes(body)
+				if got := wire.Get(tc.path); got.String() != tc.want {
+					t.Fatalf("%s=%s, want %s: %s", tc.path, got.Raw, tc.want, body)
+				}
+				if tc.upstream == "gemini" {
+					level, budget := wire.Get(geminiThinkingLevelPath), wire.Get(geminiThinkingBudgetPath)
+					if level.Exists() == budget.Exists() || budget.Exists() && budget.Type != gjson.Number ||
+						wire.Get("generationConfig.thinkingConfig.includeThoughts").Bool() {
+						t.Fatalf("unexpected Gemini thinking settings: %s", body)
+					}
+				}
+			})
+		}
+	}
+}
+
+/**
+ * @brief 管理测试的内置搜索切到 Gemini 后，应按搜索模型能力处理关闭选项。
+ * @param t 测试上下文。
+ */
+func TestChannelTestAntigravitySearchThinkingOff(t *testing.T) {
+	srv := newTestServer(&Server{})
+	cfg := &model.Config{AuthType: model.AuthTypeAntigravityOAuth, AntigravityProjectID: "test-project"}
+	for _, client := range []string{"codex", "gemini"} {
+		t.Run(client, func(t *testing.T) {
+			testReq := &testutil.TestChannelRequest{
+				Model: "claude-sonnet-4-6", ClientProtocol: client, Content: "hello", ThinkingEffort: "none", BuiltinSearch: true,
+			}
+			_, plan, err := srv.buildTestUpstreamRequestPlan(t.Context(), cfg, "test-token", testReq, testReq.Model,
+				client, util.ProtocolGemini, antigravityAdminPrimaryURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := gjson.ParseBytes(plan.requestBody)
+			thinking := wire.Get("request.generationConfig.thinkingConfig")
+			if wire.Get("model").Str != antigravityWebSearchFallbackModel || thinking.Get("thinkingLevel").Str != "LOW" || thinking.Get("thinkingBudget").Exists() {
+				t.Fatalf("unexpected search request: %s", plan.requestBody)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证跨协议转到 Codex 时显式模型后缀优先于测试表单的关闭选项。
+ * @param t 测试上下文。
+ */
 func TestBuildTestUpstreamRequestPlanKeepsThinkingSuffixAcrossCodexTransform(t *testing.T) {
 	t.Parallel()
 	srv := newTestServer(&Server{})
@@ -7902,7 +7981,7 @@ func TestBuildTestUpstreamRequestPlanKeepsThinkingSuffixAcrossCodexTransform(t *
 		ModelEntries: []model.ModelEntry{{Model: "claude-opus-4-6"}},
 	}
 	testReq := &testutil.TestChannelRequest{
-		Model: "claude-opus-4-6", Content: "hello", ClientProtocol: util.ProtocolAnthropic,
+		Model: "claude-opus-4-6", Content: "hello", ClientProtocol: util.ProtocolAnthropic, ThinkingEffort: "none",
 	}
 
 	_, plan, err := srv.buildTestUpstreamRequestPlan(

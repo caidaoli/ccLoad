@@ -381,7 +381,7 @@ func validateAnthropicLegacySystemMessages(body []byte) error {
 }
 
 /**
- * @brief 归一工具选择；Haiku 5.5 的强制工具选择允许保留思考模式和输出等级。
+ * @brief 强制工具选择不移除显式关闭，Haiku 5.5 还允许保留其他思考模式和输出等级。
  * @param body 待最终化的 Anthropic 正文。
  * @return 移除无工具选择及旧模型强制工具思考冲突后的正文。
  */
@@ -398,6 +398,11 @@ func normalizeAnthropicToolChoice(body []byte) []byte {
 		return body
 	}
 	if anthropicClaude55Family(anthropicRequestModelName(body, "")) == "claude-haiku-5-5" {
+		return body
+	}
+	// 关闭与强制工具不冲突，交给紧随其后的 normalizeAnthropicThinking 按模型处理。
+	switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "thinking.type").Str)) {
+	case "disabled", "off", "none":
 		return body
 	}
 	body = deleteJSONPath(body, "thinking")
@@ -420,10 +425,16 @@ func normalizeAnthropicThinking(body []byte) []byte {
 		body = setJSONRaw(body, "thinking.type", `"adaptive"`)
 		typ = "adaptive"
 	case "disabled", "off", "none":
-		if anthropicClaude55Family(anthropicRequestModelName(body, "")) == "claude-haiku-5-5" {
+		modelName := anthropicRequestModelName(body, "")
+		if anthropicClaude55Family(modelName) == "claude-haiku-5-5" {
 			return setJSONValue(body, "thinking.type", "disabled")
 		}
-		body = deleteJSONPath(body, "thinking")
+		if anthropicClaude5RequiresExplicitThinkingDisable(modelName) {
+			body = setJSONRaw(body, "thinking", `{"type":"disabled"}`)
+			body = clearAnthropicEffortDirectives(body)
+		} else {
+			body = deleteJSONPath(body, "thinking")
+		}
 		return deleteAnthropicOutputEffort(body)
 	}
 	if typ != "adaptive" {
@@ -433,6 +444,16 @@ func normalizeAnthropicThinking(body []byte) []byte {
 		body = setAnthropicOutputEffort(body, anthropicBudgetToEffort(int(budget)))
 	}
 	return deleteJSONPath(body, "thinking.budget_tokens")
+}
+
+/**
+ * @brief 识别默认开启思考且接受显式关闭的初代 Opus 5 和 Sonnet 5。
+ * @param modelName 已规范化的 Anthropic 模型名。
+ * @return 省略 thinking 会重新开启思考且模型允许 disabled 时为 true。
+ */
+func anthropicClaude5RequiresExplicitThinkingDisable(modelName string) bool {
+	return anthropicModelMatchesFamily(modelName, "claude-opus-5", "claude-sonnet-5") &&
+		anthropicClaude55Family(modelName) == "" && anthropicAdaptiveOnlyFamily(modelName) == ""
 }
 
 func deleteAnthropicOutputEffort(body []byte) []byte {
