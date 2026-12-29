@@ -80,6 +80,9 @@ function loadRenderer() {
       removeAttribute(name) {
         delete this.attributes[name];
       },
+      append(...children) {
+        children.forEach(child => this.appendChild(child));
+      },
       appendChild(child) {
         child.parentNode = this;
         child.parentElement = this;
@@ -138,9 +141,7 @@ function loadRenderer() {
 
   global.window = {
     location: { origin: 'http://localhost' },
-    marked: {
-      parse: (text) => `<p>${String(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')}</p>`
-    },
+    marked: require('./marked.min.js'),
     DOMPurify: { sanitize: (html) => html },
     hljs: { highlightElement: () => {}, getLanguage: () => false }
   };
@@ -154,6 +155,27 @@ function loadRenderer() {
   require('./markdown-renderer.js');
   return { renderer: global.window.MarkdownRenderer, element };
 }
+
+test('Debug 合并响应保留 condensed_payload 的头文件、转义符和复制原文', () => {
+  const { element } = loadRenderer();
+  delete require.cache[require.resolve('./merged-request-view.js')];
+  require('./merged-request-view.js');
+  const target = element();
+  const payload = { stdout: 'a.cpp\n#include <chrono> <fstream> <thread> <folly/ScopeGuard.h> "a.h"', stderr: '' };
+  const content = `<condensed_payload>${JSON.stringify(payload)}</condensed_payload>`;
+  window.MergedRequestView.renderResponse(target, { content });
+  const visible = target.querySelector('.chat-message-content').textContent.trim();
+  assert.equal(visible, `<condensed_payload>\n${JSON.stringify(payload, null, 2)}\n</condensed_payload>`);
+  assert.equal(target._rawText, content);
+
+  const mixed = '**before**\n\n---\n\n<condensed_payload>{"id":9007199254740993,"text":"<chrono>"}</condensed_payload>\n\n---\n\n**after**';
+  window.MergedRequestView.renderResponse(target, { content: mixed });
+  const messages = target.querySelector('.chat-message-content').textContent.trim();
+  assert.match(messages, /^before\s+<condensed_payload>/);
+  assert.match(messages, /9007199254740993[\s\S]*<chrono>/);
+  assert.match(messages, /<\/condensed_payload>\s+after$/);
+  assert.equal(target._rawText, mixed);
+});
 
 test('MarkdownRenderer renders reasoning separately from merged response content', () => {
   const { renderer, element } = loadRenderer();

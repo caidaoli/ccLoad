@@ -36,14 +36,16 @@
   }
 
   /**
-   * @brief 格式化工具参数；JSON 字符串参数展开为缩进 JSON
+   * @brief 格式化工具参数或压缩载荷，保留 JSON 中超出安全整数范围的数字原文
    * @param value 工具调用参数（对象或 JSON 字符串）
    * @return 可读的参数文本
    */
   function formatArgs(value) {
     if (typeof value !== 'string') return stringify(value);
     try {
-      return JSON.stringify(JSON.parse(value), null, 2);
+      const parsed = JSON.parse(value, (_, item, context) =>
+        typeof item === 'number' && !Number.isSafeInteger(item) ? JSON.rawJSON(context.source) : item);
+      return JSON.stringify(parsed, null, 2);
     } catch {
       return value;
     }
@@ -712,6 +714,27 @@
   }
 
   /**
+   * @brief 将压缩载荷缩进为 Markdown 代码块，避免标签和反斜杠被当作 Markdown 语法
+   * @param content 合并正文，流式刷新时可能尚未收到闭标签
+   * @return 仅用于显示的 Markdown，普通回复原样返回
+   */
+  function responseMarkdown(content) {
+    const open = '<condensed_payload>';
+    const close = '</condensed_payload>';
+    if (!content.includes(open)) return content;
+    const separator = '\n\n---\n\n';
+    return content.split(separator).map(message => {
+      if (!message.startsWith(open)) return message;
+      const end = message.lastIndexOf(close);
+      if (end < 0) return message.replace(/^/gm, '    ');
+      const payload = formatArgs(message.slice(open.length, end));
+      const block = `${open}\n${payload}\n${close}`.replace(/^/gm, '    ');
+      const rest = message.slice(end + close.length);
+      return rest ? `${block}\n\n${rest}` : block;
+    }).join(separator);
+  }
+
+  /**
    * @brief 在容器中渲染响应合并视图：思考折叠成一行，正文与工具调用直接显示
    * @param el 容器元素
    * @param response 后端合并结果 {reasoning, content, tools}，正文与工具调用为 Markdown；各字段可缺省
@@ -724,7 +747,7 @@
       thinking.open = el.querySelector('.debug-request-row')?.open === true;
       nodes.push(thinking);
     }
-    const sections = [[content, 'chat-message-content'], [tools, 'chat-message-content debug-response-tools']]
+    const sections = [[responseMarkdown(content), 'chat-message-content'], [tools, 'chat-message-content debug-response-tools']]
       .filter(([markdown]) => markdown)
       .map(([markdown, className]) => ({ markdown, node: createElement('div', className) }));
     nodes.push(...sections.map(section => section.node));

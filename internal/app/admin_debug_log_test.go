@@ -387,6 +387,22 @@ func TestHandleMergeDebugResponse_ParsesFragmentedThinkTags(t *testing.T) {
 		{name: "open suffix", content: "answer<thi", text: "answer<thi"},
 		{name: "close suffix", content: "<think>thought</thi", reasoning: "thought</thi"},
 		{name: "ordinary tags", content: "plain <b>text</b>", text: "plain <b>text</b>"},
+		{
+			name:    "literal tags in JSON",
+			content: `{"summary":"<chrono> and <think>/<thinking>","tail":true}`,
+			text:    "```json\n{\n  \"summary\": \"<chrono> and <think>/<thinking>\",\n  \"tail\": true\n}\n```",
+		},
+		{
+			name:    "literal tags in condensed payload",
+			content: `<condensed_payload>{"stdout":"<think>literal</think>"}</condensed_payload>`,
+			text:    `<condensed_payload>{"stdout":"<think>literal</think>"}</condensed_payload>`,
+		},
+		{
+			name:      "thinking after condensed payload",
+			content:   `<condensed_payload>{}</condensed_payload><think>plan</think>answer`,
+			text:      `<condensed_payload>{}</condensed_payload>answer`,
+			reasoning: "plan",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &Server{}

@@ -20,7 +20,7 @@ type mergedResponseParts struct {
 }
 
 /**
- * @brief 聚合响应中的正文、思考及工具调用，保留跨 SSE 分片的思考标签状态。
+ * @brief 聚合响应中的正文、思考及工具调用，按连续文本段区分结构化输出与内联思考。
  */
 type mergedResponseBuilder struct {
 	reasoning          strings.Builder
@@ -32,7 +32,7 @@ type mergedResponseBuilder struct {
 	toolDeltaKey       string
 	toolNamesByIndex   map[string]string
 	openAIToolKeys     map[string]string
-	streamState        thinktag.Parser ///< 连续文本增量的思考标签解析状态。
+	streamText         strings.Builder ///< 尚未遇到语义边界的连续正文分片。
 	lastContentItemKey string
 }
 
@@ -136,16 +136,16 @@ func (b *mergedResponseBuilder) collectPayload(obj map[string]any) {
 		return
 	}
 	if thinking := extractSSEThinkingDelta(obj); thinking != "" {
-		b.appendTextParts(b.streamState.Flush())
+		b.flushStreamText()
 		b.appendReasoning(thinking)
 	}
 	if b.appendCodexTextDelta(obj) {
 		// Codex text deltas carry item identity; keep item boundaries visible.
 	} else if delta := extractSSEDeltaText(obj); delta != "" {
-		b.appendTextDelta(delta)
+		b.streamText.WriteString(delta)
 	}
 	if isChatContentBoundary(obj) {
-		b.appendTextParts(b.streamState.Flush())
+		b.flushStreamText()
 	}
 	b.collectOpenAIMessage(obj)
 	b.collectGeminiContent(obj)
@@ -324,19 +324,28 @@ func (b *mergedResponseBuilder) collectToolCalls(value any, streaming bool, choi
 }
 
 /**
- * @brief 聚合跨分片标签解析后可输出的正文与思考。
- * @param delta 上游响应中的文本增量。
+ * @brief 在消息、工具或独立思考边界解析连续正文，保留结构化输出中作为数据的思考标签。
  */
-func (b *mergedResponseBuilder) appendTextDelta(delta string) {
-	b.appendTextParts(b.streamState.Push(delta))
-}
-
-/**
- * @brief 将标签解析结果按类别追加到聚合结果。
- * @param parts 按原始顺序排列的非空正文或思考片段。
- */
-func (b *mergedResponseBuilder) appendTextParts(parts []thinktag.Part) {
-	for _, part := range parts {
+func (b *mergedResponseBuilder) flushStreamText() {
+	text := b.streamText.String()
+	b.streamText.Reset()
+	if strings.HasPrefix(strings.TrimSpace(text), "<condensed_payload>") {
+		const closeTag = "</condensed_payload>"
+		if end := strings.LastIndex(text, closeTag); end >= 0 {
+			end += len(closeTag)
+			b.appendContent(text[:end])
+			text = text[end:]
+		} else {
+			b.appendContent(text)
+			return
+		}
+	}
+	if !strings.Contains(text, "<think") || json.Valid([]byte(text)) {
+		b.appendContent(text)
+		return
+	}
+	var parser thinktag.Parser
+	for _, part := range append(parser.Push(text), parser.Flush()...) {
 		if part.Thinking {
 			b.appendReasoning(part.Text)
 		} else {
@@ -359,7 +368,7 @@ func (b *mergedResponseBuilder) appendCodexTextDelta(obj map[string]any) bool {
 		itemKey = stringFromAny(obj["output_index"])
 	}
 	b.beginContentItem(itemKey)
-	b.appendTextDelta(delta)
+	b.streamText.WriteString(delta)
 	return true
 }
 
@@ -372,7 +381,7 @@ func (b *mergedResponseBuilder) beginContentItem(itemKey string) {
 		return
 	}
 	if b.lastContentItemKey != "" && b.lastContentItemKey != itemKey {
-		b.appendTextParts(b.streamState.Flush())
+		b.flushStreamText()
 		if b.content.Len() > 0 {
 			b.content.WriteString(codexMessageItemSeparator)
 		}
@@ -431,7 +440,7 @@ func (b *mergedResponseBuilder) appendContent(text string) {
  * @return 正文、思考与工具诊断；无对应内容时字段为空。
  */
 func (b *mergedResponseBuilder) parts() mergedResponseParts {
-	b.appendTextParts(b.streamState.Flush())
+	b.flushStreamText()
 	b.flushToolDelta()
 	return mergedResponseParts{
 		Reasoning: strings.TrimSpace(b.reasoning.String()),
