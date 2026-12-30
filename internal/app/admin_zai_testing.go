@@ -103,6 +103,9 @@ func (s *Server) sendZAIChannelTest(reqCtx context.Context, cfg *model.Config, t
 			}
 			sendCtx = context.WithValue(sendCtx, zaiTrialStartedKey{}, started)
 		}
+		// 套餐最终化改写的转发模型只记在出站上下文上。
+		forwardModel, _ := outbound.Context().Value(trafficForwardModelKey{}).(string)
+		sendCtx = withTrafficForwardModel(sendCtx, forwardModel)
 		// 只携带下游仍需消费的私有记录，保留本次新建的实际发送超时。
 		if state := zaiState(outbound); state != nil {
 			sendCtx = context.WithValue(sendCtx, zaiRequestStateKey{}, state)

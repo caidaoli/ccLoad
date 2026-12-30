@@ -145,8 +145,8 @@ func (s *SQLStore) AddTrafficBatch(ctx context.Context, batch model.TrafficBatch
 		scope := point.Scope
 		scope.ID = trafficText(scope.ID, trafficModelMaxChars)
 		for _, target := range []struct {
-			peaks map[trafficPeakKey]model.TrafficPeak
-			key   trafficPeakKey
+			peaks map[trafficPeakKey]model.TrafficPeak ///< 要合并进的峰值表。
+			key   trafficPeakKey                       ///< 该表使用的时间桶与范围。
 		}{
 			{minutePeaks, trafficPeakKey{point.MinuteAt, scope}},
 			{dayPeaks, trafficPeakKey{trafficDayKey(time.Unix(point.MinuteAt, 0)), scope}},
@@ -185,11 +185,11 @@ func (s *SQLStore) AddTrafficBatch(ctx context.Context, batch model.TrafficBatch
 	const dims = "channel_id, auth_token_id, request_model, forward_model, protocol, source"
 	const scope = "scope_kind, scope_id"
 	writes := []struct {
-		table  string
-		keys   string
-		values []string
-		rule   trafficMergeRule
-		rows   [][]any
+		table  string           ///< 目标表。
+		keys   string           ///< 冲突判定列。
+		values []string         ///< 冲突时合并的列。
+		rule   trafficMergeRule ///< 合并方式。
+		rows   [][]any          ///< 待写入行，列序为 keys 后接 values。
 	}{
 		{"traffic_minutes", "minute_at, " + dims, trafficByteColumns, trafficSum, amountRows(minutes)},
 		{"traffic_days", "day_key, " + dims, trafficByteColumns, trafficSum, amountRows(days)},
@@ -474,11 +474,7 @@ func (s *SQLStore) TrafficSeries(ctx context.Context, filter model.TrafficFilter
 		source = "(SELECT minute_at - minute_at % 900 AS bucket, " + columns +
 			" FROM traffic_minutes WHERE minute_at >= ? AND minute_at < ?" + where + ") AS t"
 		args = append([]any{filter.Since.Unix(), filter.Until.Unix()}, whereArgs...)
-		bucketStart = func(quarter int64) time.Time {
-			at := time.Unix(quarter, 0).In(time.Local)
-			// 按偏移回退而非重新组装墙钟时间，夏令时回拨的两个同名小时保持独立
-			return at.Add(-time.Duration(at.Minute()) * time.Minute)
-		}
+		bucketStart = func(quarter int64) time.Time { return model.TrafficHourStart(time.Unix(quarter, 0)) }
 	default:
 		return nil, fmt.Errorf("unsupported traffic granularity %q", granularity)
 	}
@@ -513,7 +509,7 @@ func (s *SQLStore) TrafficSeries(ctx context.Context, filter model.TrafficFilter
  * @brief 排行维度对应的列和实体类别。
  */
 var trafficGroups = map[model.TrafficGroupBy]struct {
-	column string
+	column string                 ///< 分组列名。
 	empty  string                 ///< 表示无归属的 SQL 字面量。
 	entity model.TrafficScopeKind ///< 键为实体 ID 时的类别，其余为空。
 }{
@@ -728,22 +724,30 @@ func (s *SQLStore) TrafficFilterOptionsWithEntities(ctx context.Context, entitie
 }
 
 /**
- * @brief 在本库登记并读取采集起点。
+ * @brief 读取本库的采集起点，尚未登记时先登记。
  * @param ctx 数据库操作上下文
  * @param now 首次登记使用的时刻
  * @return 已登记的采集起点
  * @return 写入或读取失败时返回数据库错误
+ * @note 只有尚未登记时才写库，只读查询不争抢写锁；并发首次登记以先写入者为准
  */
 func (s *SQLStore) EnsureTrafficCollectionStart(ctx context.Context, now time.Time) (time.Time, error) {
-	insert := "INSERT IGNORE INTO traffic_collection (id, started_at) VALUES (1, ?)"
-	if s.supportsONConflict() {
-		insert = "INSERT INTO traffic_collection (id, started_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING"
-	}
-	if _, err := s.ExecContext(ctx, insert, now.Unix()); err != nil {
-		return time.Time{}, fmt.Errorf("record traffic collection start: %w", err)
-	}
 	var startedAt int64
-	if err := s.QueryRowContext(ctx, "SELECT started_at FROM traffic_collection WHERE id = 1").Scan(&startedAt); err != nil {
+	read := func() error {
+		return s.QueryRowContext(ctx, "SELECT started_at FROM traffic_collection WHERE id = 1").Scan(&startedAt)
+	}
+	err := read()
+	if errors.Is(err, sql.ErrNoRows) {
+		insert := "INSERT IGNORE INTO traffic_collection (id, started_at) VALUES (1, ?)"
+		if s.supportsONConflict() {
+			insert = "INSERT INTO traffic_collection (id, started_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING"
+		}
+		if _, err := s.ExecContext(ctx, insert, now.Unix()); err != nil {
+			return time.Time{}, fmt.Errorf("record traffic collection start: %w", err)
+		}
+		err = read()
+	}
+	if err != nil {
 		return time.Time{}, fmt.Errorf("read traffic collection start: %w", err)
 	}
 	return time.Unix(startedAt, 0), nil

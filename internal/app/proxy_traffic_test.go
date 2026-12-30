@@ -23,10 +23,12 @@ import (
 	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codebuddyauth"
 	"ccLoad/internal/codexauth"
+	"ccLoad/internal/cooldown"
 	"ccLoad/internal/cursorauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
 	"ccLoad/internal/storage"
+	"ccLoad/internal/testutil"
 	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
@@ -275,8 +277,8 @@ func newGatedStreamUpstream(t *testing.T, received *atomic.Int64) (*httptest.Ser
  * @brief OpenAI 上游分两段发送的流式应答。
  */
 const (
-	trafficStreamHead = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n"
-	trafficStreamTail = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}` + "\n\ndata: [DONE]\n\n"
+	trafficStreamHead = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n"                                                                                             ///< 放行前先到达的首段。
+	trafficStreamTail = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}` + "\n\ndata: [DONE]\n\n" ///< 放行后的结束段与用量。
 )
 
 /**
@@ -783,6 +785,54 @@ func TestProxyTrafficAdminDetections(t *testing.T) {
 			}
 			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
 				t.Fatalf("all totals = %+v, want only the upstream side %+v", got, want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 套餐最终化改写了发送的模型时，排队发送与直接发送记录同一个转发模型。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficZAITrialForwardModel(t *testing.T) {
+	for _, wait := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wait=%t", wait), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/biz/subscription/list":
+					_, _ = io.WriteString(w, `{"code":0,"data":[{"status":"VALID"}]}`)
+				case "/api/v1/zcode-plan/billing/balance":
+					_, _ = io.WriteString(w, `{"code":0,"data":{"plans":[{"plan_id":"trial","status":"active"}],"balances":[{"plan_id":"trial","show_name":"GLM-5.3","remaining_units":10}]}}`)
+				case "/api/v1/zcode-plan/anthropic/v1/messages":
+					_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+				default:
+					t.Errorf("unexpected endpoint: %s", r.URL.Path)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			env := setupTrafficTestEnv(t, []testChannel{{name: "zai", upstreamProtocol: "anthropic", models: "GLM-5.3-Trial",
+				authType: model.AuthTypeZAIOAuth, oauthCredential: `{"jwt_token":"jwt"}`}}, map[int]string{0: upstream.URL})
+			env.server.zaiService.OAuthBaseURL = upstream.URL + "/api/v1"
+			env.server.zaiService.BizBaseURL = upstream.URL
+			configs, err := env.store.ListConfigs(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, done := env.server.meterDetection(t.Context(), configs[0], "anthropic", model.LogSourceManualTest, "GLM-5.3-Trial")
+			result := env.server.executeChannelTestWithCooldown(ctx, configs[0], cooldown.NoKeyIndex, "", &testutil.TestChannelRequest{
+				Model: "GLM-5.3-Trial", Content: "hello", ClientProtocol: "anthropic", WaitForCapacity: wait,
+			}, false)
+			done()
+			shutdownForTraffic(t, env.server)
+
+			if result["success"] != true {
+				t.Fatalf("trial test failed: %+v", result)
+			}
+			forwarded := trafficRank(t, env.store, model.TrafficGroupForwardModel)
+			if len(forwarded) != 1 || forwarded["GLM-5.3"].Bytes.UpstreamOut == 0 {
+				t.Fatalf("forward models = %+v, want only GLM-5.3", forwarded)
 			}
 		})
 	}

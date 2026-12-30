@@ -238,17 +238,6 @@ type trafficHistory struct {
 }
 
 /**
- * @brief 按服务器本地时区取某一时刻所在小时的起点。
- * @param t 时刻
- * @return 本地整点
- * @details 与存储层的小时分桶一致：按偏移回退，夏令时回拨的两个同名小时保持独立。
- */
-func trafficHourStart(t time.Time) time.Time {
-	at := time.Unix(t.Unix()-t.Unix()%900, 0)
-	return at.Add(-time.Duration(at.Minute()) * time.Minute)
-}
-
-/**
  * @brief 为覆盖时段内没有流量的时间桶补零。
  * @param points 存储层返回的非空时间桶
  * @param from 覆盖起点（含）
@@ -269,7 +258,7 @@ func fillTrafficSeries(points []model.TrafficSeriesPoint, from, to time.Time, gr
 		}
 	} else {
 		for quarter := from.Unix() - from.Unix()%900; quarter < to.Unix(); quarter += 900 {
-			buckets[trafficHourStart(time.Unix(quarter, 0)).Unix()] = model.TrafficBytes{}
+			buckets[model.TrafficHourStart(time.Unix(quarter, 0)).Unix()] = model.TrafficBytes{}
 		}
 	}
 	for _, point := range points {
@@ -475,7 +464,8 @@ type trafficRealtime struct {
 func (s *Server) HandleTrafficRealtime(c *gin.Context) {
 	ctx := c.Request.Context()
 	now := time.Now()
-	filter := model.TrafficFilter{Since: beginningOfDay(now), Until: now, AuthTokenID: trafficTokenScope(c)}
+	// 终点取次日零点，当天按整日读日表，避免每次刷新扫描全天分钟行。
+	filter := model.TrafficFilter{Since: beginningOfDay(now), Until: beginningOfDay(now).AddDate(0, 0, 1), AuthTokenID: trafficTokenScope(c)}
 	var snapshotID int64 // 0 表示全局
 	if filter.AuthTokenID != nil {
 		snapshotID = *filter.AuthTokenID
