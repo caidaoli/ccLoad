@@ -57,6 +57,8 @@ func TestAdminStats_PublicAndCooldownEndpoints(t *testing.T) {
 			Cache5mInputTokens:       1,
 			Cache1hInputTokens:       2,
 			CacheCreationInputTokens: 3, // 兼容字段：确保统计链路覆盖
+			TrafficIn:                new(int64(1600)),
+			TrafficOut:               new(int64(2120)),
 			Cost:                     0.01,
 		},
 		{
@@ -158,6 +160,9 @@ func TestAdminStats_PublicAndCooldownEndpoints(t *testing.T) {
 		if anthTS.TotalCacheReadTokens != 3 || anthTS.TotalCacheCreationTokens == 0 {
 			t.Fatalf("unexpected anthropic cache: %+v", anthTS)
 		}
+		if anthTS.TrafficIn != nil || anthTS.TrafficOut != nil {
+			t.Fatalf("public summary must not expose traffic: %+v", anthTS)
+		}
 
 		oaiTS, ok := resp.Data.ByClientProtocol["openai"]
 		if !ok {
@@ -185,6 +190,9 @@ func TestAdminStats_PublicAndCooldownEndpoints(t *testing.T) {
 		if apiKeyTS.TotalRequests != 4 || apiKeyTS.SuccessRequests != 3 || apiKeyTS.ErrorRequests != 1 {
 			t.Fatalf("unexpected api_key summary: %+v", apiKeyTS)
 		}
+		if apiKeyTS.TrafficIn != nil || apiKeyTS.TrafficOut != nil {
+			t.Fatalf("public summary must not expose traffic: %+v", apiKeyTS)
+		}
 	})
 
 	t.Run("HandleDashboardSummary", func(t *testing.T) {
@@ -201,6 +209,9 @@ func TestAdminStats_PublicAndCooldownEndpoints(t *testing.T) {
 			ByModel       []model.ModelUsageStats   `json:"by_model"`
 			ByChannel     []model.ChannelUsageStats `json:"by_channel"`
 			RPMStats      *model.RPMStats           `json:"rpm_stats"`
+
+			ByClientProtocol map[string]model.ClientProtocolStats `json:"by_client_protocol"`
+			ByAuthType       map[string]model.AuthTypeStats       `json:"by_auth_type"`
 		}
 		mustUnmarshalAPIResponseData(t, w.Body.Bytes(), &data)
 		if data.TotalRequests != 4 || data.RPMStats != nil {
@@ -224,6 +235,19 @@ func TestAdminStats_PublicAndCooldownEndpoints(t *testing.T) {
 		}
 		if oaiUsage.ChannelID != oai.ID || oaiUsage.TotalRequests != 1 || oaiUsage.ErrorRequests != 1 || oaiUsage.TotalCost != 0.02 {
 			t.Fatalf("unexpected oai channel usage: %+v", oaiUsage)
+		}
+		for name, usage := range map[string]model.UsageTotals{
+			"model":     data.ByModel[1].UsageTotals,
+			"channel":   anthUsage.UsageTotals,
+			"protocol":  data.ByClientProtocol["anthropic"].UsageTotals,
+			"auth type": data.ByAuthType[model.AuthTypeAPIKey].UsageTotals,
+		} {
+			if usage.TrafficIn == nil || *usage.TrafficIn != 1600 || usage.TrafficOut == nil || *usage.TrafficOut != 2120 {
+				t.Fatalf("unexpected %s traffic: in=%v out=%v", name, usage.TrafficIn, usage.TrafficOut)
+			}
+		}
+		if oaiUsage.TrafficIn != nil || oaiUsage.TrafficOut != nil {
+			t.Fatalf("unmetered channel must not report traffic: %+v", oaiUsage)
 		}
 	})
 

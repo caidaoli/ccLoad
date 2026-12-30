@@ -2698,10 +2698,10 @@ func attachFirstByteDetector(
 				}
 			}
 		},
-		onBytesRead: func(n int64) {
+		onBytesRead: func(int64) {
 			reqCtx.touchStreamIdle()
 			if observer != nil && observer.OnBytesRead != nil {
-				observer.OnBytesRead(n)
+				observer.OnBytesRead()
 			}
 		},
 	}
@@ -3170,7 +3170,6 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	wireAliases upstreamWireAliases,
 	requireFastFallback bool,
 ) (*fwResult, float64, error) {
-	ctx = withTrafficForwardModel(ctx, plan.RequestModel())
 	clientBody := plan.OriginalBody
 	var compaction *responsesCompactionRequest
 	if plan.ClientProtocol == protocol.Codex {
@@ -5500,6 +5499,7 @@ func (s *Server) attemptKeyAcrossURLs(
 			CostMultiplier:   reqCtx.attemptCostMultiplier,
 			ThinkingEffort:   reqCtx.thinkingEffort,
 			Abort:            reqCtx.abortChannel,
+			Traffic:          reqCtx.trafficRequest,
 		})
 
 		shouldDeferChannelCooldown := urlIdx < len(sortedURLs)-1

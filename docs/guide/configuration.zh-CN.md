@@ -129,6 +129,7 @@ export CCLOAD_ENABLE_SQLITE_REPLICA=1
 | `api_token_login_enabled` | `false` | 允许 API 访问令牌登录 Web 管理界面；不影响 API 调用 |
 | `api_token_show_channels` | `false` | 向令牌登录的 Web 用户显示渠道名和实际模型名；禁用时隐藏两者，调用统计仍保留；不开放渠道配置，保存后重启生效 |
 | `log_channel_click_action` | `edit` | 日志页点击渠道名后的操作（`edit` 打开渠道编辑器，`filter` 按该渠道过滤） |
+| `show_traffic` | `true` | 在首页、调用统计、日志、API 令牌和请求趋势页显示流量；对管理员和令牌登录用户都生效。关闭只隐藏显示，流量照常计量；保存后重启生效 |
 | `channel_stats_range` | `today` | 渠道管理页费用统计时间范围（`today`/`yesterday`/`day_before_yesterday`/`this_week`/`last_week`/`this_month`/`last_month`） |
 | `auto_refresh_interval_seconds` | `0` | Web 页面自动刷新间隔（秒，`0`=禁用，建议 `>= 30`）；有对话框打开时跳过本次刷新 |
 | `CODEX_BASE_URL` | 空 | Codex OAuth 渠道的全局上游地址（完整 Responses URL；官方默认 `https://chatgpt.com/backend-api/codex/responses`） |
@@ -229,7 +230,7 @@ Token 认证系统：
 **认证方式**：
 - **Web界面**：管理员访问令牌有效期为 1 小时，从登录起最长可自动续期 30 天。从不支持续期的版本升级后，管理员需重新登录一次。设置页可查看各管理员会话的浏览器、IP 和登录时间，并单个吊销；修改 `CCLOAD_PASS` 后重启或在设置页吊销全部会话即可让所有管理员退出。API Token 网页会话有效期为 24 小时。
 - **两步验证**：默认关闭，在设置页扫码并验码启用，保存仅显示一次的恢复码；收到 `totpRequired` 后，向 `/login` 重新提交密码和 `code`（6 位动态码或一次性恢复码）。
-- **Admin API Key**：供脚本调用管理接口，在设置页生成、轮换或吊销，完整密钥仅显示一次。请求头为 `X-Admin-API-Key: <key>`，可访问 `/admin/*`（密钥自身、两步验证和会话管理除外）以及 `/dashboard/logs`、`/dashboard/stats`、`/dashboard/traffic/*`。密钥没有只读范围，可导出渠道凭据、创建 API Token 和修改设置，请按管理员密码保管。修改 `CCLOAD_PASS` 或吊销全部会话不会使密钥失效；怀疑管理员密码泄露时，须另行吊销密钥。
+- **Admin API Key**：供脚本调用管理接口，在设置页生成、轮换或吊销，完整密钥仅显示一次。请求头为 `X-Admin-API-Key: <key>`，可访问 `/admin/*`（密钥自身、两步验证和会话管理除外）以及 `/dashboard/logs`、`/dashboard/stats`。密钥没有只读范围，可导出渠道凭据、创建 API Token 和修改设置，请按管理员密码保管。修改 `CCLOAD_PASS` 或吊销全部会话不会使密钥失效；怀疑管理员密码泄露时，须另行吊销密钥。
 - **API端点**：支持 `Authorization: Bearer <token>` 头认证
 
 **核心特性**：

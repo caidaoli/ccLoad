@@ -186,6 +186,7 @@ func (s *Server) HandleChannelWebsocketProbe(c *gin.Context) {
  */
 type channelTestRequestPlan struct {
 	anthropicTranslation anthropicTranslationPolicy ///< 响应回译沿用请求的 Claude 工具与系统项策略。
+	actualModel          string                     ///< 实际发往上游的模型；内置搜索回退时不同于路由结果。
 	clientProtocol       string
 	upstreamProtocol     string
 	upstreamStreaming    bool
@@ -638,6 +639,7 @@ func (s *Server) buildChannelTestRequestPlan(
 	}
 
 	plan := &channelTestRequestPlan{
+		actualModel:            targetModel,
 		clientProtocol:         clientProtocol,
 		upstreamProtocol:       upstreamProtocol,
 		apiKey:                 apiKey,
@@ -880,7 +882,7 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 
 	requestedModel := testReq.Model
 	logModel, logThinking := channelTestLogIdentity(requestedModel, testReq.ThinkingEffort)
-	trafficCtx, trafficDone := s.meterDetection(c.Request.Context(), cfg, resolveClientProtocol(&testReq), model.LogSourceManualTest, logModel)
+	trafficCtx, trafficDone := s.meterDetection(c.Request.Context())
 	defer trafficDone()
 	c.Request = c.Request.WithContext(trafficCtx)
 	testResult := s.testChannelAPIWithCooldownTarget(
@@ -2001,7 +2003,6 @@ func (s *Server) testChannelAPIWithURLForProtocol(
 	attemptReq.ZAI = testutil.ZAITestOutcome{}
 	selected, _ := s.firstModelRow(cfg, requestedModel)
 	attemptReq.Model = s.resolveFinalUpstreamModel(cfg, selected, upstreamProtocol)
-	reqCtx = withTrafficForwardModel(reqCtx, attemptReq.Model)
 	if attemptReq.Model != requestedModel {
 		log.Printf("[INFO] [测试-请求体修改] 渠道ID=%d, 修改后模型=%s", cfg.ID, attemptReq.Model)
 	}
@@ -2063,6 +2064,7 @@ func (s *Server) testChannelAPIWithURLForProtocol(
 		return result
 	}
 	defer func() { cancel() }()
+	attemptReq.Model = requestPlan.actualModel
 	ctx := req.Context()
 	useNativeCodexWebsocket := cfg.Websockets && !requestPlan.xaiOAuth && testReq.Stream &&
 		clientProtocol == string(protocol.Codex) && requestPlan.upstreamProtocol == string(protocol.Codex)
@@ -2671,7 +2673,7 @@ func (s *Server) buildTestUpstreamRequestPlan(
 		generatedThinkingBudget = gjson.GetBytes(requestPlan.requestBody, "thinking.budget_tokens").Int()
 	}
 	requestPlan.requestBody, _, err = s.prepareTranslatedUpstreamBody(
-		cfgForBuild, upstreamProtocolValue, requestPath, testReq.Model, requestPlan.requestBody, callerBody,
+		cfgForBuild, upstreamProtocolValue, requestPath, requestPlan.actualModel, requestPlan.requestBody, callerBody,
 		requestPlan.apiKey, requestPlan.headers, false, parsedTestURL,
 		false, callerProtocol,
 	)

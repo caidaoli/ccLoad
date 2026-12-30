@@ -208,7 +208,7 @@ func ensureLogsNewColumns(ctx context.Context, db *sql.DB, dialect Dialect) erro
 			return err
 		}
 	}
-	for _, column := range []string{"client_in", "client_out", "upstream_in", "upstream_out"} {
+	for _, column := range []string{"traffic_in", "traffic_out"} {
 		if err := ensureColumn(ctx, db, dialect, "logs", column, "BIGINT NULL", "INTEGER NULL"); err != nil {
 			return err
 		}

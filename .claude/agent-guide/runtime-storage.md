@@ -58,7 +58,7 @@
 - 管理员会话以存储为准。轮换和吊销在数据库内串行，续期沿用会话族标识，保留进行中的 OAuth 和 TOTP 绑定。绑定状态保存在进程内，多实例部署时须将绑定和确认请求路由到同一实例。
 - 会话列表按会话族展示：每族唯一的 `refresh` 记录保存最近一次登录或续期的 IP 与 User-Agent，登录时刻由整族期限减 30 天反推。修改续期期限时须改为单独存储登录时刻。
 - `admin_totp` 为空即关闭。待确认密钥仅保留 5 分钟，验码后才写内部设置。不得从通用设置接口读写。恢复码仅保存摘要，条件更新成功后才允许登录。仅发起绑定的管理员网页会话可确认。密码正确后提示输入验证码不消耗或清空失败次数，完整登录成功后才重置。
-- `admin_api_key_hash` 为空即未启用，与 `admin_api_key_mask` 同事务更新，均不得从通用设置接口读写；掩码行的更新时间即生成时间。每次鉴权读存储，不走设置缓存。密钥独立于网页会话，修改 `CCLOAD_PASS` 和吊销全部会话均不影响它。新增凭据或会话管理接口须挂在 `server.go` 的 `webAdmin` 组，不得接受密钥；`/dashboard` 仅 `logs`、`stats`、`traffic/*` 接受密钥。
+- `admin_api_key_hash` 为空即未启用，与 `admin_api_key_mask` 同事务更新，均不得从通用设置接口读写；掩码行的更新时间即生成时间。每次鉴权读存储，不走设置缓存。密钥独立于网页会话，修改 `CCLOAD_PASS` 和吊销全部会话均不影响它。新增凭据或会话管理接口须挂在 `server.go` 的 `webAdmin` 组，不得接受密钥；`/dashboard` 仅 `logs`、`stats` 接受密钥。
 
 ## API Token 网页登录
 
@@ -120,29 +120,3 @@
 - 混合队列:按实体合并内存终态;高基数脏实体达到 10000 时折叠为一次 SQLite→主库全量状态对账,不静默丢失运行中配置任务
 - 模型冷却与 URL 禁用状态写 SQLite 后作为渠道聚合终态异步复制主库,渠道删除时级联清理
 - **Claude 重置并发控制**：按组织在当前进程内拒绝并发兑换，兑换前重新查询资格，每次操作最多发送一次兑换 POST。结果为 `unknown` 时不自动重试，管理员必须重新查询券状态后再决定是否兑换；不保存租约、组织封锁或确认结果，不提供 `Idempotency-Key` 结果重放。
-
-## 代理流量存储与查询
-
-计量边界、句柄与日志字段见[代理契约](proxy.md#代理流量计量)，留存取舍见 [ADR 0003](../../docs/adr/0003-retain-traffic-aggregates.md)。
-
-### 写库与留存
-
-- `traffic.Recorder` 在内存累计，每 10 秒批量写库；写失败放回内存下轮重试。进程异常退出丢失尚未写入的部分。
-- `traffic_minutes` / `traffic_minute_peaks` 保留 90 天（每小时按整个本地日清理）；`traffic_days` / `traffic_day_peaks` 按服务器本地日期永久保留，与分钟数据同一事务写入。读取时每个本地日只取其中一种。维度为渠道、令牌、请求模型、转发模型、协议、来源。清理请求日志不影响这些表。
-- `traffic_entity_names` 保存渠道与令牌最后的显示名称（令牌取描述，不存明文或哈希），实体删除后按稳定 ID 继续展示并标记已删除；`traffic_collection` 记录开始采集时间，不从旧日志回推。
-- Hybrid 模式直接读写主库，不经 SQLite 副本和 write-behind，启动也不恢复；当前名称与删除状态读 SQLite 权威库。
-- 关闭顺序：停止后台任务与上游连接 → 等在途计量请求结束（受关闭 ctx 限时，超时只写已计量部分）→ 再排空一次日志队列 → 最后一次写库 → 关闭数据库。
-
-### 峰值
-
-峰值是同一范围、同一方向在一秒内字节数之和的最大值，写库时按单一范围预聚合：全局、渠道、令牌、请求模型、转发模型（渠道与转发模型只有上游侧）。筛选至多命中其中一个范围且不按协议、来源筛选时才有峰值，否则 `peak.available=false`；令牌用户被强制限定的令牌也算一个范围。
-
-### 查询接口
-
-`GET /dashboard/traffic/{realtime,history,ranking,filter-options}`，鉴权同 `logs`、`stats`（网页会话或 Admin API Key）。字节与字节每秒为整数，时间为 Unix 秒。
-
-- 参数：时间范围同统计接口（`range`，或 `range=custom` 加毫秒 `start_time`/`end_time`）；`history`、`ranking` 支持 `channel_id`、`auth_token_id`、`model` + `model_view=request|forward`、`protocol`、`source`，条件取交集。`history` 的 `granularity=hour|day` 缺省时，跨度不超过 48 小时且分钟数据仍在留存期用小时，否则用天。`ranking` 的 `group_by` 为 `channel|token|request_model|forward_model|protocol`；渠道与转发模型排行的 `denominator` 只含上游侧。
-- 超出 90 天的时段扩到整日且只按天，请求小时返回 `downgraded=true`。`covered_since`/`covered_until` 标出有采集的部分，其内的零值桶是真实零流量。
-- `realtime`：管理员看全局，令牌用户看本令牌。300 秒曲线与当前速率来自内存，`today` 只含已写库数据（滞后至多一个写库周期），`today_peak` 取库与内存较大值。
-- 令牌用户：强制本令牌，忽略 `auth_token_id`，`group_by=token` 返回 403。隐藏渠道时忽略 `channel_id`，转发模型视图及渠道、转发模型排行返回 403，筛选项不含渠道与转发模型。
-- 数据库错误只返回固定文案。

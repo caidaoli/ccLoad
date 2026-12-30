@@ -87,6 +87,20 @@ test('渠道汇总：计数、Token、费用相加，倍率后费用缺失时按
   assert.equal(group.cost_multiplier_max, 0.8);
 });
 
+test('渠道汇总：流量相加，未计量的模型不计入，全部未计量时为空而不是 0', () => {
+  const [partial, unmetered] = groupStatsByChannel([
+    { channel_id: 1, model: 'a', traffic_in: 1000, traffic_out: 0 },
+    { channel_id: 1, model: 'b', traffic_in: 500, traffic_out: 0 },
+    { channel_id: 1, model: 'c' },
+    { channel_id: 2, model: 'a' }
+  ]);
+
+  assert.equal(partial.traffic_in, 1500);
+  assert.equal(partial.traffic_out, 0);
+  assert.equal(unmetered.traffic_in, null);
+  assert.equal(unmetered.traffic_out, null);
+});
+
 test('渠道 RPM：峰值取渠道级 channel_peak_rpm 而非各模型峰值之和，平均与最近相加', () => {
   const [group] = groupStatsByChannel([
     { channel_id: 1, model: 'a', peak_rpm: 2, avg_rpm: 0.5, recent_rpm: 1, channel_peak_rpm: 3 },

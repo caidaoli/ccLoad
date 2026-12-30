@@ -685,6 +685,8 @@ if tomllib.loads(updated) != expected:
             <th class="tokens-col-num" title="${t('tokens.table.latencyTitle')}">${t('tokens.table.latency')}</th>
             <th class="tokens-col-num" title="${t('common.speedTitle')}">${t('tokens.table.speed')}</th>
             <th class="tokens-col-cost">${t('tokens.table.costLimit')}</th>
+            <th class="tokens-col-num tokens-col-traffic" title="${t('stats.trafficInTitle')}">${t('common.trafficIn')}</th>
+            <th class="tokens-col-num tokens-col-traffic" title="${t('stats.trafficOutTitle')}">${t('common.trafficOut')}</th>
             <th class="tokens-col-num tokens-col-concurrency">${t('tokens.table.concurrency')}</th>
             <th>${t('tokens.table.lastUsed')}</th>
             <th class="tokens-col-actions">${t('tokens.table.actions')}</th>
@@ -694,7 +696,7 @@ if tomllib.loads(updated) != expected:
 
       const tbody = document.createElement('tbody');
       if (tokens.length === 0) {
-        tbody.innerHTML = `<tr class="tokens-no-match-row"><td colspan="10">${escapeHtml(t('tokens.noMatchingTokens'))}</td></tr>`;
+        tbody.innerHTML = `<tr class="tokens-no-match-row"><td colspan="12">${escapeHtml(t('tokens.noMatchingTokens'))}</td></tr>`;
       } else {
         tokens.forEach((token) => {
           const row = createTokenRow(token);
@@ -752,6 +754,10 @@ if tomllib.loads(updated) != expected:
         tokensHtml: buildTokensHtml(token),
         tokensCellClass: hasTokenUsage(token) ? '' : 'mobile-empty-cell',
         costHtml: buildCostHtml(token),
+        trafficInHtml: buildTrafficHtml(token.traffic_in),
+        trafficInCellClass: token.traffic_in === undefined ? 'mobile-empty-cell' : '',
+        trafficOutHtml: buildTrafficHtml(token.traffic_out),
+        trafficOutCellClass: token.traffic_out === undefined ? 'mobile-empty-cell' : '',
         concurrencyHtml: `${buildConcurrencyHtml(token.max_concurrency)} / ${buildConcurrencyHtml(token.rpm_limit)}`,
         latencyHtml: buildLatencyHtml(token),
         latencyCellClass: hasLatency ? '' : 'mobile-empty-cell',
@@ -763,6 +769,8 @@ if tomllib.loads(updated) != expected:
         mobileLabelRpm: t('tokens.table.rpm'),
         mobileLabelTokenUsage: t('tokens.table.tokenUsage'),
         mobileLabelCost: t('tokens.table.costLimit'),
+        mobileLabelTrafficIn: t('common.trafficIn'),
+        mobileLabelTrafficOut: t('common.trafficOut'),
         mobileLabelConcurrency: t('tokens.table.concurrency'),
         mobileLabelLatency: t('tokens.table.latency'),
         mobileLabelSpeed: t('tokens.table.speed'),
@@ -930,6 +938,15 @@ if tomllib.loads(updated) != expected:
           ${buildProgressHtml(limit.ratio)}
         </div>
       `;
+    }
+
+    /**
+     * @brief 渲染令牌在所选时间范围内某个方向的流量
+     * @param bytes 字节数；没有计量过的日志或选择“全部”时为 undefined
+     * @return 流量文本，未计量时为占位横线
+     */
+    function buildTrafficHtml(bytes) {
+      return bytes === undefined ? MUTED_DASH_HTML : window.formatTrafficBytes(bytes);
     }
 
     function buildConcurrencyHtml(maxConcurrency) {

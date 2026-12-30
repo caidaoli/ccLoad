@@ -178,7 +178,9 @@ test('overview spark series merges adjacent metric buckets beyond the point budg
     success: 1,
     error: index % 2,
     total_cost: 0.2,
-    effective_cost: index % 2 === 0 ? 0.1 : undefined
+    effective_cost: index % 2 === 0 ? 0.1 : undefined,
+    // 每组两个桶中只有前一个有计量过的日志
+    ...(index % 2 === 0 ? { traffic_in: 1000, traffic_out: 200 } : {})
   }));
 
   const series = buildSparkSeries(metrics, 15);
@@ -188,6 +190,8 @@ test('overview spark series merges adjacent metric buckets beyond the point budg
   assert.ok(series.errors.every(value => value === 1));
   // 缺少 effective_cost 的桶按 total_cost 计入
   assert.ok(series.cost.every(value => Math.abs(value - 0.3) < 1e-9));
+  assert.ok(series.traffic.every(value => value === 1200));
+  assert.deepEqual(series.trafficTotals, { in: 96000, out: 19200 });
   // 每个点覆盖合并后的两个 15 分钟桶
   const dayStart = Date.UTC(2026, 9, 14);
   assert.deepEqual([series.starts[0], series.ends[0]], [dayStart, dayStart + 30 * 60 * 1000]);
@@ -198,21 +202,25 @@ test('overview spark series merges adjacent metric buckets beyond the point budg
   assert.equal(uneven.requests.length, 49);
   assert.equal(uneven.ends[48] - uneven.starts[48], 15 * 60 * 1000);
 
-  assert.deepEqual(buildSparkSeries(null, 15), { requests: [], errors: [], cost: [], starts: [], ends: [] });
-  assert.deepEqual(buildSparkSeries([{ success: 2, error: 1 }], 15), {
-    requests: [3], errors: [1], cost: [0], starts: [null], ends: [null]
+  assert.deepEqual(buildSparkSeries(null, 15), {
+    requests: [], errors: [], cost: [], traffic: [], trafficTotals: null, starts: [], ends: []
   });
+  assert.deepEqual(buildSparkSeries([{ success: 2, error: 1 }], 15), {
+    requests: [3], errors: [1], cost: [0], traffic: [0], trafficTotals: null, starts: [null], ends: [null]
+  });
+  // 计量过但没有字节时合计为零，与没有计量区分
+  assert.deepEqual(buildSparkSeries([{ traffic_in: 0, traffic_out: 0 }], 15).trafficTotals, { in: 0, out: 0 });
 });
 
 test('usage ranking reads model and channel totals from the summary and ranks the top entries by metric', () => {
   const { buildSummaryUsageRows, rankUsageRows } = require('./index.js');
   const { model: models, channel: channels } = buildSummaryUsageRows({
     by_model: [
-      { model: 'gpt-5.6', total_requests: 30, total_input_tokens: 100, total_output_tokens: 50, total_cache_creation_tokens: 30, total_cost: 1.5 },
+      { model: 'gpt-5.6', total_requests: 30, total_input_tokens: 100, total_output_tokens: 50, total_cache_creation_tokens: 30, total_cost: 1.5, traffic_in: 700, traffic_out: 300 },
       { model: 'gpt-6', total_requests: 6, total_cache_read_tokens: 400, total_cost: 2, effective_cost: 1 }
     ],
     by_channel: [
-      { channel_id: 1, channel_name: 'alpha', auth_type: 'codex_oauth', total_requests: 15, total_input_tokens: 100, total_output_tokens: 50, total_cache_read_tokens: 400, total_cost: 3, effective_cost: 2 },
+      { channel_id: 1, channel_name: 'alpha', auth_type: 'codex_oauth', total_requests: 15, total_input_tokens: 100, total_output_tokens: 50, total_cache_read_tokens: 400, total_cost: 3, effective_cost: 2, traffic_in: 0, traffic_out: 0 },
       // 已删除的渠道没有名称与认证类型
       { channel_id: 2, channel_name: '', total_requests: 20, total_cache_creation_tokens: 30, total_cost: 0.5 }
     ]
@@ -226,29 +234,34 @@ test('usage ranking reads model and channel totals from the summary and ranks th
     ['gpt-5.6', 'gpt-5.6', 30, 180, 1.5],
     ['gpt-6', 'gpt-6', 6, 400, 1]
   ]);
+  // 流量按接收与发送之和排序；计量过但没有字节与没有计量区分
+  assert.deepEqual(models.map(row => [row.traffic, row.trafficParts]), [[1000, { in: 700, out: 300 }], [0, null]]);
+  assert.deepEqual(channels.map(row => [row.traffic, row.trafficParts]), [[0, { in: 0, out: 0 }], [0, null]]);
   // 隐藏渠道的会话没有 by_channel
   assert.deepEqual(buildSummaryUsageRows({ by_model: null }), { model: [], channel: [] });
 
   assert.deepEqual(rankUsageRows(channels, 'requests').map(row => [row.key, row.shares]), [
-    ['2', { requests: 20 / 35, tokens: 30 / 580, cost: 0.5 / 2.5 }],
-    ['1', { requests: 15 / 35, tokens: 550 / 580, cost: 2 / 2.5 }]
+    ['2', { requests: 20 / 35, tokens: 30 / 580, cost: 0.5 / 2.5, traffic: 0 }],
+    ['1', { requests: 15 / 35, tokens: 550 / 580, cost: 2 / 2.5, traffic: 0 }]
   ]);
   assert.deepEqual(rankUsageRows(models, 'tokens').map(row => row.key), ['gpt-6', 'gpt-5.6']);
 
-  // 取三项指标各自前 N 名的并集，按排序指标降序；为零的指标占比为 0，全零的行不上榜
+  // 取四项指标各自前 N 名的并集，按排序指标降序；为零的指标占比为 0，全零的行不上榜
   const rows = [
-    { key: 'a', requests: 1, tokens: 0, cost: 6 },
-    { key: 'b', requests: 9, tokens: 0, cost: 0 },
-    { key: 'c', requests: 2, tokens: 0, cost: 3 },
-    { key: 'd', requests: 0, tokens: 0, cost: 1 },
-    { key: 'e', requests: 0, tokens: 0, cost: 0 }
+    { key: 'a', requests: 1, tokens: 0, cost: 6, traffic: 0 },
+    { key: 'b', requests: 9, tokens: 0, cost: 0, traffic: 0 },
+    { key: 'c', requests: 2, tokens: 0, cost: 3, traffic: 0 },
+    { key: 'd', requests: 0, tokens: 0, cost: 1, traffic: 0 },
+    { key: 'e', requests: 0, tokens: 0, cost: 0, traffic: 0 },
+    { key: 'f', requests: 0, tokens: 0, cost: 0.5, traffic: 80 }
   ];
   assert.deepEqual(rankUsageRows(rows, 'cost', 2).map(row => [row.key, row.shares]), [
-    ['a', { requests: 1 / 12, tokens: 0, cost: 0.6 }],
-    ['c', { requests: 2 / 12, tokens: 0, cost: 0.3 }],
-    ['b', { requests: 9 / 12, tokens: 0, cost: 0 }]
+    ['a', { requests: 1 / 12, tokens: 0, cost: 6 / 10.5, traffic: 0 }],
+    ['c', { requests: 2 / 12, tokens: 0, cost: 3 / 10.5, traffic: 0 }],
+    ['f', { requests: 0, tokens: 0, cost: 0.5 / 10.5, traffic: 1 }],
+    ['b', { requests: 9 / 12, tokens: 0, cost: 0, traffic: 0 }]
   ]);
-  assert.deepEqual(rankUsageRows([{ key: 'z', requests: 0, tokens: 0, cost: 0 }], 'cost'), []);
+  assert.deepEqual(rankUsageRows([{ key: 'z', requests: 0, tokens: 0, cost: 0, traffic: 0 }], 'cost'), []);
 });
 
 test('usage ranking rows link to logs filtered by the same date range', () => {
@@ -313,44 +326,37 @@ test('rolling date presets retain exact durations and calendar presets', () => {
   assert.equal(window.getRangeHours('last_month'), 720);
 });
 
-test('home traffic summary sums both sides and drops stale values when the endpoint fails', async (t) => {
-  const elements = {};
-  const element = (id) => (elements[id] ||= {
-    textContent: '',
-    hidden: false
-  });
-  const previousWindow = global.window;
-  const previousDocument = global.document;
-  t.after(() => {
-    delete require.cache[require.resolve('./index.js')];
-    global.window = previousWindow;
-    global.document = previousDocument;
-  });
-
-  let respond = async () => ({
-    rate: { in: 5000, out: 7000 },
-    today: { client_in: 1100, client_out: 2200, upstream_in: 3337, upstream_out: 1115 }
-  });
-  global.window = {
-    ...require('./traffic-common.js'),
-    initPageBootstrap() {},
-    fetchDataWithAuth: (url) => respond(url),
-    formatTrafficBytes: (bytes) => `${bytes} bytes`,
-    formatTrafficRate: (rate) => `${rate} B/s`
+test('choosing a preset closes an open custom range picker', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const listeners = {};
+  let picker = null;
+  const container = {
+    querySelector: (selector) => (selector === '.custom-range-picker' ? picker : null)
   };
-  global.document = { getElementById: element };
-  delete require.cache[require.resolve('./index.js')];
-  const { loadTrafficSummary } = require('./index.js');
+  const select = {
+    value: '',
+    title: '',
+    parentElement: container,
+    appendChild() {},
+    addEventListener: (type, handler) => { listeners[type] = handler; }
+  };
+  const translate = (_key, fallback) => fallback;
+  const window = { t: translate, i18n: { onLocaleChange() {} } };
+  const document = { getElementById: () => select, createElement: () => ({}) };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./date-range-selector.js'), 'utf8'), { window, document, t: translate });
 
-  const values = () => ['today-in', 'today-out', 'rate-in', 'rate-out']
-    .map((name) => element(`overview-traffic-${name}`).textContent);
+  const changes = [];
+  window.openCustomDateRangePicker = () => { picker = { remove() { picker = null; } }; };
+  window.initDateRangeSelector('range', 'today', (range) => changes.push(range), { includeCustom: true });
 
-  await loadTrafficSummary();
-  assert.deepEqual(values(), ['4437 bytes', '3315 bytes', '5000 B/s', '7000 B/s']);
-  assert.equal(element('overview-traffic-error').hidden, true);
+  select.value = 'custom';
+  listeners.change.call(select);
+  assert.notEqual(picker, null);
+  assert.deepEqual(changes, []);
 
-  respond = async () => { throw new Error('boom'); };
-  await loadTrafficSummary();
-  assert.deepEqual(values(), ['—', '—', '—', '—']);
-  assert.equal(element('overview-traffic-error').hidden, false);
+  select.value = 'yesterday';
+  listeners.change.call(select);
+  assert.equal(picker, null);
+  assert.deepEqual(changes, ['yesterday']);
 });

@@ -113,41 +113,33 @@
 
 ## 代理流量计量
 
-代码在 `internal/traffic/` 与 `proxy_traffic.go`。术语见根 `GLOSSARY.md`，口径取舍见 [ADR 0002](../../docs/adr/0002-proxy-traffic-accounting.md)，汇总的写库、留存与查询见[运行与存储契约](runtime-storage.md#代理流量存储与查询)。流量是应用层正文字节，不含请求头、分块帧、TCP/TLS 开销，与网卡计数和云账单有差异。
+代码在 `internal/traffic/` 与 `proxy_traffic.go`。术语见根 `GLOSSARY.md`，口径取舍见 [ADR 0002](../../docs/adr/0002-proxy-traffic-accounting.md)。字节数只写在请求日志上，不另建汇总。流量是应用层正文字节，不含请求头、分块帧、TCP/TLS 开销，与网卡计数和云账单有差异。
 
 ### 计量边界
 
-- **HTTP 客户端侧**：请求体按解压前实际读出的字节计，没读的请求体不计；响应体按写出量计。鉴权失败的请求不计；并发/RPM 拒绝和本地应答（`/v1/models`、本地 `count_tokens` 等）只有客户端侧。管理页面的 `/dashboard/v1*` 代理同样计量。
-- **HTTP 上游侧**：`traffic.Transport` 计请求体与响应体。它按标准库的条件自行添加 `Accept-Encoding: gzip`，计数后解压，压缩响应记压缩后大小，对上层语义不变。重定向、`GetBody` 重放和重发逐次计入。
-- **下游 Responses WebSocket**：只计数据消息载荷（下游不协商压缩）。每个回合一个请求句柄，收到即计入站，写成功才计出站；回合外的消息归最近一个回合，首个回合前的消息和写失败的消息不计。
+- **HTTP 客户端侧**：请求体按解压前实际读出的字节计，没读的请求体不计；响应体按写出量计，HEAD 响应没有正文，不计发送。鉴权失败和令牌并发超限在鉴权中间件拒绝，尚未建立句柄，不计；RPM 拒绝和未尝试转发的本地应答（`/v1/models`、本地 `count_tokens` 等）只有客户端侧。管理页面的 `/dashboard/v1*` 代理同样计量。
+- **HTTP 上游侧**：`traffic.Transport` 计请求体与响应体。它按标准库的条件自行添加 `Accept-Encoding: gzip`，计数后解压，压缩响应记压缩后大小，对上层语义不变。重定向、`GetBody` 重放和重发逐次计入。请求体在交给传输层时计入，发送中途取消时可能多计已读出但未上线的部分（HTTP/2 至多约一帧）。
+- **下游 Responses WebSocket**：只计数据消息载荷（下游不协商压缩）。每个回合一个请求句柄，消息开始处理时计接收，写成功才计发送；并发、RPM 与会话限额拒绝的回合照常计入。回合外的消息、写失败的消息和连接关闭前仍在排队的消息不计。
 - **上游 Codex WebSocket**：`traffic.WebsocketConn` 套在明文侧（`wss` 在 TLS 之上），只计数据帧载荷（启用 permessage-deflate 时是压缩后大小），握手、帧头、掩码和控制帧不计。物理连接跨回合复用，写请求帧前用 `SetAttempt` 切换归属。
-- **Cursor**：只计 ccLoad 与本地 Bridge 之间的推理载荷（CreateAgent、Send 正文与自定义工具回调，回调按 protobuf 消息大小近似）。Bridge 到 Cursor 服务端的流量看不到，目录、鉴权与生命周期调用不计。
+- **Cursor**：只计 ccLoad 与本地 Bridge 之间的推理载荷（CreateAgent、Send 正文与自定义工具回调，回调按 protobuf 消息大小近似）。Bridge 到 Cursor 服务端的流量看不到，能定位到会话但工具未声明或已禁用的回调同样计入；工具结果校验通过后才切换到新一轮，失败的续轮不改变归属。目录、鉴权与生命周期调用不计。
 
 ### 句柄与发送点
 
-- **请求句柄** `traffic.Request` 放在请求 ctx（`traffic.WithRequest`），携带令牌、协议、来源和请求模型。只经 `beginTraffic` 建立，返回的结束函数必须且只能调用一次；未结束的请求会推迟关闭时的最后一次写库。请求模型用 `SetModel` 补记（首次生效），此前的字节仍记在发生时刻；它取客户端请求的模型，不随多模态回退或重定向改变。
-- **尝试句柄** `traffic.Attempt` 固定渠道与转发模型，只挂在实际推理请求的 ctx 上（`traffic.WithAttempt`）。不得挂到请求根 ctx，否则凭据刷新、额度、模型目录等调用会记成代理流量。ctx 不带尝试句柄时 `Transport` 原样透传。
-- **新增推理发送点**：经 `sendInferenceRequest` 发送即自动计量，ctx 须带请求句柄和 `withTrafficForwardModel`（实际发送的模型）；不经它时用 `newTrafficAttempt` 挂到本次 `http.Request`（参照 `antigravity_aicode.go`），client 须由 `newUpstreamHTTPClient` 系列构建，或以 `traffic.NewTransport` 作最外层传输。非 HTTP 传输须像 WebSocket、Cursor 那样显式记账。
-
-### 来源与归属
-
-| 路径 | 协议 / 来源 | 归属 |
-| --- | --- | --- |
-| 代理请求与 WS 回合 | 入口协议 / `proxy`，计数请求为 `count_tokens` | 客户端令牌 |
-| 动态思考判档 | `system_one` / `proxy` | 独立句柄，不归令牌；请求模型为决策模型，计入全局和判档渠道 |
-| 渠道测试与图片测试；OAuth 凭证清理的检测 | 入口协议 / `manual_test` | 只计上游侧，无令牌 |
-| 对话测试 | 入口协议 / `manual_chat` | 同上 |
-| 定时检测 | 入口协议 / `scheduled_check` | 同上 |
-
-检测类用 `meterDetection` 建句柄；决策渠道的协议固定记 `system_one`。
+- **请求句柄** `traffic.Request` 放在请求 ctx（`traffic.WithRequest`）。只经 `beginTraffic` 建立，返回的结束函数必须且只能调用一次：每个请求的最后一条日志在结束时才放行，关闭流程等在途句柄结束（受关闭 ctx 限时）后再排空一次日志队列。
+- **尝试句柄** `traffic.Attempt` 只挂在实际推理请求的 ctx 上（`traffic.WithAttempt`）。不得挂到请求根 ctx，否则凭据刷新、额度、模型目录等调用会记成代理流量。ctx 不带尝试句柄时 `Transport` 原样透传。
+- **新增推理发送点**：经 `sendInferenceRequest` 发送即自动计量，ctx 须带请求句柄；不经它时用 `Request.Attempt` 派生句柄挂到本次 `http.Request`（参照 `antigravity_aicode.go`），client 须由 `newUpstreamHTTPClient` 系列构建，或以 `traffic.NewTransport` 作最外层传输。非 HTTP 传输须像 WebSocket、Cursor 那样显式记账。
+- **独立句柄**：动态思考判档、渠道测试、图片测试、对话测试和定时检测用 `meterDetection` 建句柄，只计上游侧。OAuth 凭证清理的检测不写日志，不计量。
 
 ### 日志字段
 
-- `client_in` / `client_out` / `upstream_in` / `upstream_out` 可空：NULL 表示这条日志不带该项（开始采集前的旧日志、没有请求句柄的日志如定时检测跳过记录），0 表示已计量但没有字节。
-- 一个请求可写多条日志（换渠道、换 Key、重试）。上游两项是自上一条日志以来各次发送的合计；客户端两项只记在请求的最后一条日志上，其余为 NULL。
-- `Request.Log` 暂存最新一条日志，在下一条日志、下一次上游发送或请求结束中最先发生时放行，所以失败尝试的日志不等后续长流。请求结束后到达的日志立即写出，不带客户端两项。
+- `traffic_in`（接收，客户端来量加上游来量）与 `traffic_out`（发送，发往上游加发往客户端）可空、同时有值或同时为 NULL：NULL 表示这条日志未计量（开始采集前的旧日志、没有请求句柄的日志如定时检测跳过记录），0 表示已计量但没有字节。
+- 一个请求可写多条日志（换渠道、换 Key、重试）。每条日志记自上一条日志以来各次发送的上游侧字节；客户端侧字节只加到请求的最后一条日志上。
+- 全部渠道失败时的汇总日志不带令牌，令牌用户看不到；已有渠道日志暂存时，汇总日志不经请求句柄直接写出，两项均为 NULL，客户端侧字节留在最后一条渠道日志上。
+- `Request.Log` 暂存最新一条日志，在下一条日志、下一次上游发送或请求结束中最先发生时放行，所以失败尝试的日志不等后续长流。请求结束后到达的日志立即写出，不含客户端侧字节。
+- 日志页进行中请求的 `traffic_in` / `traffic_out` 取 `Request.Totals()`，与请求此刻结束时最后一条日志的取值一致，不含已写入先前日志的部分；0 不下发。
 - 代理日志经 `Server.AddLogAsync(request, entry)`、检测日志经 `persistDetectionLog(ctx, entry)` 写出；绕过它们直接调 `LogService.AddLogAsync` 会丢流量字段。
-- 汇总独立累计，不由日志推算：没有日志的请求和日志放行后到达的字节只在汇总里，日志合计不保证等于汇总。
+- 调用统计的 `traffic_in` 与 `traffic_out` 由日志按渠道和模型求和，范围内没有计量过的日志时不下发；令牌列表按令牌求和，口径相同，`range=all` 取累计统计，不含流量；`/dashboard/summary` 各维度汇总口径相同，免登录的 `/public/summary` 不下发流量。没有日志的请求和日志放行后到达的字节不在统计内。
+- 系统设置 `show_traffic`（默认开）经 `/dashboard/session` 的 `show_traffic` 下发给管理员和令牌用户，只控制页面显示，计量、入库和接口字段不变。前端以 `body.web-hide-traffic` 隐藏静态元素；新增流量显示位置须同时处理 `window.shouldHideTraffic()`。
 
 ### 上游 WebSocket 的代理行为
 

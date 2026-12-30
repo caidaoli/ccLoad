@@ -1771,6 +1771,7 @@ func TestInitDefaultSettings_SQLite(t *testing.T) {
 		"channel_test_content",
 		"auto_update_interval_hours",
 		"auto_update_channel",
+		config.ShowTrafficSettingKey,
 		"channel_stats_range",
 		"enable_health_score",
 		"success_rate_penalty_weight",
@@ -1798,6 +1799,9 @@ func TestInitDefaultSettings_SQLite(t *testing.T) {
 		}
 		if key == "auto_update_channel" && val != "stable" {
 			t.Errorf("setting %q default = %q, want stable", key, val)
+		}
+		if key == config.ShowTrafficSettingKey && (val != "true" || defaultValue != "true") {
+			t.Errorf("setting %q initial/default value = %q/%q, want true/true", key, val, defaultValue)
 		}
 		if key == "stream_timeout" && val != "0" {
 			t.Errorf("setting %q default = %q, want 0", key, val)
@@ -2625,7 +2629,7 @@ func verifyUsageEstimateMigrationAndRoundTrip(t *testing.T, db *sql.DB, store St
 }
 
 /**
- * @brief 验证旧库迁移及单条和批量写入保留四向流量，并区分未采集与已采集的零流量。
+ * @brief 验证旧库迁移及单条和批量写入保留收发流量，并区分未采集与已采集的零流量。
  * @param t 测试上下文。
  * @param db 测试数据库。
  * @param store 测试存储。
@@ -2638,7 +2642,7 @@ func verifyLogTrafficMigrationAndRoundTrip(t *testing.T, db *sql.DB, store Store
 	if err := store.AddLog(ctx, &model.LogEntry{Time: model.JSONTime{Time: now}, Model: "legacy", StatusCode: 200, Message: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, column := range []string{"client_in", "client_out", "upstream_in", "upstream_out"} {
+	for _, column := range []string{"traffic_in", "traffic_out"} {
 		if _, err := db.ExecContext(ctx, "ALTER TABLE logs DROP COLUMN "+column); err != nil {
 			t.Fatal(err)
 		}
@@ -2651,20 +2655,20 @@ func verifyLogTrafficMigrationAndRoundTrip(t *testing.T, db *sql.DB, store Store
 	const large = int64(5) << 32 // 超出 32 位，确认列宽
 	if err := store.AddLog(ctx, &model.LogEntry{
 		Time: model.JSONTime{Time: now}, Model: "last", StatusCode: 200, Message: "last",
-		ClientIn: new(large), ClientOut: new(large + 1), UpstreamIn: new(large + 2), UpstreamOut: new(large + 3),
+		TrafficIn: new(large), TrafficOut: new(large + 1),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.BatchAddLogs(ctx, []*model.LogEntry{
-		{Time: model.JSONTime{Time: now}, Model: "earlier", StatusCode: 502, Message: "earlier", UpstreamIn: new(int64(0)), UpstreamOut: new(int64(7))},
+		{Time: model.JSONTime{Time: now}, Model: "earlier", StatusCode: 502, Message: "earlier", TrafficIn: new(int64(0)), TrafficOut: new(int64(7))},
 		{Time: model.JSONTime{Time: now}, Model: "unmetered", StatusCode: 200, Message: "unmetered"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
 		"legacy":    `{}`,
-		"last":      `{"client_in":21474836480,"client_out":21474836481,"upstream_in":21474836482,"upstream_out":21474836483}`,
-		"earlier":   `{"upstream_in":0,"upstream_out":7}`,
+		"last":      `{"traffic_in":21474836480,"traffic_out":21474836481}`,
+		"earlier":   `{"traffic_in":0,"traffic_out":7}`,
 		"unmetered": `{}`,
 	} {
 		logs, err := store.ListLogs(ctx, now.Add(-time.Minute), 10, 0, &model.LogFilter{Model: name})
@@ -2676,10 +2680,8 @@ func verifyLogTrafficMigrationAndRoundTrip(t *testing.T, db *sql.DB, store Store
 			t.Fatal(err)
 		}
 		var got struct {
-			ClientIn    *int64 `json:"client_in,omitempty"`
-			ClientOut   *int64 `json:"client_out,omitempty"`
-			UpstreamIn  *int64 `json:"upstream_in,omitempty"`
-			UpstreamOut *int64 `json:"upstream_out,omitempty"`
+			TrafficIn  *int64 `json:"traffic_in,omitempty"`
+			TrafficOut *int64 `json:"traffic_out,omitempty"`
 		}
 		if err := json.Unmarshal(encoded, &got); err != nil {
 			t.Fatal(err)

@@ -518,7 +518,7 @@ type bridgeAuthTransport struct {
 /**
  * @brief 为发往本地 Bridge 的请求附加鉴权，并按需计量两个方向的正文字节。
  * @param request 原请求；克隆后发送，不改入参。
- * @return Bridge 的响应；请求 ctx 带计量器时，响应体读取计入上游入站。
+ * @return Bridge 的响应；请求 ctx 带计量器时，响应体读取计入从上游接收。
  * @return 发送失败时返回底层 RoundTripper 的错误。
  * @note 计量的是 ccLoad 与本地 Bridge 之间的数据，不是 Bridge 到 Cursor 服务端的外网流量。
  */

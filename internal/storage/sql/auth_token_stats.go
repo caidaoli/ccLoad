@@ -33,7 +33,9 @@ func (s *SQLStore) GetAuthTokenStatsInRange(ctx context.Context, startTime, endT
 			SUM(CASE WHEN is_streaming = 1 AND first_byte_time > 0 AND status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END) AS stream_count,
 			SUM(CASE WHEN duration > 0 AND status_code >= 200 AND status_code < 300 THEN 1 ELSE 0 END) AS duration_count,
 			` + speedOutputTokensSQL + ` AS speed_output_tokens,
-			` + speedDurationSQL + ` AS speed_duration
+			` + speedDurationSQL + ` AS speed_duration,
+			SUM(traffic_in) AS traffic_in,
+			SUM(traffic_out) AS traffic_out
 		FROM logs` + s.logsRangeIndexHint(logsTimeRangeIndex, nil) + `
 		WHERE time >= ? AND time <= ? AND auth_token_id > 0 AND log_source = 'proxy'
 		GROUP BY auth_token_id
@@ -58,7 +60,8 @@ func (s *SQLStore) GetAuthTokenStatsInRange(ctx context.Context, startTime, endT
 			&stat.TotalCost, &stat.EffectiveCost,
 			&streamAvgTTFB, &avgDuration,
 			&stat.StreamCount, &stat.DurationCount,
-			&speedOutputTokens, &speedDuration); err != nil {
+			&speedOutputTokens, &speedDuration,
+			&stat.TrafficIn, &stat.TrafficOut); err != nil {
 			return nil, err
 		}
 

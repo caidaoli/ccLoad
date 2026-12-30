@@ -2978,7 +2978,7 @@ const settingGroupKeys = [
     'cooldown_rate_limit_seconds', 'cooldown_min_seconds', 'cooldown_max_seconds', globalCooldownRulesSettingKey]],
   ['log', ['log_retention_days', 'debug_log_enabled', 'debug_log_retention_minutes']],
   ['security', ['api_token_login_enabled', 'api_token_show_channels', 'antigravity_sensitive_words']],
-  ['ui', ['channel_stats_range', 'log_channel_click_action', 'auto_refresh_interval_seconds', 'channel_test_content']],
+  ['ui', ['show_traffic', 'channel_stats_range', 'log_channel_click_action', 'auto_refresh_interval_seconds', 'channel_test_content']],
   ['system', ['auto_update_channel', 'auto_update_interval_hours', 'model_catalog_sync_interval_hours']]
 ];
 

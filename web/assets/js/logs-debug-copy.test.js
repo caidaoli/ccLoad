@@ -173,7 +173,6 @@ async function withLoadedLogsPage(options, assertions) {
     showChannels = false,
     logSource = 'proxy',
     entries = [],
-    elements: extraElements = {},
     locale
   } = options;
   const localeScripts = ['../locales/zh-CN.js', '../locales/en.js', './i18n.js'];
@@ -199,8 +198,7 @@ async function withLoadedLogsPage(options, assertions) {
     tbody,
     f_hours: { value: 'today' },
     f_log_source: sourceSelect,
-    f_auth_token: { value: '' },
-    ...extraElements
+    f_auth_token: { value: '' }
   };
   const restoredFilters = {
     range: 'today',
@@ -237,6 +235,7 @@ async function withLoadedLogsPage(options, assertions) {
     },
     readFilterControlValues: () => ({ range: 'today', clientProtocol: '', authToken: '' }),
     getDurationTimingColor: () => '',
+    formatTrafficBytes: bytes => `${bytes} B`,
     calculateCacheHitRate: () => null,
     getCacheHitRateColor: () => '',
     isAPITokenRole: () => isTokenRole,
@@ -267,18 +266,14 @@ async function withLoadedLogsPage(options, assertions) {
     requestedURLs.push(url);
     return { success: true, count: entries.length, data: entries };
   });
-  setGlobal('fetchAPIWithAuthRaw', async (url) => {
-    requestedURLs.push(url);
-    return { res: { status: 404 }, payload: { success: false } };
-  });
 
   try {
     if (locale) localeScripts.forEach(script => require(script));
     delete require.cache[require.resolve('./logs.js')];
-    const logs = require('./logs.js');
+    require('./logs.js');
     await windowListeners.pageshow({ persisted: true });
     await new Promise(resolve => setImmediate(resolve));
-    await assertions({ logs, requestedURLs, sourceGroup, sourceSelect, tbody });
+    await assertions({ requestedURLs, sourceGroup, sourceSelect, tbody });
   } finally {
     if (locale) localeScripts.forEach(script => delete require.cache[require.resolve(script)]);
     delete require.cache[require.resolve('./logs.js')];
@@ -507,7 +502,7 @@ test('unknown decision cost does not replace known business request cost', async
   });
 });
 
-test('narrow desktop hides IP and token columns by default while explicit choices persist', () => {
+test('narrow desktop hides IP, token and channel key columns by default while explicit choices persist', () => {
   const previousGlobals = new Map();
   const setGlobal = (key, value) => {
     if (!previousGlobals.has(key)) previousGlobals.set(key, Object.getOwnPropertyDescriptor(global, key));
@@ -531,7 +526,7 @@ test('narrow desktop hides IP and token columns by default while explicit choice
       t: key => key,
       initPageBootstrap: noop,
       addEventListener: noop,
-      matchMedia: query => ({ matches: narrow && query.includes('max-width: 1439px'), addEventListener: noop })
+      matchMedia: query => ({ matches: narrow && query.includes('max-width: 1499px'), addEventListener: noop })
     });
     setGlobal('document', {
       addEventListener: noop,
@@ -557,19 +552,19 @@ test('narrow desktop hides IP and token columns by default while explicit choice
 
   try {
     let page = loadPage(true);
-    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc']);
+    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc', 'api-key']);
 
     page.toggle('ip');
-    assert.deepEqual(page.hiddenColumns(), ['token-desc']);
+    assert.deepEqual(page.hiddenColumns(), ['token-desc', 'api-key']);
     assert.deepEqual(JSON.parse(storage.get('ccload_logs_columns')), { ip: true });
 
     page.toggle('ip');
-    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc']);
+    assert.deepEqual(page.hiddenColumns(), ['ip', 'token-desc', 'api-key']);
     assert.equal(storage.has('ccload_logs_columns'), false);
 
     storage.set('ccload_logs_columns', JSON.stringify({ ip: true, cost: false }));
     page = loadPage(true);
-    assert.deepEqual(page.hiddenColumns(), ['token-desc', 'cost']);
+    assert.deepEqual(page.hiddenColumns(), ['token-desc', 'api-key', 'cost']);
     page = loadPage(false);
     assert.deepEqual(page.hiddenColumns(), ['cost']);
   } finally {
@@ -595,93 +590,31 @@ test('token speed subtracts first byte only for fast streams without reasoning t
   });
 });
 
-test('traffic volumes, rates and bandwidth peaks use 1000-based units and peaks count bits', () => {
-  withUiFormatters(({ formatTrafficBytes, formatTrafficRate, formatTrafficPeak }) => {
+test('traffic volumes use 1000-based units', () => {
+  withUiFormatters(({ formatTrafficBytes }) => {
     assert.equal(formatTrafficBytes(0), '0 KB');
     assert.equal(formatTrafficBytes(40), '<0.1 KB');
     assert.equal(formatTrafficBytes(1500), '1.5 KB');
     assert.equal(formatTrafficBytes(999999), '1.0 MB');
     assert.equal(formatTrafficBytes(2_340_000_000), '2.34 GB');
     assert.equal(formatTrafficBytes(5_600_000_000_000), '5.60 TB');
-
-    assert.equal(formatTrafficRate(0), '0 KB/s');
-    assert.equal(formatTrafficRate(12_300), '12.3 KB/s');
-    assert.equal(formatTrafficRate(4_500_000), '4.5 MB/s');
-    assert.equal(formatTrafficRate(2_000_000_000), '2000.0 MB/s');
-
-    // 1 MB/s = 8 Mbps
-    assert.equal(formatTrafficPeak(0), '0 Mbps');
-    assert.equal(formatTrafficPeak(100), '<0.01 Mbps');
-    assert.equal(formatTrafficPeak(1_000_000), '8.00 Mbps');
-    assert.equal(formatTrafficPeak(125_000_000), '1.00 Gbps');
   });
 });
 
-test('log traffic totals cover both sides only when the client side was recorded', () => {
-  const previousWindow = global.window;
-  const previousDocument = global.document;
-  global.window = { addEventListener() {}, initPageBootstrap() {} };
-  global.document = { addEventListener() {} };
-  delete require.cache[require.resolve('./logs.js')];
-  try {
-    const { describeLogTraffic } = require('./logs.js');
-
-    assert.deepEqual(describeLogTraffic({ client_in: 100, client_out: 200, upstream_in: 30, upstream_out: 40 }), {
-      state: 'full',
-      client: { in: 100, out: 200 },
-      upstream: { in: 30, out: 40 },
-      total: { in: 130, out: 240 }
-    });
-    // 非最终日志：客户端收发量记在本次请求的最后一条日志上，合计只能含上游侧
-    assert.deepEqual(describeLogTraffic({ upstream_in: 30, upstream_out: 40 }), {
-      state: 'upstream_only',
-      client: null,
-      upstream: { in: 30, out: 40 },
-      total: { in: 30, out: 40 }
-    });
-    // 旧日志或未计量
-    assert.deepEqual(describeLogTraffic({}), { state: 'none', client: null, upstream: null, total: null });
-    // 判档与测试日志没有客户端侧，记为 0 而不是缺失
-    assert.equal(describeLogTraffic({ client_in: 0, client_out: 0, upstream_in: 3, upstream_out: 4 }).state, 'full');
-  } finally {
-    delete require.cache[require.resolve('./logs.js')];
-    global.window = previousWindow;
-    global.document = previousDocument;
-  }
-});
-
-test('API token sessions can open the detail of their own log entries', async () => {
-  const element = () => ({ style: {}, dataset: {} });
-  const modalClasses = new Set();
-  const elements = {
-    debugLogModal: {
-      classList: { add: name => modalClasses.add(name) },
-      querySelector: () => ({ classList: { toggle() {} } }),
-      querySelectorAll: () => []
-    },
-    debugLogLoading: element(),
-    debugLogError: element(),
-    debugLogContent: element(),
-    debugLogTraffic: element(),
-    debugLogTitleText: element()
-  };
+test('log rows show received and sent traffic and leave unmetered logs blank', async () => {
+  const log = traffic => ({
+    id: 1, channel_id: 3, time: Date.now(), model: 'm', status_code: 200, duration: 0.2, log_source: 'proxy', message: 'ok', ...traffic
+  });
   await withLoadedLogsPage({
-    isTokenRole: true,
-    elements,
-    entries: [{
-      id: 7, channel_id: 3, time: Date.now(), model: 'm', status_code: 200, duration: 0.2, log_source: 'proxy', message: 'ok',
-      client_in: 11, client_out: 22, upstream_in: 33, upstream_out: 44
-    }]
-  }, async ({ logs, tbody, requestedURLs }) => {
-    global.window.formatTrafficBytes = bytes => `${bytes} B`;
-    const logId = Number(tbody.innerHTML.match(/data-log-id="(\d+)"/)?.[1]);
-    await logs.showDebugLogModal(logId, NaN);
-
-    assert.ok(modalClasses.has('show'));
-    assert.equal(elements.debugLogTraffic.hidden, false);
-    for (const bytes of [11, 22, 33, 44]) {
-      assert.ok(elements.debugLogTraffic.innerHTML.includes(`${bytes} B`), `missing ${bytes} B`);
-    }
-    assert.deepEqual(requestedURLs.filter(url => url.startsWith('/admin/debug-logs')), []);
+    entries: [
+      log({ traffic_in: 4000, traffic_out: 7000 }),
+      log({ traffic_in: 0, traffic_out: 0 }),
+      log({})
+    ]
+  }, ({ tbody }) => {
+    const column = direction => [...tbody.innerHTML.matchAll(new RegExp(`<td class="logs-col-traffic-${direction}[^>]*>([^<]*)</td>`, 'g'))]
+      .map(match => match[1]);
+    assert.deepEqual(column('in'), ['4000 B', '0 B', '']);
+    assert.deepEqual(column('out'), ['7000 B', '0 B', '']);
   });
 });

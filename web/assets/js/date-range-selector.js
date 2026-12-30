@@ -501,6 +501,7 @@
 
         selectedValue = nextValue;
         if (nextValue !== 'custom') {
+          resolvePickerContainer()?.querySelector('.custom-range-picker')?.remove();
           this.title = '';
         }
         onChangeCallback(nextValue);

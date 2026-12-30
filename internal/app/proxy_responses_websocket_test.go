@@ -1689,7 +1689,7 @@ func TestResponsesWebsocketInterruptDuringHTTPFrameWrite(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			interrupt := &responsesWebsocketInterrupt{}
-			interrupt.begin(cancel, nil, traffic.NewRecorder(time.Now).NewRequest(traffic.RequestInfo{}))
+			interrupt.begin(cancel, nil, &traffic.Request{})
 			defer interrupt.end()
 			bridge := newResponsesWebsocketBridgeWriter(&responsesWebsocketDownstream{Conn: conn}, config.DefaultMaxBodyBytes)
 			bridge.interrupt = interrupt
@@ -5168,12 +5168,12 @@ func TestHTTPResponsesReportsActiveUpstreamLifecycle(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		active = env.server.activeRequests.List()
-		if len(active) == 1 && active[0].UpstreamStatus == activeRequestStatusReceiving && active[0].BytesReceived > 0 {
+		if len(active) == 1 && active[0].UpstreamStatus == activeRequestStatusReceiving {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if len(active) != 1 || active[0].UpstreamStatus != activeRequestStatusReceiving || active[0].BytesReceived == 0 {
+	if len(active) != 1 || active[0].UpstreamStatus != activeRequestStatusReceiving {
 		t.Fatalf("active upstream did not enter receiving state: %+v", active)
 	}
 

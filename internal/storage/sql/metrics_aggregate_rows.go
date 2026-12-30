@@ -23,8 +23,9 @@ func scanAggregatedMetricsRows(rows *sql.Rows) (map[int64]*model.MetricPoint, ma
 		var durationSuccessCount int
 		var totalCost, effectiveCost float64
 		var inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens int64
+		var trafficIn, trafficOut *int64
 
-		if err := rows.Scan(&bucketTsFloat, &channelID, &success, &errorCount, &rateLimited, &avgFirstByteTime, &avgDuration, &streamSuccessFirstByteCount, &durationSuccessCount, &totalCost, &effectiveCost, &inputTokens, &outputTokens, &cacheReadTokens, &cacheCreationTokens); err != nil {
+		if err := rows.Scan(&bucketTsFloat, &channelID, &success, &errorCount, &rateLimited, &avgFirstByteTime, &avgDuration, &streamSuccessFirstByteCount, &durationSuccessCount, &totalCost, &effectiveCost, &inputTokens, &outputTokens, &cacheReadTokens, &cacheCreationTokens, &trafficIn, &trafficOut); err != nil {
 			return nil, nil, nil, err
 		}
 		bucketTs := int64(bucketTsFloat)
@@ -63,6 +64,9 @@ func scanAggregatedMetricsRows(rows *sql.Rows) (map[int64]*model.MetricPoint, ma
 		mp.OutputTokens += outputTokens
 		mp.CacheReadTokens += cacheReadTokens
 		mp.CacheCreationTokens += cacheCreationTokens
+
+		model.AddMetered(&mp.TrafficIn, trafficIn)
+		model.AddMetered(&mp.TrafficOut, trafficOut)
 
 		if avgFirstByteTime.Valid {
 			helper.totalFirstByteTime += avgFirstByteTime.Float64 * float64(streamSuccessFirstByteCount)
@@ -112,6 +116,8 @@ func scanAggregatedMetricsRows(rows *sql.Rows) (map[int64]*model.MetricPoint, ma
 			OutputTokens:            outputTokens,
 			CacheReadTokens:         cacheReadTokens,
 			CacheCreationTokens:     cacheCreationTokens,
+			TrafficIn:               trafficIn,
+			TrafficOut:              trafficOut,
 		}
 	}
 

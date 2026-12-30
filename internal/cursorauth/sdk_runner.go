@@ -1063,8 +1063,7 @@ func (r *SDKRunner) prepareMixedToolTurn(ctx context.Context, model string, requ
 		if original.ctx.Err() != nil {
 			return nil, ErrToolSessionNotFound
 		}
-		original.meter.use(ctx)
-		if err := r.resolveToolResults(original, turn.pending, nil, ""); err != nil {
+		if err := r.resolveToolResults(ctx, original, turn.pending, nil, ""); err != nil {
 			return nil, err
 		}
 		// Let the native callbacks receive their responses and the old Run
@@ -1174,7 +1173,7 @@ func (r *SDKRunner) resumeToolTurn(ctx context.Context, apiKey, model string, re
 			if err := context.Cause(ctx); err != nil {
 				return nil, err
 			}
-			if err := r.resolveToolResults(session, turn.pending, tools, transcriptDigest(request.transcript)); err != nil {
+			if err := r.resolveToolResults(ctx, session, turn.pending, tools, transcriptDigest(request.transcript)); err != nil {
 				return nil, err
 			}
 			callIDs := make([]string, 0, len(turn.pending))
@@ -1312,6 +1311,7 @@ func (r *SDKRunner) replayNativeToolTurn(ctx context.Context, session *sdkSessio
 
 /**
  * @brief 验证所有工具结果能够交付后，以原子操作提交同一会话的工具响应。
+ * @param ctx 提交结果的请求上下文；校验全部通过后，会话的流量改记到其尝试。
  * @param session 等待工具结果的会话。
  * @param results 待交付的客户端结果。
  * @param tools 新一轮允许的工具，须为本 Run 现有权限的子集；nil 表示禁用全部。
@@ -1319,7 +1319,7 @@ func (r *SDKRunner) replayNativeToolTurn(ctx context.Context, session *sdkSessio
  * @return 缺少本轮已交付的结果、提交多余或重复调用时为 ErrInvalidRequest；会话不再可用或编码失败时返回对应错误。
  * @note 调用方须持有 session.turnMu。
  */
-func (r *SDKRunner) resolveToolResults(session *sdkSession, results []ToolResult, tools map[string]*sdkv1.CustomToolDefinition, digest string) error {
+func (r *SDKRunner) resolveToolResults(ctx context.Context, session *sdkSession, results []ToolResult, tools map[string]*sdkv1.CustomToolDefinition, digest string) error {
 	values := make([]*structpb.Struct, len(results))
 	for index, result := range results {
 		value, err := callbackResult(result)
@@ -1351,6 +1351,8 @@ func (r *SDKRunner) resolveToolResults(session *sdkSession, results []ToolResult
 	if len(seen) != len(session.deliveredToolCalls) {
 		return fmt.Errorf("%w: results include a tool call outside the Cursor tool turn", ErrInvalidRequest)
 	}
+	// 须在交付结果之前切换，回调应答才记到本轮；校验失败时归属不变。
+	session.meter.use(ctx)
 
 	narrowed := len(tools) < len(session.effectiveTools())
 	if narrowed {
@@ -1403,8 +1405,6 @@ func (s *sdkSession) nextTurn(ctx context.Context, sentEffort *string, captureTu
 		s.turnMu.Unlock()
 		return nil, ErrToolTurnInProgress
 	}
-	// 须在 before 提交工具结果之前切换，回调应答才记到本轮。
-	s.meter.use(ctx)
 	var reply *nativeToolReply
 	if before != nil {
 		var err error

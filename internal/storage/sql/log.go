@@ -54,7 +54,7 @@ func scanLogEntry(scanner interface {
 	if err := scanner.Scan(&e.ID, &timeMs, &e.Model, &actualModel, &responseModel, &logSource, &e.ChannelID,
 		&e.StatusCode, &e.Message, &duration, &isStreamingInt, &upstreamWebsocketInt, &firstByteTime, &apiKeyUsed, &apiKeyHash, &e.AuthTokenID, &clientProtocol, &upstreamProtocol, &clientIP, &baseURL, &serviceTier, &thinkingEffort,
 		&inputTokens, &outputTokens, &reasoningTokens, &cacheReadTokens, &cacheCreationTokens, &cache5mTokens, &cache1hTokens, &cache30mTokens, &cache12hTokens, &cost, &costMultiplier, &codexHasCredits, &reasoningDecision, &privacyMasked, &e.PrivacyMaskNS, &usageEstimate, &costBreakdown,
-		&e.ClientIn, &e.ClientOut, &e.UpstreamIn, &e.UpstreamOut); err != nil {
+		&e.TrafficIn, &e.TrafficOut); err != nil {
 		return nil, err
 	}
 
@@ -276,17 +276,17 @@ func (s *SQLStore) addLog(ctx context.Context, e *model.LogEntry, updateOAuthQuo
  * @brief 日志写入列，计费明细快照和估算 JSON 独立保存
  */
 const logsInsertColumns = `INSERT INTO logs(time, minute_bucket, model, actual_model, response_model, log_source, channel_id, status_code, message, duration, is_streaming, upstream_websocket, first_byte_time, api_key_used, api_key_hash, auth_token_id, client_protocol, upstream_protocol, client_ip, base_url, service_tier, thinking_effort,
-				input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens, cache_5m_input_tokens, cache_1h_input_tokens, cache_30m_input_tokens, cache_12h_input_tokens, cost, cost_multiplier, codex_has_credits, reasoning_decision, privacy_masked, privacy_mask_ns, usage_estimate, cost_breakdown, client_in, client_out, upstream_in, upstream_out) VALUES `
+				input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens, cache_5m_input_tokens, cache_1h_input_tokens, cache_30m_input_tokens, cache_12h_input_tokens, cost, cost_multiplier, codex_has_credits, reasoning_decision, privacy_masked, privacy_mask_ns, usage_estimate, cost_breakdown, traffic_in, traffic_out) VALUES `
 
 /**
  * @brief 单条日志写入占位符，与日志写入列顺序一致
  */
-const logRowPlaceholders = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const logRowPlaceholders = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 /**
  * @brief 单条日志写入参数数量
  */
-const logRowParams = 43
+const logRowParams = 41
 
 // BatchAddLogs 批量写入日志（单事务，多值 INSERT 提升刷盘吞吐）
 // 设计：
@@ -538,7 +538,7 @@ func logRowArgs(e *model.LogEntry) ([]any, error) {
 		e.Cache5mInputTokens, e.Cache1hInputTokens, e.Cache30mInputTokens, e.Cache12hInputTokens, e.Cost,
 		normalizeCostMultiplier(e.CostMultiplier),
 		e.CodexHasCredits, decisionJSON, privacyJSON, e.PrivacyMaskNS, estimateJSON, breakdownJSON,
-		e.ClientIn, e.ClientOut, e.UpstreamIn, e.UpstreamOut,
+		e.TrafficIn, e.TrafficOut,
 	}, nil
 }
 
@@ -546,7 +546,7 @@ func logRowArgs(e *model.LogEntry) ([]any, error) {
  * @brief 日志列表投影，包含独立的估算用量及计费明细快照
  */
 const logListQuery = `SELECT id, time, model, actual_model, response_model, log_source, channel_id, status_code, message, duration, is_streaming, upstream_websocket, first_byte_time, api_key_used, api_key_hash, auth_token_id, client_protocol, upstream_protocol, client_ip, base_url, service_tier, thinking_effort,
-	input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens, cache_5m_input_tokens, cache_1h_input_tokens, cache_30m_input_tokens, cache_12h_input_tokens, cost, cost_multiplier, codex_has_credits, reasoning_decision, privacy_masked, privacy_mask_ns, usage_estimate, cost_breakdown, client_in, client_out, upstream_in, upstream_out
+	input_tokens, output_tokens, reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens, cache_5m_input_tokens, cache_1h_input_tokens, cache_30m_input_tokens, cache_12h_input_tokens, cost, cost_multiplier, codex_has_credits, reasoning_decision, privacy_masked, privacy_mask_ns, usage_estimate, cost_breakdown, traffic_in, traffic_out
 	FROM logs`
 
 // ListLogs 查询日志列表

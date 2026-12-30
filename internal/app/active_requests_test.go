@@ -72,7 +72,7 @@ func TestActiveRequestManager_UpstreamStatusTransitions(t *testing.T) {
 		t.Fatalf("status after register=%q, want %q", got, activeRequestStatusRequesting)
 	}
 
-	m.AddBytes(id, 10)
+	m.MarkReceiving(id)
 	if got := m.List()[0].UpstreamStatus; got != activeRequestStatusReceiving {
 		t.Fatalf("status after receiving bytes=%q, want %q", got, activeRequestStatusReceiving)
 	}
@@ -92,16 +92,13 @@ func TestActiveRequestManager_UpstreamStatusTransitions(t *testing.T) {
 }
 
 /**
- * @brief 验证流量计数与首字节首次写入契约，包含不足一微秒的耗时
+ * @brief 验证首字节首次写入契约，包含不足一微秒的耗时
  * @param t 测试上下文
  */
-func TestActiveRequestManager_BytesAndFirstByteTime(t *testing.T) {
+func TestActiveRequestManager_FirstByteTime(t *testing.T) {
 	m := newActiveRequestManager()
 
 	id := beginTestActiveRequest(m, time.UnixMilli(100), "m", "1.1.1.1", true)
-
-	m.AddBytes(id, 10)
-	m.AddBytes(id, 0) // no-op
 
 	m.SetClientFirstByteTime(id, -1*time.Second)        // must not poison the value
 	m.SetClientFirstByteTime(id, 750*time.Millisecond)  // first set wins
@@ -110,9 +107,6 @@ func TestActiveRequestManager_BytesAndFirstByteTime(t *testing.T) {
 	got := m.List()
 	if len(got) != 1 {
 		t.Fatalf("expected 1 request, got %d", len(got))
-	}
-	if got[0].BytesReceived != 10 {
-		t.Fatalf("expected bytes_received=10, got %d", got[0].BytesReceived)
 	}
 	if math.Abs(got[0].ClientFirstByteTime-0.75) > 1e-6 {
 		t.Fatalf("expected client_first_byte_time≈0.75, got %f", got[0].ClientFirstByteTime)

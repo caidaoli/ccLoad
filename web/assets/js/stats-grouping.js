@@ -8,7 +8,7 @@
   }
 })(typeof window !== 'undefined' ? window : globalThis, function createStatsGrouping() {
   // 合并多条统计为同结构条目（渠道行、合计行共用）：
-  // 计数/Token/费用直接相加；首字/耗时按后端返回的各自样本数加权；
+  // 计数/Token/费用直接相加；流量同样相加，但所有条目都没有计量时保持 null，与 0 字节区分；首字/耗时按后端返回的各自样本数加权；
   // Tok/s 的分子分母（speed_output_tokens / speed_duration_seconds）由后端逐条按统一口径累加，这里直接相加。
   function aggregateStatsEntries(entries) {
     const aggregate = {
@@ -21,6 +21,8 @@
       total_cache_creation_input_tokens: 0,
       total_cost: 0,
       effective_cost: 0,
+      traffic_in: null,
+      traffic_out: null,
       speed_output_tokens: 0,
       speed_duration_seconds: 0
     };
@@ -41,6 +43,9 @@
       aggregate.effective_cost += (entry.effective_cost !== undefined && entry.effective_cost !== null)
         ? Number(entry.effective_cost) || 0
         : (entry.total_cost || 0);
+
+      if (entry.traffic_in != null) aggregate.traffic_in += entry.traffic_in;
+      if (entry.traffic_out != null) aggregate.traffic_out += entry.traffic_out;
 
       const firstByte = Number(entry.avg_first_byte_time_seconds) || 0;
       const firstByteCount = Number(entry.first_byte_count) || 0;

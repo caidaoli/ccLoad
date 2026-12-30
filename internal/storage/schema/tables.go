@@ -219,7 +219,7 @@ func DefineSchemaMigrationsTable() *TableBuilder {
 }
 
 /**
- * @brief 定义日志表，估算用量及计费明细快照使用独立可空 JSON 文本列，四向流量使用可空整数列
+ * @brief 定义日志表，估算用量及计费明细快照使用独立可空 JSON 文本列，接收与发送流量使用可空整数列
  * @return 支持各 SQL 方言的日志表定义
  */
 func DefineLogsTable() *TableBuilder {
@@ -253,10 +253,8 @@ func DefineLogsTable() *TableBuilder {
 		Column("privacy_mask_ns BIGINT NOT NULL DEFAULT 0").
 		Column("usage_estimate TEXT NULL").
 		Column("cost_breakdown TEXT NULL").
-		Column("client_in BIGINT NULL"). // 四向流量字节数，NULL 表示未采集或计入同一请求的最后一条日志
-		Column("client_out BIGINT NULL").
-		Column("upstream_in BIGINT NULL").
-		Column("upstream_out BIGINT NULL").
+		Column("traffic_in BIGINT NULL"). // 接收与发送字节数，NULL 表示未采集
+		Column("traffic_out BIGINT NULL").
 		Column("input_tokens INT NOT NULL DEFAULT 0").
 		Column("output_tokens INT NOT NULL DEFAULT 0").
 		Column("reasoning_tokens INT NOT NULL DEFAULT 0").
@@ -304,100 +302,4 @@ func DefineDebugLogsTable() *TableBuilder {
 		Column("translated_resp_body LONGBLOB").
 		Column("session_req_body LONGBLOB").
 		Index("idx_debug_logs_created_at", "created_at")
-}
-
-/**
- * @brief 定义按分钟汇总的代理流量表。
- * @return 以分钟起点和归属维度为主键的表定义
- */
-func DefineTrafficMinutesTable() *TableBuilder {
-	return defineTrafficAmounts("traffic_minutes", "minute_at", "minute_at BIGINT NOT NULL")
-}
-
-/**
- * @brief 定义按本地日历日汇总的代理流量表，永久保留。
- * @return 以 YYYYMMDD 日期键和归属维度为主键的表定义
- */
-func DefineTrafficDaysTable() *TableBuilder {
-	return defineTrafficAmounts("traffic_days", "day_key", "day_key INT NOT NULL")
-}
-
-/**
- * @brief 构造分钟与日流量表共用的列和主键。
- * @param table 表名
- * @param timeColumn 时间桶列名
- * @param timeDefinition 时间桶列定义
- * @return 主键以时间桶开头的表定义
- * @details 模型名大小写敏感；主键总长低于 InnoDB 的 3072 字节上限。
- */
-func defineTrafficAmounts(table, timeColumn, timeDefinition string) *TableBuilder {
-	return NewTable(table).
-		Column(timeDefinition).
-		Column("channel_id BIGINT NOT NULL").
-		Column("auth_token_id BIGINT NOT NULL").
-		Column("request_model VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL").
-		Column("forward_model VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL").
-		Column("protocol VARCHAR(32) NOT NULL").
-		Column("source VARCHAR(32) NOT NULL").
-		Column("client_in BIGINT NOT NULL").
-		Column("client_out BIGINT NOT NULL").
-		Column("upstream_in BIGINT NOT NULL").
-		Column("upstream_out BIGINT NOT NULL").
-		Column("PRIMARY KEY (" + timeColumn + ", channel_id, auth_token_id, request_model, forward_model, protocol, source)")
-}
-
-/**
- * @brief 定义各统计范围的分钟内秒级峰值表。
- * @return 按范围和时间查询、按时间清理的表定义
- */
-func DefineTrafficMinutePeaksTable() *TableBuilder {
-	return defineTrafficPeaks("traffic_minute_peaks", "minute_at", "minute_at BIGINT NOT NULL").
-		Index("idx_traffic_minute_peaks_minute", "minute_at")
-}
-
-/**
- * @brief 定义各统计范围的每日秒级峰值表，永久保留。
- * @return 以范围和日期键为主键的表定义
- */
-func DefineTrafficDayPeaksTable() *TableBuilder {
-	return defineTrafficPeaks("traffic_day_peaks", "day_key", "day_key INT NOT NULL")
-}
-
-/**
- * @brief 构造分钟与日峰值表共用的列和主键。
- * @param table 表名
- * @param timeColumn 时间桶列名
- * @param timeDefinition 时间桶列定义
- * @return 主键以统计范围开头的表定义
- */
-func defineTrafficPeaks(table, timeColumn, timeDefinition string) *TableBuilder {
-	return NewTable(table).
-		Column(timeDefinition).
-		Column("scope_kind VARCHAR(16) NOT NULL").
-		Column("scope_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL").
-		Column("peak_in BIGINT NOT NULL").
-		Column("peak_out BIGINT NOT NULL").
-		Column("PRIMARY KEY (scope_kind, scope_id, " + timeColumn + ")")
-}
-
-/**
- * @brief 定义渠道与令牌最后显示名称表，实体删除后仍保留。
- * @return 以实体类别和 ID 为主键的表定义
- */
-func DefineTrafficEntityNamesTable() *TableBuilder {
-	return NewTable("traffic_entity_names").
-		Column("kind VARCHAR(16) NOT NULL").
-		Column("entity_id BIGINT NOT NULL").
-		Column("name VARCHAR(512) NOT NULL").
-		Column("PRIMARY KEY (kind, entity_id)")
-}
-
-/**
- * @brief 定义只有一行的流量采集起点表。
- * @return 采集起点表定义
- */
-func DefineTrafficCollectionTable() *TableBuilder {
-	return NewTable("traffic_collection").
-		Column("id INT PRIMARY KEY").
-		Column("started_at BIGINT NOT NULL")
 }

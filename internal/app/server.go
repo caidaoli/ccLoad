@@ -89,7 +89,6 @@ type Server struct {
 	protocolCapabilities          protocolCapabilityCache
 	skipTLSVerify                 bool                  // 透传给渠道级 Transport
 	activeRequests                *activeRequestManager // 进行中请求（内存状态，不持久化）
-	traffic                       *traffic.Recorder     ///< 代理流量内存记账器。
 	httpRuntime                   httpProxyRuntimeMetrics
 	restartMu                     sync.RWMutex
 	restartFunc                   func()
@@ -222,7 +221,7 @@ type Server struct {
 	oauthCredentialCleanupJobs   *oauthCredentialCleanupJobManager
 	oauthCredentialRefreshes     *oauthCredentialRefreshTracker
 
-	trafficInflight sync.WaitGroup ///< 尚未结束的流量计量请求，关闭时等其排空后做最后一次写库
+	trafficInflight sync.WaitGroup ///< 尚未结束的流量计量请求，关闭时等其排空后写入最后一批日志
 }
 
 // NewServer 创建并初始化一个新的 Server 实例
@@ -416,7 +415,6 @@ func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig
 		anthropicPassiveUsageCh: make(chan anthropicPassiveUsageTask, anthropicPassiveUsageQueueSize),
 
 		activeRequests: newActiveRequestManager(),
-		traffic:        traffic.NewRecorder(time.Now),
 		responsesExecutionSessions: newResponsesExecutionSessionStore(
 			configService,
 			bodyLimits.maxForPath("/v1/responses"),
@@ -1106,14 +1104,6 @@ func (s *Server) startProxyWorkers() {
 	// Anthropic 额度响应头同理：CAS 退避与成本对账不得计入客户端 TTFB。
 	s.wg.Add(1)
 	go s.anthropicPassiveUsageWorker()
-
-	ctx, cancel := context.WithTimeout(context.Background(), trafficStoreTimeout)
-	defer cancel()
-	if _, err := s.store.EnsureTrafficCollectionStart(ctx, time.Now()); err != nil {
-		log.Printf("[WARN] 登记流量采集起点失败: %v", err)
-	}
-	s.wg.Add(1)
-	go s.trafficFlushLoop()
 }
 
 /**
@@ -2137,10 +2127,6 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	reports := dashboard.Group("", s.authService.withAdminAPIKey(s.authService.RequireWebAuth()))
 	reports.GET("/logs", s.HandleErrors)
 	reports.GET("/stats", s.HandleStats)
-	reports.GET("/traffic/realtime", s.HandleTrafficRealtime)
-	reports.GET("/traffic/history", s.HandleTrafficHistory)
-	reports.GET("/traffic/ranking", s.HandleTrafficRanking)
-	reports.GET("/traffic/filter-options", s.HandleTrafficFilterOptions)
 	dashboard.Use(s.authService.RequireWebAuth())
 	{
 		dashboard.GET("/session", s.authService.HandleWebSession)
@@ -2289,11 +2275,11 @@ func (s *Server) HandleChannelKeys(c *gin.Context) {
 }
 
 /**
- * @brief 优雅关闭服务：停止后台任务，写入剩余日志与流量后关闭存储。
+ * @brief 优雅关闭服务：停止后台任务，写入剩余日志后关闭存储。
  * @param ctx 限定等待时间；到期后不再等待未结束的任务与请求。
  * @return nil 表示关闭完成。
  * @return 等待超时返回 ctx.Err()，后台任务管理器或 Cursor Bridge 关闭失败返回其错误。
- * @note 并发及重复调用安全；后续调用只等待首次关闭结束。超时返回时仍会写入已计量部分并关闭数据库连接。
+ * @note 并发及重复调用安全；后续调用只等待首次关闭结束。超时返回时仍会写入已入队的日志并关闭数据库连接。
  */
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.modelCatalogSyncMu.Lock()
@@ -2411,7 +2397,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	closeUpstreamHTTPClient(s.xaiSSOClient)
 	s.credentialTransports.closeAll()
 
-	// 强制关闭 HTTP 连接后处理器可能仍在收尾，等它们结束后写入剩余流量。
+	// 强制关闭 HTTP 连接后处理器可能仍在收尾，等它们结束后写入其最后一条日志。
 	trafficDrained := make(chan struct{})
 	go func() {
 		s.trafficInflight.Wait()
@@ -2420,14 +2406,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	select {
 	case <-trafficDrained:
 	case <-ctx.Done():
-		log.Print("[WARN] 等待流量计量请求结束超时，仅写入已计量部分")
+		log.Print("[WARN] 等待请求结束超时，未结束请求的最后一条日志不会写入")
 		if err == nil {
 			err = ctx.Err()
 		}
 	}
 	// 日志 Worker 早于这些请求退出，它们结束时放行的日志在此写入。
 	s.logService.drain(nil)
-	s.flushTraffic()
 
 	// 无论成功还是超时，都要关闭数据库连接
 	if closer, ok := s.store.(interface{ Close() error }); ok {

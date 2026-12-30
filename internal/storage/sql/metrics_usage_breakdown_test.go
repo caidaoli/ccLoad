@@ -56,6 +56,8 @@ func TestGetUsageBreakdown(t *testing.T) {
 			CacheCreationInputTokens: 4,
 			Cost:                     0.05,
 			CostMultiplier:           2,
+			TrafficIn:                new(int64(1600)),
+			TrafficOut:               new(int64(2120)),
 			LogSource:                model.LogSourceProxy,
 		},
 		{
@@ -64,6 +66,8 @@ func TestGetUsageBreakdown(t *testing.T) {
 			Model:          "glm-4.6",
 			ClientProtocol: "anthropic",
 			StatusCode:     499,
+			TrafficIn:      new(int64(10)),
+			TrafficOut:     new(int64(5)),
 			LogSource:      model.LogSourceProxy,
 		},
 		{
@@ -149,6 +153,10 @@ func TestGetUsageBreakdown(t *testing.T) {
 	if zaiRow.TotalCost != 0.05 || zaiRow.EffectiveCost != 0.10 {
 		t.Fatalf("unexpected zai cost: %+v", zaiRow)
 	}
+	// 499 不计请求数，但已传输的字节照常计入
+	if zaiRow.TrafficIn == nil || *zaiRow.TrafficIn != 1610 || zaiRow.TrafficOut == nil || *zaiRow.TrafficOut != 2125 {
+		t.Fatalf("unexpected zai traffic: in=%v out=%v", zaiRow.TrafficIn, zaiRow.TrafficOut)
+	}
 	if row := byKey[rowKey{"openai", zai.ID, "glm-4.6"}]; row.TotalRequests != 1 || row.TotalInputTokens != 1 {
 		t.Fatalf("client protocols must stay separate rows: %+v", row)
 	}
@@ -156,6 +164,9 @@ func TestGetUsageBreakdown(t *testing.T) {
 	xaiRow := byKey[rowKey{"openai", xai.ID, "grok-4"}]
 	if xaiRow.AuthType != model.AuthTypeXAIOAuth || xaiRow.TotalRequests != 1 || xaiRow.ErrorRequests != 1 {
 		t.Fatalf("unexpected xai row: %+v", xaiRow)
+	}
+	if xaiRow.TrafficIn != nil || xaiRow.TrafficOut != nil {
+		t.Fatalf("unmetered logs must not report traffic: %+v", xaiRow)
 	}
 	if row := byKey[rowKey{"openai", apiKeyID, "gpt-4"}]; row.AuthType != model.AuthTypeAPIKey || row.TotalRequests != 1 {
 		t.Fatalf("scheduled checks must stay out of proxy usage: %+v", row)

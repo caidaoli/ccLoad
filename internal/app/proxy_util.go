@@ -516,7 +516,7 @@ type fwResult struct {
 
 // ForwardObserver 封装转发过程中的观测回调（遵循SRP，避免函数签名膨胀）
 type ForwardObserver struct {
-	OnBytesRead         func(int64)         // 字节读取回调（可选）
+	OnBytesRead         func()              // 每次读到上游响应数据时回调（可选）
 	OnFirstByteRead     func(time.Duration) // 客户端首字节耗时回调（可选）
 	OnUpstreamWebsocket func(bool)          // 实际上游传输变化回调（可选）
 	OnDebugCapture      func(*debugCapture)

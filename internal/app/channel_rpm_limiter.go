@@ -358,7 +358,7 @@ func (s *Server) compressionFallbackActive(target requestCompressionTarget) bool
  */
 func (s *Server) sendInferenceRequest(cfg *model.Config, req *http.Request) (*http.Response, error) {
 	// 尝试句柄只挂在本次发出的请求上，同一 ctx 树里的凭证刷新等旁路请求不计量。
-	if attempt := newTrafficAttempt(req.Context(), cfg); attempt != nil {
+	if attempt := traffic.RequestFrom(req.Context()).Attempt(); attempt != nil {
 		req = req.WithContext(traffic.WithAttempt(req.Context(), attempt))
 	}
 	resp, err := s.getClientForChannel(cfg).Do(req)

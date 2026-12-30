@@ -35,7 +35,9 @@ func (s *SQLStore) AggregateRangeWithFilter(ctx context.Context, since, until ti
 			SUM(COALESCE(logs.input_tokens, 0)) as input_tokens,
 			SUM(COALESCE(logs.output_tokens, 0)) as output_tokens,
 			SUM(COALESCE(logs.cache_read_input_tokens, 0)) as cache_read_tokens,
-			SUM(COALESCE(logs.cache_creation_input_tokens, 0)) as cache_creation_tokens
+			SUM(COALESCE(logs.cache_creation_input_tokens, 0)) as cache_creation_tokens,
+			SUM(traffic_in) as traffic_in,
+			SUM(traffic_out) as traffic_out
 		FROM logs`+s.logsRangeIndexHint(logsMinuteRangeIndex, filter)+`
 	`).
 		Where("logs.minute_bucket >= ?", sinceBucket).

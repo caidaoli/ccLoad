@@ -666,69 +666,25 @@
       outline: 2px solid var(--primary-600);
     }
 
-    /* 日志详情的流量表：随弹窗固定在页签上方 */
-    .log-traffic {
-      margin-bottom: var(--space-3);
-    }
-
-    .log-traffic-table {
-      width: 100%;
-      max-width: 36rem;
-      border-collapse: collapse;
-      font-size: var(--text-sm);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .log-traffic-table caption {
-      margin-bottom: var(--space-1);
-      color: var(--neutral-900);
-      font-weight: var(--font-semibold);
-      text-align: left;
-    }
-
-    .log-traffic-table th,
-    .log-traffic-table td {
-      padding: 4px 0 4px var(--space-3);
-      border-bottom: 1px solid var(--surface-border);
-      text-align: right;
-      white-space: nowrap;
-    }
-
-    .log-traffic-table thead th,
-    .log-traffic-table tbody th {
-      color: var(--neutral-500);
-      font-weight: var(--font-medium);
-    }
-
-    .log-traffic-table tbody th {
-      padding-left: 0;
-      text-align: left;
-      white-space: normal;
-    }
-
-    .log-traffic-table tbody td {
-      color: var(--neutral-900);
-    }
-
-    .log-traffic-note {
-      margin-top: var(--space-2);
-      color: var(--neutral-600);
-      font-size: var(--text-xs);
-      line-height: 1.6;
-    }
-
-    /* 只有流量时弹窗按内容收缩 */
+    /* 没有正文可看时弹窗按内容收缩 */
     #debugLogModal .upstream-detail-modal-content--compact {
-      width: min(36rem, 92vw);
+      width: min(44rem, 92vw);
       height: auto;
     }
 
+    .debug-log-error {
+      padding: 2rem;
+      color: var(--error-600);
+      text-align: center;
+    }
+
+    .debug-log-error:has(.debug-log-unavailable) {
+      padding: 0;
+    }
+
     .debug-log-unavailable {
-      padding: var(--space-4);
-      border: 1px solid var(--surface-border);
-      border-radius: 10px;
-      background: var(--surface-bg-muted);
       color: var(--neutral-700);
+      font-size: var(--text-sm);
       text-align: left;
     }
 
@@ -750,20 +706,16 @@
       margin-bottom: var(--space-2);
     }
 
-    .debug-log-unavailable__settings {
-      display: grid;
-      gap: var(--space-2);
-    }
-
     .debug-log-unavailable__row {
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
       gap: var(--space-3);
-      padding: var(--space-2) var(--space-3);
-      border-radius: 8px;
-      background: var(--surface-bg-strong);
-      border: 1px solid var(--surface-border);
+      padding: var(--space-2) 0;
+    }
+
+    .debug-log-unavailable__row + .debug-log-unavailable__row {
+      border-top: 1px solid var(--surface-border);
     }
 
     .debug-log-unavailable__label {
@@ -924,6 +876,14 @@
         order: 15;
       }
 
+      .logs-table .logs-col-traffic-in {
+        order: 16;
+      }
+
+      .logs-table .logs-col-traffic-out {
+        order: 17;
+      }
+
       .logs-table .logs-col-message {
         order: 30;
         word-break: break-word;
@@ -945,6 +905,8 @@
       .logs-table .logs-col-cache-write,
       .logs-table .logs-col-cache-util,
       .logs-table .logs-col-cost,
+      .logs-table .logs-col-traffic-in,
+      .logs-table .logs-col-traffic-out,
       .logs-table .logs-col-message {
         display: flex !important;
         align-items: center;
@@ -968,6 +930,8 @@
       .logs-table .logs-col-cache-write::before,
       .logs-table .logs-col-cache-util::before,
       .logs-table .logs-col-cost::before,
+      .logs-table .logs-col-traffic-in::before,
+      .logs-table .logs-col-traffic-out::before,
       .logs-table .logs-col-message::before {
         width: auto !important;
         margin-bottom: 0 !important;
@@ -1114,7 +1078,7 @@
     }
 
     /* 桌面端列宽（按列 class 而非序号，列显隐后不会错位；移动卡片布局由 mobile-card-table 重置宽度）
-       列宽由内容决定，不设固定下限：1280 宽隐藏 IP、令牌后正好放下其余列 */
+       列宽由内容决定，不设固定下限：1280 宽隐藏 IP、令牌、渠道Key 后正好放下其余列 */
     @media (min-width: 769px) {
       .logs-table .logs-col-time {
         white-space: nowrap;

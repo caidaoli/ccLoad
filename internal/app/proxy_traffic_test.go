@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"context"
@@ -23,14 +24,10 @@ import (
 	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/codebuddyauth"
 	"ccLoad/internal/codexauth"
-	"ccLoad/internal/cooldown"
 	"ccLoad/internal/cursorauth"
 	"ccLoad/internal/model"
-	"ccLoad/internal/protocol"
 	"ccLoad/internal/storage"
-	"ccLoad/internal/testutil"
 	"ccLoad/internal/traffic"
-	"ccLoad/internal/util"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -88,47 +85,56 @@ func shutdownForTraffic(t *testing.T, srv *Server) {
 }
 
 /**
- * @brief 覆盖当前时刻前后一小时的查询条件。
- * @return 不含维度限制的筛选条件。
+ * @brief 日志记录的接收与发送字节数。
  */
-func recentTraffic() model.TrafficFilter {
-	return model.TrafficFilter{Since: time.Now().Add(-time.Hour), Until: time.Now().Add(time.Hour)}
+type loggedTraffic struct {
+	In, Out int64
 }
 
 /**
- * @brief 查询流量合计。
- * @param t 测试上下文。
- * @param store 待查询的存储。
- * @param filter 查询条件。
- * @return 四个方向的字节数。
+ * @brief 合计两份流量。
+ * @param other 另一份流量。
+ * @return 两个方向各自之和。
  */
-func trafficTotals(t *testing.T, store storage.Store, filter model.TrafficFilter) model.TrafficBytes {
-	t.Helper()
-	totals, err := store.TrafficTotals(context.Background(), filter)
-	if err != nil {
-		t.Fatalf("TrafficTotals: %v", err)
-	}
-	return totals
+func (l loggedTraffic) plus(other loggedTraffic) loggedTraffic {
+	return loggedTraffic{In: l.In + other.In, Out: l.Out + other.Out}
 }
 
 /**
- * @brief 按维度查询排行并以键索引。
+ * @brief 发送一次代理请求，并给出其客户端侧流量。
  * @param t 测试上下文。
- * @param store 待查询的存储。
- * @param groupBy 分组维度。
- * @return 键到排行行的映射。
+ * @param env 代理环境。
+ * @param path 请求路径。
+ * @param body 请求体，编码方式同 doProxyRequest。
+ * @return 代理应答。
+ * @return 网关从客户端收到与发给客户端的正文字节数。
  */
-func trafficRank(t *testing.T, store storage.Store, groupBy model.TrafficGroupBy) map[string]model.TrafficRankRow {
+func doTrafficRequest(t *testing.T, env *proxyTestEnv, path string, body map[string]any) (*httptest.ResponseRecorder, loggedTraffic) {
 	t.Helper()
-	rows, err := store.TrafficRank(context.Background(), recentTraffic(), groupBy)
+	encoded, err := json.Marshal(body)
 	if err != nil {
-		t.Fatalf("TrafficRank(%s): %v", groupBy, err)
+		t.Fatalf("marshal body: %v", err)
 	}
-	byKey := make(map[string]model.TrafficRankRow, len(rows))
-	for _, row := range rows {
-		byKey[row.Key] = row
+	response := doProxyRequest(t, env.engine, path, body, nil)
+	return response, loggedTraffic{In: int64(len(encoded)), Out: int64(response.Body.Len())}
+}
+
+/**
+ * @brief 合计各日志的收发字节数，未记录的方向按 0 计。
+ * @param entries 待合计的日志。
+ * @return 接收与发送字节数。
+ */
+func sumTraffic(entries ...*model.LogEntry) loggedTraffic {
+	var sum loggedTraffic
+	for _, entry := range entries {
+		if entry.TrafficIn != nil {
+			sum.In += *entry.TrafficIn
+		}
+		if entry.TrafficOut != nil {
+			sum.Out += *entry.TrafficOut
+		}
 	}
-	return byKey
+	return sum
 }
 
 /**
@@ -156,97 +162,6 @@ func newCountingUpstream(t *testing.T, status int, reply string, received *atomi
  * @brief OpenAI 上游的成功应答正文。
  */
 const trafficOKReply = `{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
-
-/**
- * @brief 验证换渠道时客户端量只记一次、上游量按每次发送记账，且实体删除后名称仍可查。
- * @param t 测试上下文。
- */
-func TestProxyTrafficChannelFailover(t *testing.T) {
-	const failReply = `{"error":{"message":"upstream exploded","type":"server_error"}}`
-	var firstReceived, secondReceived atomic.Int64
-	first := newCountingUpstream(t, http.StatusInternalServerError, failReply, &firstReceived)
-	second := newCountingUpstream(t, http.StatusOK, trafficOKReply, &secondReceived)
-
-	env := setupTrafficTestEnv(t, []testChannel{
-		{name: "first", models: "gpt-4o", apiKey: "sk-first"},
-		{name: "second", apiKey: "sk-second", modelEntries: []model.ModelEntry{{Model: "gpt-4o", RedirectModel: "gpt-4o-mini"}}},
-	}, map[int]string{0: first.URL, 1: second.URL})
-	backing := env.store
-
-	token := &model.AuthToken{Token: model.HashToken("traffic-key"), Description: "billing team", IsActive: true}
-	if err := backing.CreateAuthToken(context.Background(), token); err != nil {
-		t.Fatalf("CreateAuthToken: %v", err)
-	}
-	if err := env.server.authService.ReloadAuthTokens(); err != nil {
-		t.Fatalf("ReloadAuthTokens: %v", err)
-	}
-
-	body := `{"model":"gpt-4o","messages":[{"role":"user","content":"` + strings.Repeat("a", 1<<20) + `"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer traffic-key")
-	w := serveHTTP(t, env.engine, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
-	}
-	if firstReceived.Load() < 1<<20 || secondReceived.Load() < 1<<20 {
-		t.Fatalf("upstreams received %d and %d bytes, want both to get the whole body", firstReceived.Load(), secondReceived.Load())
-	}
-	configs, err := backing.ListConfigs(context.Background())
-	if err != nil {
-		t.Fatalf("ListConfigs: %v", err)
-	}
-	channelIDs := make(map[string]int64, len(configs))
-	for _, cfg := range configs {
-		channelIDs[cfg.Name] = cfg.ID
-	}
-
-	shutdownForTraffic(t, env.server)
-
-	want := model.TrafficBytes{
-		ClientIn:    int64(len(body)),
-		ClientOut:   int64(w.Body.Len()),
-		UpstreamOut: firstReceived.Load() + secondReceived.Load(),
-		UpstreamIn:  int64(len(failReply) + len(trafficOKReply)),
-	}
-	if got := trafficTotals(t, backing, recentTraffic()); got != want {
-		t.Fatalf("totals = %+v, want %+v", got, want)
-	}
-	proxied := recentTraffic()
-	proxied.Protocol, proxied.Source, proxied.RequestModel = "openai", model.LogSourceProxy, "gpt-4o"
-	if got := trafficTotals(t, backing, proxied); got != want {
-		t.Fatalf("proxy/openai/gpt-4o totals = %+v, want %+v", got, want)
-	}
-
-	// 删除实体后只剩流量写入时记录的名称。
-	if err := backing.DeleteConfig(context.Background(), channelIDs["first"]); err != nil {
-		t.Fatalf("DeleteConfig: %v", err)
-	}
-	if err := backing.DeleteAuthToken(context.Background(), token.ID); err != nil {
-		t.Fatalf("DeleteAuthToken: %v", err)
-	}
-	channels := trafficRank(t, backing, model.TrafficGroupChannel)
-	for name, expected := range map[string]model.TrafficBytes{
-		"first":  {UpstreamOut: firstReceived.Load(), UpstreamIn: int64(len(failReply))},
-		"second": {UpstreamOut: secondReceived.Load(), UpstreamIn: int64(len(trafficOKReply))},
-	} {
-		row := channels[strconv.FormatInt(channelIDs[name], 10)]
-		if row.Name != name || row.Bytes != expected {
-			t.Fatalf("channel %s rank = %+v, want %+v", name, row, expected)
-		}
-	}
-	tokens := trafficRank(t, backing, model.TrafficGroupToken)
-	if row := tokens[strconv.FormatInt(token.ID, 10)]; row.Name != "billing team" || !row.Deleted || row.Bytes != want {
-		t.Fatalf("token rank = %+v, want %+v", row, want)
-	}
-	forwarded := trafficRank(t, backing, model.TrafficGroupForwardModel)
-	if got := forwarded["gpt-4o"].Bytes.UpstreamOut; got != firstReceived.Load() {
-		t.Fatalf("forward model gpt-4o upstream out = %d, want %d", got, firstReceived.Load())
-	}
-	if got := forwarded["gpt-4o-mini"].Bytes.UpstreamOut; got != secondReceived.Load() {
-		t.Fatalf("forward model gpt-4o-mini upstream out = %d, want %d", got, secondReceived.Load())
-	}
-}
 
 /**
  * @brief 应答首个 SSE 事件后等待放行，再写完其余事件的上游。
@@ -309,8 +224,8 @@ func openTrafficStream(t *testing.T, env *proxyTestEnv, body string) io.Reader {
 }
 
 /**
- * @brief 验证两次失败后换渠道成功的流式请求：失败日志不等流结束即可查到，各日志流量之和等于汇总，
- *        清理日志不改变已记录的汇总与峰值。
+ * @brief 验证两次失败后换渠道成功的流式请求：失败日志不等流结束即可查到，各记自己那次发送；
+ *        进行中的请求可查到当前收发量；客户端收发量只记在最后一条，各日志相加等于实际传输量。
  * @param t 测试上下文。
  */
 func TestProxyLogTrafficAcrossFailover(t *testing.T) {
@@ -328,95 +243,105 @@ func TestProxyLogTrafficAcrossFailover(t *testing.T) {
 	body := `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	stream := openTrafficStream(t, env, body)
 	for _, entry := range waitForProxyLogs(t, env, 2) {
-		if entry.StatusCode != http.StatusInternalServerError || entry.ClientIn != nil || entry.ClientOut != nil ||
-			entry.UpstreamIn == nil || *entry.UpstreamIn != int64(len(failReply)) ||
-			entry.UpstreamOut == nil || *entry.UpstreamOut != firstReceived.Load() {
-			t.Fatalf("failure log = %+v, want only the bytes of its own attempt", entry)
+		if want := (loggedTraffic{In: int64(len(failReply)), Out: firstReceived.Load()}); entry.StatusCode != http.StatusInternalServerError || sumTraffic(entry) != want {
+			t.Fatalf("failure log = %+v, want only the bytes of its own attempt %+v", entry, want)
 		}
 	}
 
+	if _, err := io.ReadFull(stream, make([]byte, len(trafficStreamHead))); err != nil {
+		t.Fatalf("read stream head: %v", err)
+	}
+	live := loggedTraffic{In: int64(len(body) + len(trafficStreamHead)), Out: thirdReceived.Load() + int64(len(trafficStreamHead))}
+	var active []*ActiveRequest
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		active = env.server.activeRequests.List()
+		if len(active) == 1 && (loggedTraffic{In: active[0].TrafficIn, Out: active[0].TrafficOut}) == live {
+			break
+		}
+	}
+	if len(active) != 1 || (loggedTraffic{In: active[0].TrafficIn, Out: active[0].TrafficOut}) != live {
+		t.Fatalf("active requests = %+v, want one with %+v", active, live)
+	}
+
 	finishStream()
-	streamed, err := io.ReadAll(stream)
+	rest, err := io.ReadAll(stream)
 	if err != nil {
 		t.Fatalf("read stream: %v", err)
 	}
 	shutdownForTraffic(t, env.server)
 
-	var sum model.TrafficBytes
-	logs := waitForProxyLogs(t, env, 3)
-	for _, entry := range logs {
-		sum.UpstreamIn += *entry.UpstreamIn
-		sum.UpstreamOut += *entry.UpstreamOut
-		if entry.ClientIn == nil {
-			continue
-		}
-		if entry.StatusCode != http.StatusOK || *entry.ClientOut != int64(len(streamed)) {
-			t.Fatalf("log with client bytes = %+v, want the successful one with all %d streamed bytes", entry, len(streamed))
-		}
-		sum.ClientIn += *entry.ClientIn
-		sum.ClientOut += *entry.ClientOut
+	want := loggedTraffic{
+		In:  int64(len(body) + 2*len(failReply) + len(trafficStreamHead) + len(trafficStreamTail)),
+		Out: int64(len(trafficStreamHead)+len(rest)) + firstReceived.Load() + secondReceived.Load() + thirdReceived.Load(),
 	}
-	want := model.TrafficBytes{
-		ClientIn:    int64(len(body)),
-		ClientOut:   int64(len(streamed)),
-		UpstreamIn:  int64(2*len(failReply) + len(trafficStreamHead) + len(trafficStreamTail)),
-		UpstreamOut: firstReceived.Load() + secondReceived.Load() + thirdReceived.Load(),
-	}
-	filter := recentTraffic()
-	if totals := trafficTotals(t, env.store, filter); sum != want || totals != want {
-		t.Fatalf("logs sum = %+v, totals = %+v, want %+v", sum, totals, want)
-	}
-
-	ctx := context.Background()
-	global := model.TrafficScope{Kind: model.TrafficScopeGlobal}
-	peak, err := env.store.TrafficPeak(ctx, global, filter.Since, filter.Until)
-	if err != nil || peak.In == 0 || peak.Out == 0 {
-		t.Fatalf("TrafficPeak = %+v, %v", peak, err)
-	}
-	if err := env.store.CleanupLogsBefore(ctx, filter.Until); err != nil {
-		t.Fatalf("CleanupLogsBefore: %v", err)
-	}
-	waitForProxyLogs(t, env, 0)
-	after, err := env.store.TrafficPeak(ctx, global, filter.Since, filter.Until)
-	if totals := trafficTotals(t, env.store, filter); err != nil || totals != want || after != peak {
-		t.Fatalf("after log cleanup: totals = %+v, peak = %+v (%v), want %+v and %+v", totals, after, err, want, peak)
+	if got := sumTraffic(waitForProxyLogs(t, env, 3)...); got != want {
+		t.Fatalf("logs sum = %+v, want %+v", got, want)
 	}
 }
 
 /**
- * @brief 多模态回退改写转发模型后，流量仍按客户端请求的模型归集，上游量另记在实际发送的模型下。
+ * @brief 全部渠道失败时，客户端收发量记在令牌用户可见的最后一条渠道日志上，不带令牌的汇总日志不含流量。
  * @param t 测试上下文。
  */
-func TestProxyTrafficMultimodalFallbackKeepsRequestModel(t *testing.T) {
+func TestProxyLogTrafficAllChannelsFailed(t *testing.T) {
+	const failReply = `{"error":{"message":"upstream exploded","type":"server_error"}}`
 	var received atomic.Int64
-	upstream := newCountingUpstream(t, http.StatusOK, trafficOKReply, &received)
-	env := setupTrafficTestEnv(t, []testChannel{{name: "vision", models: "gpt-vision", apiKey: "sk-vision"}},
-		map[int]string{0: upstream.URL})
-	env.server.setMultimodalFallbackModels(map[string]string{"gpt-text": "gpt-vision"})
+	upstream := newCountingUpstream(t, http.StatusInternalServerError, failReply, &received)
+	env := setupTrafficTestEnv(t, []testChannel{
+		{name: "first", models: "gpt-4o", apiKey: "sk-first"},
+		{name: "second", models: "gpt-4o", apiKey: "sk-second"},
+	}, map[int]string{0: upstream.URL, 1: upstream.URL})
 
-	response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
-		"model": "gpt-text",
-		"messages": []map[string]any{{"role": "user", "content": []map[string]any{
-			{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,iVBORw0KGgo="}},
-		}}},
-	}, nil)
-	if response.Code != http.StatusOK {
+	response, client := doTrafficRequest(t, env, "/v1/chat/completions", map[string]any{
+		"model": "gpt-4o", "messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if response.Code < http.StatusInternalServerError {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 	shutdownForTraffic(t, env.server)
 
-	totals := trafficTotals(t, env.store, recentTraffic())
-	if totals.ClientIn == 0 || totals.UpstreamOut != received.Load() || totals.UpstreamIn != int64(len(trafficOKReply)) {
-		t.Fatalf("totals = %+v, upstream received %d", totals, received.Load())
+	var withClient, summaries int
+	logs := waitForProxyLogs(t, env, 3)
+	for _, entry := range logs {
+		if entry.ChannelID == 0 {
+			summaries++
+			if entry.TrafficIn != nil || entry.TrafficOut != nil {
+				t.Fatalf("summary log = %+v, want no traffic", entry)
+			}
+			continue
+		}
+		if sumTraffic(entry).In > int64(len(failReply)) {
+			withClient++
+		}
 	}
-	requested := trafficRank(t, env.store, model.TrafficGroupRequestModel)
-	if len(requested) != 1 || requested["gpt-text"].Bytes != totals {
-		t.Fatalf("request model rank = %+v, want all traffic under gpt-text", requested)
+	want := client.plus(loggedTraffic{In: int64(2 * len(failReply)), Out: received.Load()})
+	if sum := sumTraffic(logs...); summaries != 1 || withClient != 1 || sum != want {
+		t.Fatalf("summaries = %d, channel logs with client bytes = %d, sum = %+v, want %+v", summaries, withClient, sum, want)
 	}
-	forwarded := trafficRank(t, env.store, model.TrafficGroupForwardModel)
-	upstreamOnly := model.TrafficBytes{UpstreamIn: totals.UpstreamIn, UpstreamOut: totals.UpstreamOut}
-	if forwarded["gpt-vision"].Bytes != upstreamOnly {
-		t.Fatalf("forward model rank = %+v, want upstream bytes under gpt-vision", forwarded)
+}
+
+/**
+ * @brief HEAD 响应的正文不会上线，不计入发送。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficHeadHasNoClientOut(t *testing.T) {
+	env := setupTrafficTestEnv(t, []testChannel{{name: "c", models: "gpt-4o", apiKey: "sk"}}, map[int]string{0: "http://127.0.0.1:1"})
+	proxy := httptest.NewServer(env.engine)
+	t.Cleanup(proxy.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodHead, proxy.URL+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", "test-api-key")
+	response, err := proxy.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	shutdownForTraffic(t, env.server)
+
+	if totals := sumTraffic(waitForProxyLogs(t, env, 1)...); totals.Out != 0 {
+		t.Fatalf("HEAD %d totals = %+v, want nothing sent", response.StatusCode, totals)
 	}
 }
 
@@ -446,8 +371,8 @@ func TestShutdownKeepsLogOfInflightRequest(t *testing.T) {
 	if err := <-stopped; err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	if entry := waitForProxyLogs(t, env, 1)[0]; entry.StatusCode != http.StatusOK || entry.ClientOut == nil || *entry.ClientOut != int64(len(streamed)) {
-		t.Fatalf("log = %+v, want the completed stream with %d client bytes", entry, len(streamed))
+	if entry := waitForProxyLogs(t, env, 1)[0]; entry.StatusCode != http.StatusOK || sumTraffic(entry).Out != received.Load()+int64(len(streamed)) {
+		t.Fatalf("log = %+v, want the completed stream with %d client bytes and %d upstream bytes sent", entry, len(streamed), received.Load())
 	}
 }
 
@@ -457,9 +382,9 @@ func TestShutdownKeepsLogOfInflightRequest(t *testing.T) {
  */
 func TestDetectionLogCarriesRequestTraffic(t *testing.T) {
 	env := setupTrafficTestEnv(t, nil, nil)
-	handle, done := env.server.beginTraffic(traffic.RequestInfo{Source: model.LogSourceManualTest})
+	handle, done := env.server.beginTraffic()
 	ctx, cancel := context.WithCancel(traffic.WithRequest(context.Background(), handle))
-	attempt := handle.Attempt(1, "alpha", "gpt-4o")
+	attempt := handle.Attempt()
 	attempt.AddUpstreamOut(5)
 	attempt.AddUpstreamIn(7)
 	env.server.persistDetectionLog(ctx, &model.LogEntry{
@@ -472,8 +397,8 @@ func TestDetectionLogCarriesRequestTraffic(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("logs = %+v, error = %v, want 1", logs, err)
 	}
-	if entry := logs[0]; entry.UpstreamOut == nil || *entry.UpstreamOut != 5 || entry.UpstreamIn == nil || *entry.UpstreamIn != 7 {
-		t.Fatalf("log = %+v, want upstream out 5 in 7", entry)
+	if got := sumTraffic(logs[0]); got != (loggedTraffic{In: 7, Out: 5}) {
+		t.Fatalf("traffic = %+v, want in 7 out 5", got)
 	}
 }
 
@@ -530,19 +455,17 @@ func TestProxyTrafficCountsCompressedWireBytes(t *testing.T) {
 
 	shutdownForTraffic(t, env.server)
 
-	want := model.TrafficBytes{
-		ClientIn:    int64(len(compressedBody)),
-		ClientOut:   int64(w.Body.Len()),
-		UpstreamOut: received.Load(),
-		UpstreamIn:  int64(len(compressedReply)),
+	want := loggedTraffic{
+		In:  int64(len(compressedBody) + len(compressedReply)),
+		Out: int64(w.Body.Len()) + received.Load(),
 	}
-	if got := trafficTotals(t, env.store, recentTraffic()); got != want {
+	if got := sumTraffic(waitForProxyLogs(t, env, 1)...); got != want {
 		t.Fatalf("totals = %+v, want %+v", got, want)
 	}
 }
 
 /**
- * @brief 验证 SSE 传输中实时曲线即有数据，客户端中途取消后只记已传部分。
+ * @brief 验证 SSE 传输中客户端取消后，日志只记已传部分。
  * @param t 测试上下文。
  */
 func TestProxyTrafficStreamingCancel(t *testing.T) {
@@ -583,23 +506,6 @@ func TestProxyTrafficStreamingCancel(t *testing.T) {
 		t.Fatalf("read first event: %v", err)
 	}
 
-	// 曲线只含已结束的整秒，请求仍在传输时最多约 1 秒后可见。
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		var live model.TrafficPeak
-		for _, second := range env.server.traffic.Snapshot(0).Curve {
-			live.In += second.In
-			live.Out += second.Out
-		}
-		if live.In > 0 && live.Out > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("live curve = %+v while streaming, want traffic in both directions", live)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
 	cancel()
 	select {
 	case <-upstreamCanceled:
@@ -608,12 +514,12 @@ func TestProxyTrafficStreamingCancel(t *testing.T) {
 	}
 	shutdownForTraffic(t, env.server)
 
-	got := trafficTotals(t, env.store, recentTraffic())
-	if got.ClientIn != int64(len(body)) || got.UpstreamOut != received.Load() || got.UpstreamIn != int64(len(firstEvent)) {
-		t.Fatalf("totals = %+v, want client in %d, upstream out %d, upstream in %d", got, len(body), received.Load(), len(firstEvent))
+	got := sumTraffic(waitForProxyLogs(t, env, 1)...)
+	if want := int64(len(body) + len(firstEvent)); got.In != want {
+		t.Fatalf("in = %d, want %d", got.In, want)
 	}
-	if got.ClientOut < int64(len(read)) {
-		t.Fatalf("client out = %d, want at least the %d bytes the client read", got.ClientOut, len(read))
+	if want := received.Load() + int64(len(read)); got.Out < want {
+		t.Fatalf("out = %d, want at least %d with the bytes the client read", got.Out, want)
 	}
 }
 
@@ -655,18 +561,18 @@ func TestProxyTrafficExcludesOAuthRefresh(t *testing.T) {
 	env.server.codexCredentials.service = service
 	env.server.codexCredentials.clientFor = func(*model.Config) *http.Client { return metered }
 
-	response := doProxyRequest(t, env.engine, "/v1/responses", map[string]any{
+	response, client := doTrafficRequest(t, env, "/v1/responses", map[string]any{
 		"model": "gpt-test", "stream": false, "input": "hello",
-	}, nil)
+	})
 	if response.Code != http.StatusOK || refreshes.Load() != 1 {
 		t.Fatalf("status = %d, refreshes = %d: %s", response.Code, refreshes.Load(), response.Body.String())
 	}
 
 	shutdownForTraffic(t, env.server)
 
-	got := trafficTotals(t, env.store, recentTraffic())
-	if got.UpstreamOut != received.Load() || got.UpstreamIn != int64(len(rejected)+len(completed)) {
-		t.Fatalf("totals = %+v, want upstream out %d in %d", got, received.Load(), len(rejected)+len(completed))
+	want := client.plus(loggedTraffic{In: int64(len(rejected) + len(completed)), Out: received.Load()})
+	if got := sumTraffic(waitForProxyLogs(t, env, 2)...); got != want {
+		t.Fatalf("totals = %+v, want %+v", got, want)
 	}
 }
 
@@ -692,36 +598,24 @@ func TestProxyTrafficReasoningJudgeIsGatewayOverhead(t *testing.T) {
 	// 判定与业务上游都是内存服务，在其传输外层套上生产同款计量传输。
 	env.server.client = &http.Client{Transport: traffic.NewTransport(env.server.client.Transport, false)}
 
-	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("What is 2+2?"), nil)
+	response, client := doTrafficRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("What is 2+2?"))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
 
-	got := map[model.TrafficDims]model.TrafficBytes{}
-	for _, point := range env.server.traffic.Take().Points {
-		dims := point.Dims
-		dims.ChannelID = 0
-		if point.Dims.ChannelID == 0 && (point.Bytes.UpstreamOut != 0 || point.Bytes.UpstreamIn != 0) {
-			t.Fatalf("upstream bytes without a channel: %+v", point)
-		}
-		got[dims] = got[dims].Plus(point.Bytes)
+	want := map[string]loggedTraffic{
+		"judge":       {In: int64(len(verdict)), Out: judgeOut.Load()},
+		"gpt-5.6-sol": client.plus(loggedTraffic{In: int64(len(trafficOKReply)), Out: businessOut.Load()}),
 	}
-	decision := model.TrafficDims{RequestModel: "judge", ForwardModel: "judge", Protocol: string(protocol.SystemOne), Source: model.LogSourceProxy}
-	want := model.TrafficBytes{UpstreamOut: judgeOut.Load(), UpstreamIn: int64(len(verdict))}
-	if got[decision] != want {
-		t.Fatalf("judge traffic = %+v, want %+v; all = %+v", got[decision], want, got)
-	}
-	upstream := model.TrafficDims{AuthTokenID: 1, RequestModel: "gpt-5.6-sol", ForwardModel: "gpt-5.6-sol", Protocol: "openai", Source: model.LogSourceProxy}
-	want = model.TrafficBytes{UpstreamOut: businessOut.Load(), UpstreamIn: int64(len(trafficOKReply))}
-	if got[upstream] != want {
-		t.Fatalf("business traffic = %+v, want %+v; all = %+v", got[upstream], want, got)
-	}
-	for dims, bytes := range got {
-		if dims != decision && dims.RequestModel != "gpt-5.6-sol" || dims == decision && (bytes.ClientIn != 0 || bytes.ClientOut != 0) {
-			t.Fatalf("unexpected traffic %+v: %+v", dims, bytes)
+	for _, entry := range waitForProxyLogs(t, env, 2) {
+		if got := sumTraffic(entry); got != want[entry.Model] {
+			t.Fatalf("log of %s = %+v, want %+v", entry.Model, got, want[entry.Model])
 		}
 	}
 }
 
 /**
- * @brief 验证后台检测与管理测试只计上游侧，按各自来源记在无令牌名下。
+ * @brief 验证后台检测与管理测试的日志只记上游侧。
  * @param t 测试上下文。
  */
 func TestProxyTrafficAdminDetections(t *testing.T) {
@@ -734,6 +628,7 @@ func TestProxyTrafficAdminDetections(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, source, model, reply string
+		protocol                   string ///< 渠道 URL 声明的协议，空表示 openai。
 		run                        func(t *testing.T, srv *Server, cfg *model.Config)
 	}{
 		{name: "manual test", source: model.LogSourceManualTest, model: "gpt-4o", reply: trafficOKReply,
@@ -758,11 +653,21 @@ func TestProxyTrafficAdminDetections(t *testing.T) {
 				}
 				srv.runScheduledChannelCheck(t.Context(), cfg, keys, "hello")
 			}},
+		{name: "scheduled check on declared protocol", source: model.LogSourceScheduledCheck, model: "claude-sonnet-4-5", protocol: "anthropic",
+			reply: `{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`,
+			run: func(t *testing.T, srv *Server, cfg *model.Config) {
+				keys, err := srv.store.GetAPIKeys(t.Context(), cfg.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv.runScheduledChannelCheck(t.Context(), cfg, keys, "hello")
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			protocolName := cmp.Or(tc.protocol, "openai")
 			var received atomic.Int64
 			upstream := newCountingUpstream(t, http.StatusOK, tc.reply, &received)
-			env := setupTrafficTestEnv(t, []testChannel{{name: "c", upstreamProtocol: "openai", models: tc.model}}, map[int]string{0: upstream.URL})
+			env := setupTrafficTestEnv(t, []testChannel{{name: "c", upstreamProtocol: protocolName, models: tc.model}}, map[int]string{0: upstream.URL})
 			configs, err := env.store.ListConfigs(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -774,132 +679,16 @@ func TestProxyTrafficAdminDetections(t *testing.T) {
 			if received.Load() == 0 {
 				t.Fatal("upstream was not called")
 			}
-			var gatewayToken int64
-			filter := recentTraffic()
-			filter.AuthTokenID, filter.ChannelID = &gatewayToken, &configs[0].ID
-			filter.Source, filter.Protocol = tc.source, "openai"
-			filter.RequestModel, filter.ForwardModel = tc.model, tc.model
-			want := model.TrafficBytes{UpstreamOut: received.Load(), UpstreamIn: int64(len(tc.reply))}
-			if got := trafficTotals(t, env.store, filter); got != want {
-				t.Fatalf("detection totals = %+v, want %+v", got, want)
+			logs, err := env.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: tc.source})
+			if err != nil || len(logs) != 1 {
+				t.Fatalf("logs = %+v, error = %v, want 1", logs, err)
 			}
-			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
-				t.Fatalf("all totals = %+v, want only the upstream side %+v", got, want)
+			entry := logs[0]
+			want := loggedTraffic{In: int64(len(tc.reply)), Out: received.Load()}
+			if got := sumTraffic(entry); entry.Model != tc.model || got != want {
+				t.Fatalf("log of %s = %+v, want %+v for %s", entry.Model, got, want, tc.model)
 			}
 		})
-	}
-}
-
-/**
- * @brief 套餐最终化改写了发送的模型时，排队发送与直接发送记录同一个转发模型。
- * @param t 测试上下文。
- */
-func TestProxyTrafficZAITrialForwardModel(t *testing.T) {
-	for _, wait := range []bool{false, true} {
-		t.Run(fmt.Sprintf("wait=%t", wait), func(t *testing.T) {
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/biz/subscription/list":
-					_, _ = io.WriteString(w, `{"code":0,"data":[{"status":"VALID"}]}`)
-				case "/api/v1/zcode-plan/billing/balance":
-					_, _ = io.WriteString(w, `{"code":0,"data":{"plans":[{"plan_id":"trial","status":"active"}],"balances":[{"plan_id":"trial","show_name":"GLM-5.3","remaining_units":10}]}}`)
-				case "/api/v1/zcode-plan/anthropic/v1/messages":
-					_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"GLM-5.3","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
-				default:
-					t.Errorf("unexpected endpoint: %s", r.URL.Path)
-				}
-			}))
-			t.Cleanup(upstream.Close)
-			env := setupTrafficTestEnv(t, []testChannel{{name: "zai", upstreamProtocol: "anthropic", models: "GLM-5.3-Trial",
-				authType: model.AuthTypeZAIOAuth, oauthCredential: `{"jwt_token":"jwt"}`}}, map[int]string{0: upstream.URL})
-			env.server.zaiService.OAuthBaseURL = upstream.URL + "/api/v1"
-			env.server.zaiService.BizBaseURL = upstream.URL
-			configs, err := env.store.ListConfigs(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			ctx, done := env.server.meterDetection(t.Context(), configs[0], "anthropic", model.LogSourceManualTest, "GLM-5.3-Trial")
-			result := env.server.executeChannelTestWithCooldown(ctx, configs[0], cooldown.NoKeyIndex, "", &testutil.TestChannelRequest{
-				Model: "GLM-5.3-Trial", Content: "hello", ClientProtocol: "anthropic", WaitForCapacity: wait,
-			}, false)
-			done()
-			shutdownForTraffic(t, env.server)
-
-			if result["success"] != true {
-				t.Fatalf("trial test failed: %+v", result)
-			}
-			forwarded := trafficRank(t, env.store, model.TrafficGroupForwardModel)
-			if len(forwarded) != 1 || forwarded["GLM-5.3"].Bytes.UpstreamOut == 0 {
-				t.Fatalf("forward models = %+v, want only GLM-5.3", forwarded)
-			}
-		})
-	}
-}
-
-/**
- * @brief 验证账号清理任务发出的检测请求按手动测试计量。
- * @param t 测试上下文。
- */
-func TestProxyTrafficOAuthCleanupDetection(t *testing.T) {
-	const reply = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}\n\n"
-	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, reply)
-	}))
-	srv := newInMemoryServer(t)
-	srv.client = &http.Client{Transport: traffic.NewTransport(upstream.Client().Transport, false)}
-	credential, err := (&codexauth.Credential{
-		Type: codexauth.ChannelType, AccessToken: "at", RefreshToken: "rt", AccountID: "account",
-		Expired: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
-	}).JSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := srv.store.CreateConfig(t.Context(), &model.Config{
-		Name: "codex", AuthType: model.AuthTypeCodexOAuth, OAuthCredential: credential, Enabled: true,
-		URLs:                  model.ChannelURLs{{URL: upstream.URL, Exact: true, Protocols: []string{util.ProtocolCodex}}},
-		ProtocolTransformMode: model.ProtocolTransformModeUpstream,
-		ModelEntries:          []model.ModelEntry{{Model: "gpt-clean"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/oauth/credentials/cleanup/jobs",
-		map[string]any{"auth_type": "codex_oauth", "model": "gpt-clean"}))
-	srv.HandleStartOAuthCredentialCleanupJob(c)
-	var started struct {
-		Data oauthCredentialCleanupJobStart `json:"data"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || w.Code != http.StatusAccepted {
-		t.Fatalf("start cleanup status=%d body=%s err=%v", w.Code, w.Body.String(), err)
-	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		view, _, err := srv.oauthCredentialCleanupJobs.Get(started.Data.JobID, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if view.Status != oauthCredentialCleanupJobRunning {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("cleanup job did not finish")
-		}
-	}
-
-	var got model.TrafficBytes
-	for _, point := range srv.traffic.Take().Points {
-		want := model.TrafficDims{ChannelID: cfg.ID, RequestModel: "gpt-clean", ForwardModel: "gpt-clean", Protocol: util.ProtocolCodex, Source: model.LogSourceManualTest}
-		if point.Dims != want {
-			t.Fatalf("dims = %+v, want %+v", point.Dims, want)
-		}
-		got = got.Plus(point.Bytes)
-	}
-	if got.UpstreamOut == 0 || got.UpstreamIn != int64(len(reply)) {
-		t.Fatalf("cleanup detection traffic = %+v, want upstream in %d", got, len(reply))
 	}
 }
 
@@ -939,20 +728,16 @@ func TestProxyTrafficAntigravityAICode(t *testing.T) {
 	env.server.antigravityService = antigravityauth.NewService(env.server.antigravityClient)
 	env.server.antigravityService.ClientID, env.server.antigravityService.ClientSecret = "authorized-client", "test-secret"
 
-	response := doProxyRequest(t, env.engine, "/v1beta/models/"+modelID+":generateContent", map[string]any{
+	response, client := doTrafficRequest(t, env, "/v1beta/models/"+modelID+":generateContent", map[string]any{
 		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
-	}, nil)
+	})
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "two") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body)
 	}
 
-	var got model.TrafficBytes
-	for _, point := range env.server.traffic.Take().Points {
-		got.UpstreamOut += point.Bytes.UpstreamOut
-		got.UpstreamIn += point.Bytes.UpstreamIn
-	}
-	if want := (model.TrafficBytes{UpstreamOut: sent, UpstreamIn: received}); got != want {
-		t.Fatalf("aicode upstream traffic = %+v, want %+v", got, want)
+	want := client.plus(loggedTraffic{In: received, Out: sent})
+	if got := sumTraffic(waitForProxyLogs(t, env, 1)...); got != want {
+		t.Fatalf("aicode traffic = %+v, want %+v", got, want)
 	}
 }
 
@@ -1013,9 +798,9 @@ func TestProxyTrafficNativeProviders(t *testing.T) {
 			env.server.accioService.Client = env.server.client
 			env.server.qoderService.Client = env.server.client
 
-			response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+			response, client := doTrafficRequest(t, env, "/v1/chat/completions", map[string]any{
 				"model": tc.channel.models, "messages": []any{map[string]any{"role": "user", "content": "hi"}},
-			}, nil)
+			})
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "hello") || sent == 0 {
 				t.Fatalf("status=%d sent=%d body=%s", response.Code, sent, response.Body)
 			}
@@ -1023,20 +808,16 @@ func TestProxyTrafficNativeProviders(t *testing.T) {
 			if listed != (tc.catalog != "") {
 				t.Fatalf("catalog requested = %t", listed)
 			}
-			var got model.TrafficBytes
-			for _, point := range env.server.traffic.Take().Points {
-				got.UpstreamOut += point.Bytes.UpstreamOut
-				got.UpstreamIn += point.Bytes.UpstreamIn
-			}
-			if want := (model.TrafficBytes{UpstreamOut: sent, UpstreamIn: received}); got != want {
-				t.Fatalf("%s upstream traffic = %+v, want %+v", tc.channel.name, got, want)
+			want := client.plus(loggedTraffic{In: received, Out: sent})
+			if got := sumTraffic(waitForProxyLogs(t, env, 1)...); got != want {
+				t.Fatalf("%s traffic = %+v, want %+v", tc.channel.name, got, want)
 			}
 		})
 	}
 }
 
 /**
- * @brief 验证代理与手动测试都把当轮尝试交给 Cursor 执行器，Bridge 载荷计入渠道与转发模型。
+ * @brief 验证代理与手动测试都把当轮尝试交给 Cursor 执行器，Bridge 载荷计入当轮日志。
  * @param t 测试上下文。
  */
 func TestProxyTrafficCursorBridge(t *testing.T) {
@@ -1055,9 +836,9 @@ func TestProxyTrafficCursorBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+	response, client := doTrafficRequest(t, env, "/v1/chat/completions", map[string]any{
 		"model": "grok-4.6", "messages": []any{map[string]any{"role": "user", "content": "hi"}},
-	}, nil)
+	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body)
 	}
@@ -1067,10 +848,16 @@ func TestProxyTrafficCursorBridge(t *testing.T) {
 	shutdownForTraffic(t, env.server)
 
 	for _, source := range []string{model.LogSourceProxy, model.LogSourceManualTest} {
-		filter := recentTraffic()
-		filter.ChannelID, filter.ForwardModel, filter.Source = &configs[0].ID, "grok-4.6", source
-		if got, want := trafficTotals(t, env.store, filter), (model.TrafficBytes{UpstreamOut: 11, UpstreamIn: 22}); got != want {
-			t.Fatalf("%s cursor totals = %+v, want %+v", source, got, want)
+		logs, err := env.store.ListLogs(t.Context(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: source})
+		if err != nil || len(logs) != 1 {
+			t.Fatalf("%s logs = %+v, error = %v, want 1", source, logs, err)
+		}
+		want := loggedTraffic{In: 22, Out: 11}
+		if source == model.LogSourceProxy {
+			want = want.plus(client)
+		}
+		if got := sumTraffic(logs[0]); got != want {
+			t.Fatalf("%s cursor log = %+v, want %+v", source, got, want)
 		}
 	}
 }
@@ -1102,23 +889,23 @@ func deflatedMessageSize(t *testing.T, message []byte) int64 {
  * @param t 测试上下文。
  * @param conn 下游连接。
  * @param request 客户端消息。
- * @return 本回合客户端侧的收发字节数。
+ * @return 网关本回合从客户端收到与发给客户端的字节数。
  */
-func runTrafficWebsocketTurn(t *testing.T, conn *websocket.Conn, request string) model.TrafficBytes {
+func runTrafficWebsocketTurn(t *testing.T, conn *websocket.Conn, request string) loggedTraffic {
 	t.Helper()
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(request)); err != nil {
 		t.Fatalf("write turn: %v", err)
 	}
-	bytes := model.TrafficBytes{ClientIn: int64(len(request))}
+	client := loggedTraffic{In: int64(len(request))}
 	for {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			t.Fatalf("read turn: %v", err)
 		}
-		bytes.ClientOut += int64(len(message))
+		client.Out += int64(len(message))
 		switch gjson.GetBytes(message, "type").String() {
 		case "response.completed":
-			return bytes
+			return client
 		case "error", "response.failed":
 			t.Fatalf("turn failed: %s", message)
 		}
@@ -1126,12 +913,12 @@ func runTrafficWebsocketTurn(t *testing.T, conn *websocket.Conn, request string)
 }
 
 /**
- * @brief 验证复用的上游 WebSocket 按回合归属模型，入站按压缩后的线上载荷记账。
+ * @brief 验证复用的上游 WebSocket 按回合记入各自日志，接收按压缩后的线上载荷记账。
  * @param t 测试上下文。
  */
 func TestProxyTrafficNativeWebsocketTurns(t *testing.T) {
 	delta := []byte(`{"type":"response.output_text.delta","delta":"` + strings.Repeat("compress me ", 64<<10) + `"}`)
-	turns := make(chan model.TrafficBytes, 2)
+	turns := make(chan loggedTraffic, 2)
 	var connections atomic.Int32
 	upgrader := websocket.Upgrader{EnableCompression: true, CheckOrigin: func(*http.Request) bool { return true }}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1147,10 +934,10 @@ func TestProxyTrafficNativeWebsocketTurns(t *testing.T) {
 			if err != nil {
 				return
 			}
-			got := model.TrafficBytes{UpstreamOut: int64(len(message))}
+			got := loggedTraffic{Out: int64(len(message))}
 			completed := fmt.Appendf(nil, `{"type":"response.completed","response":{"id":"resp-%d","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`, turn)
 			for _, event := range [][]byte{delta, completed} {
-				got.UpstreamIn += deflatedMessageSize(t, event)
+				got.In += deflatedMessageSize(t, event)
 			}
 			// 控制帧不计入流量。
 			_ = conn.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(time.Second))
@@ -1171,11 +958,11 @@ func TestProxyTrafficNativeWebsocketTurns(t *testing.T) {
 	conn := dialResponsesWebsocketWithSessionID(t, env.engine, "traffic-turns")
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	// 实际模型变化会换新连接，两个请求模型因此重定向到同一个上游模型。
-	want := make(map[string]model.TrafficBytes)
+	want := make(map[string]loggedTraffic)
 	for _, name := range []string{"gpt-a", "gpt-b"} {
 		client := runTrafficWebsocketTurn(t, conn,
 			`{"type":"response.create","model":"`+name+`","input":[{"role":"user","content":"`+strings.Repeat(name, 20<<10)+`"}]}`)
-		want[name] = client.Plus(<-turns)
+		want[name] = client.plus(<-turns)
 	}
 	_ = conn.Close()
 	shutdownForTraffic(t, env.server)
@@ -1183,28 +970,8 @@ func TestProxyTrafficNativeWebsocketTurns(t *testing.T) {
 	if connections.Load() != 1 {
 		t.Fatalf("upstream connections = %d, want one reused connection", connections.Load())
 	}
-	requested := trafficRank(t, env.store, model.TrafficGroupRequestModel)
-	for name, expected := range want {
-		if got := requested[name].Bytes; got != expected {
-			t.Errorf("request model %s = %+v, want %+v", name, got, expected)
-		}
-	}
-	total := want["gpt-a"].Plus(want["gpt-b"])
-	upstreamOnly := model.TrafficBytes{UpstreamIn: total.UpstreamIn, UpstreamOut: total.UpstreamOut}
-	if got := trafficRank(t, env.store, model.TrafficGroupForwardModel)["gpt-wire"].Bytes; got != upstreamOnly {
-		t.Errorf("forward model gpt-wire = %+v, want %+v", got, upstreamOnly)
-	}
-	proxied := recentTraffic()
-	proxied.Protocol, proxied.Source = "codex", model.LogSourceProxy
-	if got := trafficTotals(t, env.store, proxied); got != total {
-		t.Errorf("proxy/codex totals = %+v, want %+v", got, total)
-	}
 	for _, entry := range waitForProxyLogs(t, env, 2) {
-		if entry.ClientIn == nil || entry.ClientOut == nil || entry.UpstreamIn == nil || entry.UpstreamOut == nil {
-			t.Fatalf("log of %s lacks traffic: %+v", entry.Model, entry)
-		}
-		got := model.TrafficBytes{ClientIn: *entry.ClientIn, ClientOut: *entry.ClientOut, UpstreamIn: *entry.UpstreamIn, UpstreamOut: *entry.UpstreamOut}
-		if got != want[entry.Model] {
+		if got := sumTraffic(entry); got != want[entry.Model] {
 			t.Errorf("log of %s = %+v, want %+v", entry.Model, got, want[entry.Model])
 		}
 	}
@@ -1270,15 +1037,15 @@ func TestProxyTrafficNativeWebsocketReplay(t *testing.T) {
 
 			conn := dialResponsesWebsocket(t, env.engine)
 			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-			want := runTrafficWebsocketTurn(t, conn, `{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"hello"}]}`)
+			client := runTrafficWebsocketTurn(t, conn, `{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"hello"}]}`)
 			_ = conn.Close()
 			shutdownForTraffic(t, env.server)
 
 			if sends.Load() != 2 || handshakes.Load() != 2 {
 				t.Fatalf("upstream saw %d sends and %d handshakes, want 2 of each", sends.Load(), handshakes.Load())
 			}
-			want.UpstreamOut, want.UpstreamIn = received.Load(), replied.Load()
-			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
+			want := client.plus(loggedTraffic{In: replied.Load(), Out: received.Load()})
+			if got := sumTraffic(waitForProxyLogs(t, env, 1)...); got != want {
 				t.Fatalf("totals = %+v, want %+v", got, want)
 			}
 		})
@@ -1286,7 +1053,7 @@ func TestProxyTrafficNativeWebsocketReplay(t *testing.T) {
 }
 
 /**
- * @brief 验证本地预热、本地中断与回合外消息都计入客户端侧。
+ * @brief 验证被中断回合的日志计入中断消息与已发给客户端的部分，不含此前的本地预热与回合外消息。
  * @param t 测试上下文。
  */
 func TestProxyTrafficWebsocketClientMessages(t *testing.T) {
@@ -1308,13 +1075,13 @@ func TestProxyTrafficWebsocketClientMessages(t *testing.T) {
 
 	conn := dialResponsesWebsocket(t, env.engine)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	var client model.TrafficBytes
+	var client loggedTraffic // 只累计当前回合
 	send := func(message string) {
 		t.Helper()
 		if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
 			t.Fatalf("write %s: %v", message, err)
 		}
-		client.ClientIn += int64(len(message))
+		client.In += int64(len(message))
 	}
 	readUntil := func(eventType string) {
 		t.Helper()
@@ -1323,7 +1090,7 @@ func TestProxyTrafficWebsocketClientMessages(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read until %s: %v", eventType, err)
 			}
-			client.ClientOut += int64(len(message))
+			client.Out += int64(len(message))
 			if gjson.GetBytes(message, "type").String() == eventType {
 				return
 			}
@@ -1337,6 +1104,7 @@ func TestProxyTrafficWebsocketClientMessages(t *testing.T) {
 	if received.Load() != 0 {
 		t.Fatalf("upstream received %d bytes before the first generating turn", received.Load())
 	}
+	client = loggedTraffic{}
 	send(`{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"long task"}]}`)
 	readUntil("response.output_text.delta")
 	send(`{"type":"response.interrupt","response_id":"resp-1"}`)
@@ -1344,10 +1112,9 @@ func TestProxyTrafficWebsocketClientMessages(t *testing.T) {
 	_ = conn.Close()
 	shutdownForTraffic(t, env.server)
 
-	want := client
-	want.UpstreamOut, want.UpstreamIn = received.Load(), int64(len(partial))
-	if got := trafficRank(t, env.store, model.TrafficGroupRequestModel)["gpt-test"].Bytes; got != want {
-		t.Fatalf("request model gpt-test = %+v, want %+v", got, want)
+	want := client.plus(loggedTraffic{In: int64(len(partial)), Out: received.Load()})
+	if got := sumTraffic(waitForProxyLogs(t, env, 1)...); got != want {
+		t.Fatalf("interrupted turn log = %+v, want %+v", got, want)
 	}
 }
 
@@ -1469,15 +1236,15 @@ func TestProxyTrafficNativeWebsocketThroughTLSAndProxies(t *testing.T) {
 
 			conn := dialResponsesWebsocket(t, env.engine)
 			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-			want := runTrafficWebsocketTurn(t, conn, `{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"hello"}]}`)
+			client := runTrafficWebsocketTurn(t, conn, `{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"hello"}]}`)
 			_ = conn.Close()
 			shutdownForTraffic(t, env.server)
 
 			if proxied := tunnels.Load() == 1; proxied != (tc.proxyURL != "") {
 				t.Fatalf("tunnels = %d with proxy %q", tunnels.Load(), tc.proxyURL)
 			}
-			want.UpstreamOut, want.UpstreamIn = received.Load(), deflatedMessageSize(t, completed)
-			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
+			want := client.plus(loggedTraffic{In: deflatedMessageSize(t, completed), Out: received.Load()})
+			if got := sumTraffic(waitForProxyLogs(t, env, 1)...); got != want {
 				t.Fatalf("totals = %+v, want %+v", got, want)
 			}
 		})

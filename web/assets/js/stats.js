@@ -1,6 +1,6 @@
     // 常量定义
     const t = window.t;
-    const STATS_TABLE_COLUMNS = 11; // 统计表可见列数：渠道/模型层级列（隐藏渠道时为模型列）+ 10 个指标列
+    const STATS_TABLE_COLUMNS = 13; // 统计表可见列数：渠道/模型层级列（隐藏渠道时为模型列）+ 12 个指标列
     const STATS_CHEVRON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6"/></svg>';
 
     let statsData = null;
@@ -292,6 +292,9 @@
           return entry.total_cache_read_input_tokens || 0;
         case 'total_cache_creation':
           return entry.total_cache_creation_input_tokens || 0;
+        case 'traffic_in':
+        case 'traffic_out':
+          return entry[column] ?? -1;
         case 'total_cost':
           return entry.total_cost || 0;
         default:
@@ -383,7 +386,7 @@
         `${buildHealthIndicator(group.health_timeline, successRate)}</div></div>`;
     }
 
-    // 指标列（成功/耗时/Tok/s/RPM/Token/缓存/费用）的模板字段，渠道行、模型行、合计行共用
+    // 指标列（成功/耗时/Tok/s/RPM/Token/缓存/流量/费用）的模板字段，渠道行、模型行、合计行共用
     function buildStatsMetricFields(entry, rpmHtml, inlineCost) {
       const successRate = entry.total > 0 ? (entry.success / entry.total) * 100 : 0;
       const speed = getStatsEntrySpeed(entry);
@@ -401,6 +404,9 @@
         entry.total_cache_read_input_tokens,
         entry.total_cache_creation_input_tokens
       );
+      const trafficText = bytes => (bytes == null ? '' : window.formatTrafficBytes(bytes));
+      const trafficInText = trafficText(entry.traffic_in);
+      const trafficOutText = trafficText(entry.traffic_out);
       const costText = buildCostStackHtml(entry.total_cost, entry.effective_cost, { tone: 'warning', inline: inlineCost });
       const emptyClass = text => (text ? '' : 'mobile-empty-cell');
 
@@ -425,6 +431,10 @@
         cacheCreateCellClass: emptyClass(cacheCreateText),
         cacheUtilText,
         cacheUtilCellClass: emptyClass(cacheUtilText),
+        trafficIn: trafficInText,
+        trafficInCellClass: emptyClass(trafficInText),
+        trafficOut: trafficOutText,
+        trafficOutCellClass: emptyClass(trafficOutText),
         costText,
         costCellClass: emptyClass(costText),
         mobileLabelSuccess: t('common.success'),
@@ -436,6 +446,8 @@
         mobileLabelCacheRead: t('stats.cacheRead'),
         mobileLabelCacheCreate: t('stats.cacheCreation'),
         mobileLabelCacheUtil: t('stats.cacheUtil'),
+        mobileLabelTrafficIn: t('common.trafficIn'),
+        mobileLabelTrafficOut: t('common.trafficOut'),
         mobileLabelCost: t('stats.costUsd')
       };
     }

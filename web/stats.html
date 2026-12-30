@@ -132,11 +132,19 @@
                       <span data-i18n="stats.costUsd">费用</span>
                       <span class="sort-indicator" id="sort-total_cost"></span>
                     </th>
+                    <th class="sortable" data-column="traffic_in" data-i18n-title="stats.trafficInTitle" title="客户端与上游两侧收到的数据量之和">
+                      <span data-i18n="common.trafficIn">接收</span>
+                      <span class="sort-indicator" id="sort-traffic_in"></span>
+                    </th>
+                    <th class="sortable" data-column="traffic_out" data-i18n-title="stats.trafficOutTitle" title="向客户端与上游两侧发出的数据量之和">
+                      <span data-i18n="common.trafficOut">发送</span>
+                      <span class="sort-indicator" id="sort-traffic_out"></span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody id="stats_tbody">
                   <tr>
-                    <td colspan="11" class="loading-state">
+                    <td colspan="13" class="loading-state">
                       <div class="loading-spinner loading-spinner--block"></div>
                       <span data-i18n="stats.loading">正在加载统计数据...</span>
                     </td>
@@ -240,6 +248,8 @@
       <td class="stats-col-cache-create {{cacheCreateCellClass}}" data-mobile-label="{{mobileLabelCacheCreate}}">{{{cacheCreationTokens}}}</td>
       <td class="stats-col-cache-util {{cacheUtilCellClass}}" data-mobile-label="{{mobileLabelCacheUtil}}">{{{cacheUtilText}}}</td>
       <td class="stats-col-cost {{costCellClass}}" data-mobile-label="{{mobileLabelCost}}">{{{costText}}}</td>
+      <td class="stats-col-traffic-in {{trafficInCellClass}}" data-mobile-label="{{mobileLabelTrafficIn}}">{{trafficIn}}</td>
+      <td class="stats-col-traffic-out {{trafficOutCellClass}}" data-mobile-label="{{mobileLabelTrafficOut}}">{{trafficOut}}</td>
     </tr>
   </template>
 

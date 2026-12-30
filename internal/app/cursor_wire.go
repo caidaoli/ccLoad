@@ -20,6 +20,7 @@ import (
 	"ccLoad/internal/protocol"
 	chatresponses "ccLoad/internal/protocol/cliproxy/openai/openai/responses"
 	"ccLoad/internal/protocol/cliproxy/thinking"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/google/uuid"
@@ -268,6 +269,7 @@ func (s *Server) forwardCursorAgent(
 			BaseURL:          cursorSDKBridgeRequestURL,
 			CostMultiplier:   cfg.CostMultiplier,
 			ThinkingEffort:   reqCtx.thinkingEffort,
+			Traffic:          reqCtx.trafficRequest,
 		})
 		activeReqID := reqCtx.activeReqID
 		defer s.activeRequests.Remove(activeReqID)
@@ -334,7 +336,7 @@ func (s *Server) forwardCursorAgent(
 		return result, nil
 	}
 	// 只能计 ccLoad 与本地 Bridge 之间的载荷，Bridge 与 Cursor 服务端之间不可见。
-	runCtx = cursorauth.WithTrafficAttempt(runCtx, newTrafficAttempt(withTrafficForwardModel(ctx, modelID), cfg))
+	runCtx = cursorauth.WithTrafficAttempt(runCtx, traffic.RequestFrom(ctx).Attempt())
 	events, err := runner.Run(runCtx, credential, request)
 	if errors.Is(err, cursorauth.ErrURLImageUnsupported) {
 		result := cursorErrorResult(cfg, http.StatusBadRequest, err.Error(), cooldown.ActionSkipChannel, format, "")
@@ -527,8 +529,8 @@ func (s *Server) forwardCursorAgent(
 			textDelta = full[len(previousFull):]
 		}
 		appendContent(textDelta, "text")
-		if s.activeRequests != nil {
-			s.activeRequests.AddBytes(reqCtx.activeReqID, int64(len(textDelta)+len(event.ThinkingDelta)))
+		if s.activeRequests != nil && textDelta+event.ThinkingDelta != "" {
+			s.activeRequests.MarkReceiving(reqCtx.activeReqID)
 		}
 		if event.ToolCall != nil {
 			calls = append(calls, *event.ToolCall)

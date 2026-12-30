@@ -7954,6 +7954,14 @@ func TestChannelTestAntigravitySearchThinkingOff(t *testing.T) {
 			testReq := &testutil.TestChannelRequest{
 				Model: "claude-sonnet-4-6", ClientProtocol: client, Content: "hello", ThinkingEffort: "none", BuiltinSearch: true,
 			}
+			_, aicode, err := srv.buildTestUpstreamRequestPlan(t.Context(), cfg, "test-token", testReq, testReq.Model,
+				client, util.ProtocolGemini, antigravityauth.AICodeAPIBaseURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sent := gjson.GetBytes(aicode.requestBody, "model").Str; sent != antigravityWebSearchFallbackModel || aicode.actualModel != sent {
+				t.Fatalf("AICode search sent %q, recorded %q", sent, aicode.actualModel)
+			}
 			_, plan, err := srv.buildTestUpstreamRequestPlan(t.Context(), cfg, "test-token", testReq, testReq.Model,
 				client, util.ProtocolGemini, antigravityAdminPrimaryURL)
 			if err != nil {

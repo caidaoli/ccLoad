@@ -512,7 +512,7 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 	}
 	do := func(r *http.Request) (*http.Response, error) {
 		// 推理发送点（首发、续写、重试）挂尝试句柄；目录与授权请求不挂，不计量。
-		if attempt := newTrafficAttempt(r.Context(), cfg); attempt != nil {
+		if attempt := traffic.RequestFrom(r.Context()).Attempt(); attempt != nil {
 			r = r.WithContext(traffic.WithAttempt(r.Context(), attempt))
 		}
 		res, err := client.Do(r)

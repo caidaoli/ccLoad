@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"ccLoad/internal/model"
-
 	"github.com/gorilla/websocket"
 )
 
@@ -112,12 +110,10 @@ func TestWebsocketConnCountsDataPayloadOnly(t *testing.T) {
 			}
 		}
 	})
-	rec, _ := newTestRecorder()
-	req := rec.NewRequest(RequestInfo{})
-	req.SetModel("m")
-	metered.SetAttempt(req.Attempt(1, "alpha", "m"))
 
 	for _, size := range []int{0, 1, 125, 126, 65535, 65536} {
+		req := &Request{}
+		metered.SetAttempt(req.Attempt())
 		sent := bytes.Repeat([]byte{0x8a}, size)
 		if err := conn.WriteMessage(websocket.BinaryMessage, sent); err != nil {
 			t.Fatalf("write %d: %v", size, err)
@@ -125,9 +121,8 @@ func TestWebsocketConnCountsDataPayloadOnly(t *testing.T) {
 		if got := readMessage(t, conn); !bytes.Equal(got, sent) {
 			t.Fatalf("size %d: received %d different bytes", size, len(got))
 		}
-		want := model.TrafficBytes{UpstreamIn: int64(size), UpstreamOut: int64(size)}
-		if got := sumOf(rec.Take(), anyDims); got != want {
-			t.Fatalf("size %d: bytes = %+v, want %+v", size, got, want)
+		if entry := finish(req); *entry.TrafficIn != int64(size) || *entry.TrafficOut != int64(size) {
+			t.Fatalf("size %d: upstream in = %d, out = %d", size, *entry.TrafficIn, *entry.TrafficOut)
 		}
 	}
 }
@@ -150,30 +145,31 @@ func TestWebsocketConnAttributesFramesToOccupant(t *testing.T) {
 		}
 		_, _, _ = conn.ReadMessage()
 	})
-	rec, _ := newTestRecorder()
-	req := rec.NewRequest(RequestInfo{})
-	req.SetModel("m")
-	turn := func(channelID int64, size int) {
+	turn := func(req *Request, size int) {
 		t.Helper()
-		metered.SetAttempt(req.Attempt(channelID, "", "m"))
+		metered.SetAttempt(req.Attempt())
 		if err := conn.WriteMessage(websocket.TextMessage, make([]byte, size)); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 		readMessage(t, conn)
 	}
 
+	first, second := &Request{}, &Request{}
 	readMessage(t, conn) // 首回合之前
-	turn(1, 7)
+	turn(first, 7)
 	readMessage(t, conn) // 回合结束之后
-	turn(2, 9)
+	turn(second, 9)
 
-	batch := rec.Take()
-	for channelID, want := range map[int64]model.TrafficBytes{
-		1: {UpstreamIn: 5 + 100 + 20, UpstreamOut: 7},
-		2: {UpstreamIn: 3000, UpstreamOut: 9},
+	for _, tc := range []struct {
+		name    string
+		req     *Request
+		in, out int64
+	}{
+		{name: "first", req: first, in: 5 + 100 + 20, out: 7},
+		{name: "second", req: second, in: 3000, out: 9},
 	} {
-		if got := sumOf(batch, func(d model.TrafficDims) bool { return d.ChannelID == channelID }); got != want {
-			t.Fatalf("channel %d bytes = %+v, want %+v", channelID, got, want)
+		if entry := finish(tc.req); *entry.TrafficIn != tc.in || *entry.TrafficOut != tc.out {
+			t.Fatalf("%s turn upstream in = %d, out = %d, want %d and %d", tc.name, *entry.TrafficIn, *entry.TrafficOut, tc.in, tc.out)
 		}
 	}
 }

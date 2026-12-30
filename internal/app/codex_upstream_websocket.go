@@ -1763,7 +1763,7 @@ func (s *codexUpstreamWebsocketSession) roundTrip(
 	usage *codexWebsocketUsageEffort,
 	onReconnectHandshake func(http.Header),
 ) (resp *http.Response, usedReq *http.Request, usedBody []byte, err error) {
-	ctx = traffic.WithAttempt(ctx, newTrafficAttempt(ctx, cfg))
+	ctx = traffic.WithAttempt(ctx, traffic.RequestFrom(ctx).Attempt())
 	s.turnMu.Lock()
 	handedOff := false
 	defer func() {

@@ -552,6 +552,8 @@ func TestHandleListAuthTokens_StatsAggregation(t *testing.T) {
 		InputTokens:  200,
 		OutputTokens: 100,
 		Cost:         0.01,
+		TrafficIn:    new(int64(11)),
+		TrafficOut:   new(int64(22)),
 	}
 	if err := server.store.AddLog(ctx, entryOK); err != nil {
 		t.Fatalf("AddLog failed: %v", err)
@@ -563,6 +565,8 @@ func TestHandleListAuthTokens_StatsAggregation(t *testing.T) {
 		StatusCode:  500,
 		Duration:    0.1,
 		AuthTokenID: tokenB.ID,
+		TrafficIn:   new(int64(100)),
+		TrafficOut:  new(int64(200)),
 	}
 	if err := server.store.AddLog(ctx, entryFail); err != nil {
 		t.Fatalf("AddLog failed: %v", err)
@@ -591,6 +595,9 @@ func TestHandleListAuthTokens_StatsAggregation(t *testing.T) {
 		if ta.SuccessCount != 2 {
 			t.Errorf("tokenA SuccessCount: expected 2, got %d", ta.SuccessCount)
 		}
+		if ta.TrafficIn != nil || ta.TrafficOut != nil {
+			t.Errorf("tokenA without metered logs: traffic in=%v out=%v, want nil", ta.TrafficIn, ta.TrafficOut)
+		}
 	} else {
 		t.Error("tokenA not found in response")
 	}
@@ -598,6 +605,9 @@ func TestHandleListAuthTokens_StatsAggregation(t *testing.T) {
 	if tb, ok := tokenMap[tokenB.ID]; ok {
 		if tb.SuccessCount != 1 {
 			t.Errorf("tokenB SuccessCount: expected 1, got %d", tb.SuccessCount)
+		}
+		if tb.TrafficIn == nil || *tb.TrafficIn != 111 || tb.TrafficOut == nil || *tb.TrafficOut != 222 {
+			t.Errorf("tokenB traffic in=%v out=%v, want 111/222", tb.TrafficIn, tb.TrafficOut)
 		}
 		if tb.FailureCount != 1 {
 			t.Errorf("tokenB FailureCount: expected 1, got %d", tb.FailureCount)

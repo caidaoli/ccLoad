@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -1024,6 +1025,111 @@ func TestGetStats_PreservesZeroCostMultiplierForFreeChannels(t *testing.T) {
 	}
 	if *stats[0].EffectiveCost != 0 {
 		t.Fatalf("expected effective_cost=0, got %v", *stats[0].EffectiveCost)
+	}
+}
+
+func TestGetStats_SumsTrafficAndKeepsUnmeteredEmpty(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	var channelIDs []int64
+	for _, name := range []string{"first", "last"} {
+		cfg, err := store.CreateConfig(ctx, &model.Config{
+			Name:         name,
+			URLs:         model.ChannelURLs{{URL: "https://example.com"}},
+			Enabled:      true,
+			ModelEntries: []model.ModelEntry{{Model: "gpt-4o"}},
+		})
+		if err != nil {
+			t.Fatalf("CreateConfig failed: %v", err)
+		}
+		channelIDs = append(channelIDs, cfg.ID)
+	}
+
+	entry := func(channelID int64, modelName string, status int) *model.LogEntry {
+		return &model.LogEntry{
+			Time: model.JSONTime{Time: now}, ChannelID: channelID, Model: modelName,
+			StatusCode: status, LogSource: model.LogSourceProxy,
+		}
+	}
+	// 一次请求先失败后换渠道成功，两条日志各有流量。
+	failed := entry(channelIDs[0], "gpt-4o", 502)
+	failed.TrafficIn, failed.TrafficOut = new(int64(10)), new(int64(200))
+	succeeded := entry(channelIDs[1], "gpt-4o", 200)
+	succeeded.TrafficIn, succeeded.TrafficOut = new(int64(2650)), new(int64(3200))
+	empty := entry(channelIDs[1], "metered-empty", 200)
+	empty.TrafficIn, empty.TrafficOut = new(int64(0)), new(int64(0))
+	if err := store.BatchAddLogs(ctx, []*model.LogEntry{
+		failed, succeeded, empty,
+		entry(channelIDs[1], "gpt-4o", 200),
+		entry(channelIDs[1], "unmetered", 200),
+	}); err != nil {
+		t.Fatalf("BatchAddLogs failed: %v", err)
+	}
+
+	stats, err := store.GetStats(ctx, now.Add(-time.Minute), now.Add(time.Minute), nil, false)
+	if err != nil {
+		t.Fatalf("GetStats failed: %v", err)
+	}
+	type key struct {
+		channel string
+		model   string
+	}
+	want := map[key][2]*int64{
+		{"first", "gpt-4o"}:       {new(int64(10)), new(int64(200))},
+		{"last", "gpt-4o"}:        {new(int64(2650)), new(int64(3200))},
+		{"last", "metered-empty"}: {new(int64(0)), new(int64(0))},
+		{"last", "unmetered"}:     {nil, nil},
+	}
+	got := make(map[key][2]*int64, len(stats))
+	for _, entry := range stats {
+		got[key{entry.ChannelName, entry.Model}] = [2]*int64{entry.TrafficIn, entry.TrafficOut}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("traffic = %+v, want %+v", got, want)
+	}
+
+	// 趋势分桶按渠道拆开同一批日志，两个渠道之和等于下面的跨渠道合计。
+	points, err := store.AggregateRangeWithFilter(ctx, now, now, time.Minute, nil)
+	if err != nil {
+		t.Fatalf("AggregateRangeWithFilter failed: %v", err)
+	}
+	gotChannels := make(map[string][2]*int64)
+	for _, point := range points {
+		for name, metric := range point.Channels {
+			gotChannels[name] = [2]*int64{metric.TrafficIn, metric.TrafficOut}
+		}
+	}
+	wantChannels := map[string][2]*int64{
+		"first": {new(int64(10)), new(int64(200))},
+		"last":  {new(int64(2650)), new(int64(3200))},
+	}
+	if !reflect.DeepEqual(gotChannels, wantChannels) {
+		t.Fatalf("channel traffic = %+v, want %+v", gotChannels, wantChannels)
+	}
+
+	// 趋势分桶跨渠道合计同一批日志；没有计量过的日志时保持为空。
+	bucketTraffic := func(filter *model.LogFilter) (in, out []int64) {
+		points, err := store.AggregateRangeWithFilter(ctx, now, now, time.Minute, filter)
+		if err != nil {
+			t.Fatalf("AggregateRangeWithFilter failed: %v", err)
+		}
+		for _, point := range points {
+			if point.TrafficIn != nil {
+				in = append(in, *point.TrafficIn)
+			}
+			if point.TrafficOut != nil {
+				out = append(out, *point.TrafficOut)
+			}
+		}
+		return in, out
+	}
+	if in, out := bucketTraffic(nil); !slices.Equal(in, []int64{2660}) || !slices.Equal(out, []int64{3400}) {
+		t.Fatalf("bucket traffic in=%v out=%v, want [2660]/[3400]", in, out)
+	}
+	if in, out := bucketTraffic(&model.LogFilter{Model: "unmetered"}); in != nil || out != nil {
+		t.Fatalf("unmetered bucket traffic in=%v out=%v, want none", in, out)
 	}
 }
 

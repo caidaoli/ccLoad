@@ -88,7 +88,9 @@ func (s *SQLStore) executeStatsQuery(ctx context.Context, startTime, endTime tim
 			SUM(COALESCE(cache_read_input_tokens, 0)) as total_cache_read_input_tokens,
 			SUM(COALESCE(cache_creation_input_tokens, 0)) as total_cache_creation_input_tokens,
 			SUM(COALESCE(cost, 0.0)) as total_cost,
-			SUM(COALESCE(cost, 0.0) * COALESCE(cost_multiplier, 1)) as effective_cost
+			SUM(COALESCE(cost, 0.0) * COALESCE(cost_multiplier, 1)) as effective_cost,
+			SUM(traffic_in) as traffic_in,
+			SUM(traffic_out) as traffic_out
 		FROM logs` + s.logsRangeIndexHint(logsTimeRangeIndex, filter)
 
 	startMs := startTime.UnixMilli()
@@ -128,6 +130,7 @@ func (s *SQLStore) executeStatsQuery(ctx context.Context, startTime, endTime tim
 		var totalInputTokens, totalOutputTokens, speedOutputTokens, totalCacheReadTokens, totalCacheCreationTokens sql.NullInt64
 		var speedDuration sql.NullFloat64
 		var totalCost, effectiveCost sql.NullFloat64
+		var trafficIn, trafficOut sql.NullInt64
 
 		scanArgs := []any{
 			&entry.ChannelID, &entry.Model,
@@ -142,6 +145,7 @@ func (s *SQLStore) executeStatsQuery(ctx context.Context, startTime, endTime tim
 			&totalInputTokens, &totalOutputTokens, &speedOutputTokens, &speedDuration,
 			&totalCacheReadTokens, &totalCacheCreationTokens,
 			&totalCost, &effectiveCost,
+			&trafficIn, &trafficOut,
 		)
 
 		if err := rows.Scan(scanArgs...); err != nil {
@@ -179,6 +183,12 @@ func (s *SQLStore) executeStatsQuery(ctx context.Context, startTime, endTime tim
 		}
 		if effectiveCost.Valid && (effectiveCost.Float64 > 0 || (totalCost.Valid && totalCost.Float64 > 0)) {
 			entry.EffectiveCost = &effectiveCost.Float64
+		}
+		if trafficIn.Valid {
+			entry.TrafficIn = &trafficIn.Int64
+		}
+		if trafficOut.Valid {
+			entry.TrafficOut = &trafficOut.Int64
 		}
 
 		if entry.ChannelID != nil {
@@ -716,7 +726,9 @@ func (s *SQLStore) GetUsageBreakdown(ctx context.Context, startTime, endTime tim
 			SUM(COALESCE(cache_read_input_tokens, 0)) AS cache_read_tokens,
 			SUM(COALESCE(cache_creation_input_tokens, 0)) AS cache_creation_tokens,
 			SUM(COALESCE(cost, 0.0)) AS total_cost,
-			SUM(COALESCE(cost, 0.0) * COALESCE(cost_multiplier, 1)) AS effective_cost
+			SUM(COALESCE(cost, 0.0) * COALESCE(cost_multiplier, 1)) AS effective_cost,
+			SUM(traffic_in) AS traffic_in,
+			SUM(traffic_out) AS traffic_out
 		FROM logs` + s.logsRangeIndexHint(logsTimeRangeIndex, filter)
 
 	qb := NewQueryBuilder(aggregateQuery).
@@ -740,7 +752,7 @@ func (s *SQLStore) GetUsageBreakdown(ctx context.Context, startTime, endTime tim
 			COALESCE(channels.name, ''), COALESCE(channels.auth_type, ''),
 			t.success, t.error,
 			t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_creation_tokens,
-			t.total_cost, t.effective_cost
+			t.total_cost, t.effective_cost, t.traffic_in, t.traffic_out
 		FROM (` + aggregate + `) t
 		LEFT JOIN channels ON channels.id = t.channel_id`
 	rows, err := s.QueryContext(ctx, query, args...)
@@ -766,6 +778,8 @@ func (s *SQLStore) GetUsageBreakdown(ctx context.Context, startTime, endTime tim
 			&row.TotalCacheCreationTokens,
 			&row.TotalCost,
 			&row.EffectiveCost,
+			&row.TrafficIn,
+			&row.TrafficOut,
 		); err != nil {
 			return nil, err
 		}

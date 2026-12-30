@@ -23834,7 +23834,7 @@ func TestProxy_ResponsesMetadataDoesNotSetClientFirstByteBeforeCommit(t *testing
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		requests := env.server.activeRequests.List()
-		if len(requests) == 1 && requests[0].BytesReceived > 0 {
+		if len(requests) == 1 && requests[0].UpstreamStatus == activeRequestStatusReceiving {
 			active = requests[0]
 			break
 		}

@@ -30,7 +30,7 @@ func WebIdentityFromContext(c *gin.Context) (WebIdentity, bool) {
 }
 
 /**
- * @brief 返回当前网页身份和令牌访问策略，供仪表盘展示与模型测试使用。
+ * @brief 返回当前网页身份、令牌访问策略和界面显示偏好，供仪表盘展示与模型测试使用。
  * @param c 已经过网页认证的会话请求。
  */
 func (s *AuthService) HandleWebSession(c *gin.Context) {
@@ -40,7 +40,7 @@ func (s *AuthService) HandleWebSession(c *gin.Context) {
 		return
 	}
 	if identity.Role == model.WebRoleAdmin {
-		RespondJSON(c, http.StatusOK, gin.H{"role": model.WebRoleAdmin})
+		RespondJSON(c, http.StatusOK, gin.H{"role": model.WebRoleAdmin, "show_traffic": !s.hideTraffic})
 		return
 	}
 
@@ -63,6 +63,7 @@ func (s *AuthService) HandleWebSession(c *gin.Context) {
 	}
 	RespondJSON(c, http.StatusOK, gin.H{
 		"show_channels":          !identity.HideChannels,
+		"show_traffic":           !s.hideTraffic,
 		"role":                   model.WebRoleAPIToken,
 		"auth_token_id":          token.ID,
 		"description":            token.Description,

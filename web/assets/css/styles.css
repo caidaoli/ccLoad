@@ -1162,7 +1162,8 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
 .overview-kpis {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Token 卡更宽，放得下两列图例 */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-4);
 }
 
@@ -1244,6 +1245,7 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
 
 .overview-spark--requests { --spark-color: var(--primary-500); }
 .overview-spark--cost { --spark-color: var(--warning-500); }
+.overview-spark--traffic { --spark-color: #8b5cf6; }
 
 .overview-spark-line {
   fill: none;
@@ -1285,39 +1287,6 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
 
 .overview-card {
   padding: var(--space-5) var(--space-6);
-}
-
-/* 流量摘要：四个数值一行，链接与失败提示占下一行 */
-.overview-traffic {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3) var(--space-4);
-  color: inherit;
-  text-decoration: none;
-}
-
-.overview-traffic-item {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.overview-traffic-item .overview-kpi-value {
-  margin-top: 0;
-  font-size: var(--text-2xl);
-}
-
-.overview-traffic-more {
-  grid-column: 1 / -1;
-  color: var(--primary-600);
-  font-size: var(--text-sm);
-}
-
-.overview-traffic-error {
-  grid-column: 1 / -1;
-  color: var(--neutral-500);
-  font-size: var(--text-sm);
 }
 
 /* Token 卡底部的构成：图例 + 压底的分段横条；图例列数按卡片宽度而非视口决定 */
@@ -1479,9 +1448,9 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
   font-weight: var(--font-semibold);
 }
 
-/* 列头与数据行共用列宽：序号 / 名称 / 请求数 / Token / 费用 */
+/* 列头与数据行共用列宽：序号 / 名称 / 请求数 / Token / 费用 / 流量 */
 .usage-rank {
-  --usage-rank-cols: 1rem minmax(0, 1fr) repeat(3, 7.25rem);
+  --usage-rank-cols: 1rem minmax(0, 1fr) repeat(4, 7.25rem);
 }
 
 .usage-rank-columns,
@@ -1624,22 +1593,44 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
   font-size: var(--text-sm);
 }
 
-/* 三列指标在半宽内放不下名称，较窄时四组改为单列 */
+/* 四列指标在半宽内放不下名称，较窄时四组改为单列 */
+@media (max-width: 1600px) {
+  body:not(.web-hide-traffic) .usage-rank-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 隐藏流量后剩三列指标，更窄时才需要改为单列 */
 @media (max-width: 1280px) {
   .usage-rank-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-/* 两列时请求、费用并排，Token 卡独占底行 */
-@media (max-width: 1024px) {
+/* 四张指标卡改为两行两列 */
+@media (max-width: 1280px) {
   .overview-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .overview-kpi--tokens {
+/* 隐藏流量后剩三张指标卡：宽屏三列；较窄时请求、费用并排，Token 卡独占底行 */
+@media (min-width: 1025px) {
+  body.web-hide-traffic .overview-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1024px) {
+  body.web-hide-traffic .overview-kpi--tokens {
     grid-column: 1 / -1;
     order: 1;
+  }
+}
+
+@media (min-width: 769px) {
+  body.web-hide-traffic .usage-rank {
+    --usage-rank-cols: 1rem minmax(0, 1fr) repeat(3, 7.25rem);
   }
 }
 
@@ -1675,15 +1666,7 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
     padding: var(--space-4);
   }
 
-  .overview-traffic {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .overview-traffic-item .overview-kpi-value {
-    font-size: var(--text-xl);
-  }
-
-  /* 三列放不下名称：数据行只显示当前排序指标，列名行仍保留三个列名用于切换 */
+  /* 四列放不下名称：数据行只显示当前排序指标，列名行仍保留四个列名用于切换 */
   .usage-rank {
     --usage-rank-cols: 1rem minmax(0, 1fr) auto;
   }
@@ -3308,14 +3291,21 @@ html[data-resolved-theme="dark"] .time-range-selector {
   padding: var(--space-2) var(--space-2);
 }
 
+/* 窄桌面放不下 13 列，继续收紧列间距 */
+@media (min-width: 769px) and (max-width: 1400px) {
+  .stats-table th,
+  .stats-table td {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+}
+
 /* 统计页筛选栏：各组按内容自然宽度排列，不等比拉伸 */
-.stats-filter-controls .filter-group,
-.traffic-filter-controls .filter-group {
+.stats-filter-controls .filter-group {
   flex: 0 1 auto;
 }
 
-.stats-filter-controls .filter-combobox-wrapper,
-.traffic-filter-controls .filter-combobox-wrapper {
+.stats-filter-controls .filter-combobox-wrapper {
   min-width: 120px;
 }
 
@@ -5545,19 +5535,14 @@ button.settings-dialog-count[aria-pressed="true"] {
   margin-left: 6px;
 }
 
-.upstream-wrap-btn.active {
-  color: #224f68;
-  border-color: #6f99ad;
-  background: rgba(111, 153, 173, 0.16);
-}
-
 .upstream-merge-btn {
   margin-left: 6px;
   margin-bottom: 4px;
 }
 
+.upstream-wrap-btn.active,
 .upstream-merge-btn.active {
-  color: var(--primary-600);
+  color: var(--primary-700);
   border-color: var(--primary-600);
   background: var(--primary-50);
 }
@@ -6284,8 +6269,15 @@ a.model-tag.model-link:hover {
 .stats-table .stats-col-cache-read,
 .stats-table .stats-col-cache-create,
 .stats-table .stats-col-cache-util,
+.stats-table .stats-col-traffic-in,
+.stats-table .stats-col-traffic-out,
 .stats-table .stats-col-cost {
   text-align: right;
+}
+
+.stats-table .stats-col-traffic-in,
+.stats-table .stats-col-traffic-out {
+  white-space: nowrap;
 }
 
 .stats-table .stats-total-row {
@@ -6527,78 +6519,6 @@ body.trend-page .chart-container {
 
 body.trend-page .chart-info {
   flex: 0 0 auto;
-}
-
-/* 流量统计页：入站/出站固定配色（明暗各自校验过色觉区分度） */
-body.traffic-page {
-  --traffic-in: #2563eb;
-  --traffic-out: #d97706;
-}
-
-html[data-resolved-theme="dark"] body.traffic-page {
-  --traffic-in: #3b82f6;
-}
-
-.traffic-swatch {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: var(--space-2);
-  border-radius: 2px;
-}
-
-.traffic-swatch--in { background: var(--traffic-in); }
-.traffic-swatch--out { background: var(--traffic-out); }
-
-.traffic-kpis {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.traffic-card {
-  padding: var(--space-5);
-}
-
-.traffic-card-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
-
-.traffic-group-toggle {
-  flex-wrap: wrap;
-}
-
-.traffic-group-toggle .hidden {
-  display: none;
-}
-
-.traffic-page .chart-container {
-  height: 280px;
-}
-
-.traffic-notice {
-  margin: var(--space-3) 0;
-  color: var(--neutral-500);
-  font-size: var(--text-sm);
-}
-
-.traffic-notice--error {
-  color: var(--error-600);
-}
-
-@media (max-width: 1024px) {
-  .traffic-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 768px) {
-  .traffic-kpis {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .trend-chart-type-toggle {
@@ -8046,6 +7966,14 @@ body:not(.web-hide-channels) .stats-table th[data-column="model"] {
     order: 25;
   }
 
+  .stats-table .stats-col-traffic-in {
+    order: 26;
+  }
+
+  .stats-table .stats-col-traffic-out {
+    order: 27;
+  }
+
   .stats-table .stats-total-row {
     background: var(--surface-bg-muted);
   }
@@ -8165,6 +8093,8 @@ body:not(.web-hide-channels) .stats-table th[data-column="model"] {
   .stats-table .stats-col-cache-read,
   .stats-table .stats-col-cache-create,
   .stats-table .stats-col-cache-util,
+  .stats-table .stats-col-traffic-in,
+  .stats-table .stats-col-traffic-out,
   .stats-table .stats-col-cost {
     display: flex !important;
     align-items: center;
@@ -8192,6 +8122,8 @@ body:not(.web-hide-channels) .stats-table th[data-column="model"] {
   .stats-table .stats-col-cache-read::before,
   .stats-table .stats-col-cache-create::before,
   .stats-table .stats-col-cache-util::before,
+  .stats-table .stats-col-traffic-in::before,
+  .stats-table .stats-col-traffic-out::before,
   .stats-table .stats-col-cost::before {
     width: auto !important;
     margin-bottom: 0 !important;
@@ -9853,6 +9785,19 @@ body.web-hide-channels th[data-column="channel_name"],
 body.web-hide-channels .filter-group--channel-name,
 body.web-hide-channels .channel-filter-container,
 body.web-hide-channels .chart-card--channel {
+  display: none !important;
+}
+
+/* 系统设置 show_traffic 关闭时，各页去掉流量信息 */
+body.web-hide-traffic .overview-kpi--traffic,
+body.web-hide-traffic .logs-col-traffic-in,
+body.web-hide-traffic .logs-col-traffic-out,
+body.web-hide-traffic .tokens-col-traffic,
+body.web-hide-traffic .stats-col-traffic-in,
+body.web-hide-traffic .stats-col-traffic-out,
+body.web-hide-traffic th[data-column="traffic_in"],
+body.web-hide-traffic th[data-column="traffic_out"],
+body.web-hide-traffic #trend-type-group [data-type="traffic"] {
   display: none !important;
 }
 

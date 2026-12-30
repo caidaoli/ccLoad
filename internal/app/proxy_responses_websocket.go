@@ -199,7 +199,6 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 			return
 		}
 		if message.messageType != websocket.TextMessage {
-			conn.countReceived(message.payload)
 			if errWrite := writeResponsesWebsocketError(conn, "unsupported_frame", "only text websocket messages are supported"); errWrite != nil {
 				return
 			}
@@ -210,12 +209,10 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 		switch eventType {
 		case responsesWebsocketRequestCreate, responsesWebsocketRequestAppend:
 			if shouldClose := func() bool {
-				turnTraffic, endTurnTraffic := s.beginTraffic(traffic.RequestInfo{
-					AuthTokenID: tokenID, Protocol: string(protocol.Codex), Source: model.LogSourceProxy,
-				})
+				turnTraffic, endTurnTraffic := s.beginTraffic()
 				defer endTurnTraffic()
 				conn.turn = turnTraffic
-				conn.countReceived(message.payload)
+				turnTraffic.AddClientIn(len(message.payload))
 				if executionSession == nil {
 					sessionID := responsesExecutionSessionID(c.Request.Header)
 					var errSession error
@@ -326,7 +323,6 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 				return
 			}
 		case responsesWebsocketRequestInterrupt:
-			conn.countReceived(message.payload)
 			// 进行中的回合已由读协程直接中断；到这里说明没有可中断的回合，
 			// 对应响应的终结事件已发出。此时回错误会被客户端算到它的下一个回合上。
 			if responsesWebsocketInterruptResponseID(message.payload) == "" {
@@ -335,7 +331,6 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 				}
 			}
 		default:
-			conn.countReceived(message.payload)
 			if errWrite := writeResponsesWebsocketError(conn, "unsupported_event", "unsupported websocket request type"); errWrite != nil {
 				return
 			}
@@ -348,17 +343,7 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
  */
 type responsesWebsocketDownstream struct {
 	*websocket.Conn                  ///< 已升级的下游连接。
-	turn            *traffic.Request ///< 最近回合的请求句柄，回合外的消息也归它；首个回合前为 nil。
-}
-
-/**
- * @brief 把客户端消息计入最近回合。
- * @param payload 客户端消息载荷。
- */
-func (d *responsesWebsocketDownstream) countReceived(payload []byte) {
-	if d.turn != nil {
-		d.turn.AddClientIn(len(payload))
-	}
+	turn            *traffic.Request ///< 最近回合的请求句柄，计量发给客户端的消息；首个回合前为 nil。
 }
 
 type responsesWebsocketInboundMessage struct {
@@ -766,7 +751,6 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return responsesWebsocketTurnResult{}, errors.New("missing model in normalized websocket request")
 	}
 	clientModel := model.RoutingModelName(requestedModel)
-	conn.turn.SetModel(clientModel)
 	// 原始帧可省略 model，归一化会继承上一轮带后缀的模型名；
 	// 仅非 auto 后缀跳过判断，请求体中本轮或继承的等级都允许自动改写。
 	reasoningModel := requestedModel
@@ -890,8 +874,8 @@ func (s *Server) executeResponsesWebsocketTurn(
 	}
 	ctx = withReasoningRequest(ctx, reqCtx)
 	reqCtx.observer = &ForwardObserver{
-		OnBytesRead: func(n int64) {
-			s.activeRequests.AddBytes(reqCtx.activeReqID, n)
+		OnBytesRead: func() {
+			s.activeRequests.MarkReceiving(reqCtx.activeReqID)
 		},
 		OnFirstByteRead: func(firstByteTime time.Duration) {
 			s.activeRequests.SetClientFirstByteTime(reqCtx.activeReqID, firstByteTime)

@@ -123,29 +123,6 @@
               `, 'filter-control--compact')}`,
         groupClass
       ),
-      trafficChannel: buildFilterGroup(
-        `${buildFilterLabel('f_channel_id', 'stats.channelName', '渠道名')}
-        ${buildSelect('f_channel_id', '', 'filter-control--channel-name')}`,
-        joinClasses(groupClass, 'filter-group--channel-name')
-      ),
-      trafficModelView: buildFilterGroup(
-        `${buildFilterLabel('f_model_view', 'traffic.modelView', '模型类型')}
-        ${buildSelect('f_model_view', `
-                <option value="request" data-i18n="traffic.requestModel">请求模型</option>
-                <option value="forward" data-i18n="traffic.forwardModel">转发模型</option>
-              `, 'filter-control--compact')}`,
-        groupClass
-      ),
-      trafficModel: buildFilterGroup(
-        `${buildFilterLabel('f_model', 'common.model', '模型')}
-        ${buildSelect('f_model', '', 'filter-control--wide')}`,
-        joinClasses(groupClass, 'filter-group--model')
-      ),
-      trafficSource: buildFilterGroup(
-        `${buildFilterLabel('f_source', 'logs.logSource', '来源')}
-        ${buildSelect('f_source', '', 'filter-control--compact')}`,
-        groupClass
-      ),
       hideZeroSuccess,
       filterButton,
       logsSummary: `<div class="logs-filter-summary-row"><div class="${joinClasses('filter-actions', 'filter-actions--page', config.actionsClass)}">
@@ -184,13 +161,6 @@
       groupClass: '',
       actionsClass: '',
       items: ['timeRange', 'clientProtocol', 'channelNameCombobox', 'modelCombobox', 'authToken', 'filterButton']
-    },
-    traffic: {
-      barClass: 'filter-bar mt-2',
-      controlsClass: 'filter-controls traffic-filter-controls',
-      groupClass: '',
-      actionsClass: '',
-      items: ['timeRange', 'clientProtocol', 'trafficChannel', 'trafficModelView', 'trafficModel', 'authToken', 'trafficSource', 'filterButton']
     }
   };
 

@@ -382,6 +382,15 @@ func (s *Server) respondSummary(c *gin.Context, logFilter *model.LogFilter, publ
 		"by_auth_type":       summary.byAuthType,
 	}
 	if public {
+		// 流量只对已登录会话提供
+		for key, entry := range summary.byClientProtocol {
+			entry.TrafficIn, entry.TrafficOut = nil, nil
+			summary.byClientProtocol[key] = entry
+		}
+		for key, entry := range summary.byAuthType {
+			entry.TrafficIn, entry.TrafficOut = nil, nil
+			summary.byAuthType[key] = entry
+		}
 		// 计算时间跨度（秒），用于前端计算RPM和QPS
 		durationSeconds := endTime.Sub(startTime).Seconds()
 		if durationSeconds < 1 {

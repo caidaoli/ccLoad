@@ -66,6 +66,9 @@ type AuthToken struct {
 	AvgRPM    float64 `json:"avg_rpm,omitempty"`    // 平均RPM
 	RecentRPM float64 `json:"recent_rpm,omitempty"` // 最近一分钟RPM
 
+	TrafficIn  *int64 `json:"traffic_in,omitempty"`  ///< 所选时间范围的接收字节，口径同 StatsEntry.TrafficIn；累计统计不含流量，为 nil
+	TrafficOut *int64 `json:"traffic_out,omitempty"` ///< 所选时间范围的发送字节，nil 含义同 TrafficIn
+
 	// 模型限制（2026-01新增）
 	AllowedModels        []string `json:"allowed_models,omitempty"`         ///< 模型限制列表，空表示无限制。
 	ModelRestrictionMode string   `json:"model_restriction_mode,omitempty"` ///< allow 为白名单，deny 为黑名单。
@@ -288,6 +291,8 @@ type AuthTokenRangeStats struct {
 	DurationCount        int64   `json:"duration_count"`         // 耗时样本数
 	SpeedOutputTokens    int64   `json:"speed_output_tokens"`    // 输出速度分子：有输出的成功请求的输出Token
 	SpeedDurationSeconds float64 `json:"speed_duration_seconds"` // 输出速度分母：同批请求的生成耗时(秒)
+	TrafficIn            *int64  `json:"traffic_in,omitempty"`   ///< 接收字节，口径同 StatsEntry.TrafficIn；nil 表示没有计量过的日志
+	TrafficOut           *int64  `json:"traffic_out,omitempty"`  ///< 发送字节，口径同 StatsEntry.TrafficOut；nil 含义同 TrafficIn
 	// RPM统计（2025-12新增）
 	PeakRPM   float64 `json:"peak_rpm"`   // 峰值RPM（每分钟最大请求数）
 	AvgRPM    float64 `json:"avg_rpm"`    // 平均RPM
@@ -479,6 +484,8 @@ type authTokenJSON struct {
 	PeakRPM                  float64   `json:"peak_rpm,omitempty"`
 	AvgRPM                   float64   `json:"avg_rpm,omitempty"`
 	RecentRPM                float64   `json:"recent_rpm,omitempty"`
+	TrafficIn                *int64    `json:"traffic_in,omitempty"`     ///< 接收字节，缺省表示范围内没有计量过的日志。
+	TrafficOut               *int64    `json:"traffic_out,omitempty"`    ///< 发送字节，缺省含义同 TrafficIn。
 	AllowedModels            []string  `json:"allowed_models,omitempty"` ///< 令牌模型限制列表。
 	ModelRestrictionMode     string    `json:"model_restriction_mode"`   ///< 限制列表的模式，始终返回 allow 或 deny。
 	AllowedChannelIDs        []int64   `json:"allowed_channel_ids,omitempty"`
@@ -535,6 +542,8 @@ func (t AuthToken) MarshalJSON() ([]byte, error) {
 		PeakRPM:                  t.PeakRPM,
 		AvgRPM:                   t.AvgRPM,
 		RecentRPM:                t.RecentRPM,
+		TrafficIn:                t.TrafficIn,
+		TrafficOut:               t.TrafficOut,
 		AllowedModels:            t.AllowedModels,
 		ModelRestrictionMode:     modelRestrictionMode,
 		AllowedChannelIDs:        t.AllowedChannelIDs,

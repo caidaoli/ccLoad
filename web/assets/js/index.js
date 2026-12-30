@@ -18,7 +18,7 @@
 
     const SPARK_MAX_POINTS = 96;
     const USAGE_RANK_LIMIT = 5;
-    const USAGE_METRICS = ['requests', 'tokens', 'cost'];
+    let usageMetrics = ['requests', 'tokens', 'cost', 'traffic'];
 
     // 时间范围同步到 URL（range/start_time/end_time）与 localStorage，刷新/分享后保持一致
     const INDEX_FILTER_KEY = 'index.filters';
@@ -170,22 +170,32 @@
       const points = Array.isArray(metrics) ? metrics : [];
       const chunk = Math.max(1, Math.ceil(points.length / SPARK_MAX_POINTS));
       const bucketMs = toNumber(bucketMinutes) * 60 * 1000;
-      const series = { requests: [], errors: [], cost: [], starts: [], ends: [] };
+      const series = { requests: [], errors: [], cost: [], traffic: [], trafficTotals: null, starts: [], ends: [] };
       for (let start = 0; start < points.length; start += chunk) {
         const group = points.slice(start, start + chunk);
         let requests = 0;
         let errors = 0;
         let cost = 0;
+        let traffic = 0;
         for (const point of group) {
           if (!point) continue;
           requests += toNumber(point.success) + toNumber(point.error);
           errors += toNumber(point.error);
           cost += effectiveCostOf(point);
+          // 没有计量过的日志时后端不下发流量字段
+          if (point.traffic_in === undefined && point.traffic_out === undefined) continue;
+          const trafficIn = toNumber(point.traffic_in);
+          const trafficOut = toNumber(point.traffic_out);
+          traffic += trafficIn + trafficOut;
+          series.trafficTotals ??= { in: 0, out: 0 };
+          series.trafficTotals.in += trafficIn;
+          series.trafficTotals.out += trafficOut;
         }
         const startMs = Date.parse(group[0] && group[0].ts);
         series.requests.push(requests);
         series.errors.push(errors);
         series.cost.push(cost);
+        series.traffic.push(traffic);
         series.starts.push(Number.isFinite(startMs) ? startMs : null);
         series.ends.push(Number.isFinite(startMs) && bucketMs > 0 ? startMs + group.length * bucketMs : null);
       }
@@ -247,6 +257,20 @@
       hideSparkTooltip();
       renderSparkline('overview-requests-spark', series && series.requests);
       renderSparkline('overview-cost-spark', series && series.cost);
+      renderSparkline('overview-traffic-spark', series && series.traffic);
+      renderOverviewTraffic();
+    }
+
+    // 流量合计与迷你趋势取自同一份分桶数据；范围内没有计量过的日志时显示 "--"
+    function renderOverviewTraffic() {
+      const totals = sparkSeries && sparkSeries.trafficTotals;
+      const part = (key, fallback, bytes) => `${overviewText(key, fallback)}\u00a0${window.formatTrafficBytes(bytes)}`;
+      document.getElementById('overview-traffic').textContent = totals
+        ? window.formatTrafficBytes(totals.in + totals.out)
+        : '--';
+      document.getElementById('overview-traffic-detail').textContent = totals
+        ? `${part('common.trafficIn', '接收', totals.in)} · ${part('common.trafficOut', '发送', totals.out)}`
+        : '';
     }
 
     function hideSparkTooltip() {
@@ -298,6 +322,7 @@
         : '';
       const value = values[index];
       if (metric === 'cost') valueElement.textContent = formatCost(value);
+      else if (metric === 'traffic') valueElement.textContent = window.formatTrafficBytes(value);
       else if (failedCount > 0) {
         const failed = overviewText('index.overview.failedCount', `${failedCount}\u00a0失败`, { count: formatNumber(failedCount) });
         const rate = failedCount / value;
@@ -444,13 +469,17 @@
     }
 
     function summaryUsageRow(row, label, stat) {
+      // 接收、发送同时有值或同时缺失；缺失表示没有计量过的日志
+      const metered = stat && stat.traffic_in != null;
       return {
         ...row,
         label,
         requests: toNumber(stat && stat.total_requests),
         tokens: toNumber(stat && stat.total_input_tokens) + toNumber(stat && stat.total_output_tokens)
           + toNumber(stat && stat.total_cache_read_tokens) + toNumber(stat && stat.total_cache_creation_tokens),
-        cost: effectiveCostOf(stat)
+        cost: effectiveCostOf(stat),
+        traffic: metered ? stat.traffic_in + stat.traffic_out : 0,
+        trafficParts: metered ? { in: stat.traffic_in, out: stat.traffic_out } : null
       };
     }
 
@@ -486,11 +515,11 @@
       return `/web/logs.html?${params.toString()}`;
     }
 
-    // 三项指标各取前 N 名的并集，按排序指标降序；占比以该维度全部行之和为分母
+    // 各项指标各取前 N 名的并集，按排序指标降序；占比以该维度全部行之和为分母
     function rankUsageRows(rows, sortMetric, limit = USAGE_RANK_LIMIT) {
       const picked = new Set();
       const totals = {};
-      for (const metric of USAGE_METRICS) {
+      for (const metric of usageMetrics) {
         totals[metric] = rows.reduce((sum, row) => sum + row[metric], 0);
         rows
           .filter(row => row[metric] > 0)
@@ -502,12 +531,30 @@
         .sort((left, right) => right[sortMetric] - left[sortMetric])
         .map(row => ({
           ...row,
-          shares: Object.fromEntries(USAGE_METRICS.map(metric => [metric, row[metric] > 0 ? row[metric] / totals[metric] : 0]))
+          shares: Object.fromEntries(usageMetrics.map(metric => [metric, row[metric] > 0 ? row[metric] / totals[metric] : 0]))
         }));
+    }
+
+    /**
+     * @brief 流量单元格：显示“接收/发送”两个紧凑数值（如 84.6M/86.6M），含义与完整单位放在悬停提示里
+     * @param {{in: number, out: number}} parts 接收与发送字节数；0 表示已计量但没有字节
+     * @param {string} active 当前排序列的附加类名，非当前列为空串
+     * @return {string} 单元格 HTML
+     */
+    function usageTrafficCellHtml(parts, active) {
+      const compact = bytes => window.formatTrafficBytes(bytes).replace(/ (.)B$/, '$1');
+      const hint = (key, fallback, titleKey, titleFallback, bytes) =>
+        `${overviewText(key, fallback)} ${window.formatTrafficBytes(bytes)} · ${overviewText(titleKey, titleFallback)}`;
+      const title = [
+        hint('common.trafficIn', '接收', 'stats.trafficInTitle', '客户端与上游两侧收到的数据量之和', parts.in),
+        hint('common.trafficOut', '发送', 'stats.trafficOutTitle', '向客户端与上游两侧发出的数据量之和', parts.out)
+      ].join('\n');
+      return `<span class="usage-rank-metric${active}" title="${escapeHtml(title)}"><span class="usage-rank-value">${escapeHtml(`${compact(parts.in)}/${compact(parts.out)}`)}</span></span>`;
     }
 
     function usageMetricCellHtml(row, metric) {
       const active = metric === usageRankMetric ? ' is-active' : '';
+      if (metric === 'traffic' && row.trafficParts) return usageTrafficCellHtml(row.trafficParts, active);
       if (!(row[metric] > 0)) return `<span class="usage-rank-metric${active}"><span class="usage-rank-value">—</span></span>`;
       const value = metric === 'cost' ? formatCost(row[metric]) : formatNumber(row[metric]);
       return `<span class="usage-rank-metric${active}"><span class="usage-rank-value">${escapeHtml(value)}</span><span class="usage-rank-share">${formatPercent(row.shares[metric])}</span></span>`;
@@ -515,7 +562,7 @@
 
     // 列名即排序按钮
     function usageRankColumnsHtml() {
-      const buttons = USAGE_METRICS.map(metric => {
+      const buttons = usageMetrics.map(metric => {
         const active = metric === usageRankMetric;
         return `<button type="button" class="usage-rank-sort${active ? ' is-active' : ''}" data-metric="${metric}" aria-pressed="${active}">${escapeHtml(overviewText(`index.rank.${metric}`, metric))}<span class="usage-rank-sort-indicator" aria-hidden="true"></span></button>`;
       }).join('');
@@ -535,7 +582,7 @@
         const style = `--usage-share:${(row.shares[usageRankMetric] * 100).toFixed(1)}%;`;
         const cells = `<span class="usage-rank-index">${index + 1}</span>
           <span class="usage-rank-name" title="${escapeHtml(row.label)}">${iconOf(row)}<span class="usage-rank-label">${escapeHtml(row.label)}</span></span>
-          ${USAGE_METRICS.map(metric => usageMetricCellHtml(row, metric)).join('')}`;
+          ${usageMetrics.map(metric => usageMetricCellHtml(row, metric)).join('')}`;
         const href = buildUsageLogsHref(statsDateRangeQuery, row.logsFilter);
         return href
           ? `<li><a class="usage-rank-item usage-rank-link" href="${escapeHtml(href)}" style="${style}">${cells}</a></li>`
@@ -870,39 +917,15 @@
       });
     }
 
-    /**
-     * @brief 刷新首页流量摘要
-     * @note 接口失败时数值回到「—」并显示提示，不把过期速率当作当前值；不抛出错误
-     */
-    async function loadTrafficSummary() {
-      let values = ['—', '—', '—', '—'];
-      let failed = false;
-      try {
-        const { today, rate } = await window.fetchDataWithAuth('/dashboard/traffic/realtime');
-        values = [
-          window.formatTrafficBytes(window.trafficInBytes(today)),
-          window.formatTrafficBytes(window.trafficOutBytes(today)),
-          window.formatTrafficRate(rate.in),
-          window.formatTrafficRate(rate.out)
-        ];
-      } catch (error) {
-        console.error('Failed to load traffic summary:', error);
-        failed = true;
-      }
-      ['today-in', 'today-out', 'rate-in', 'rate-out'].forEach((name, index) => {
-        document.getElementById(`overview-traffic-${name}`).textContent = values[index];
-      });
-      document.getElementById('overview-traffic-error').hidden = !failed;
-    }
-
     if (typeof module !== 'undefined' && module.exports) {
-      module.exports = { buildOverviewTotals, buildSparkSeries, buildSummaryUsageRows, buildUsageLogsHref, rankUsageRows, resolveIndexTimeRange, loadTrafficSummary };
+      module.exports = { buildOverviewTotals, buildSparkSeries, buildSummaryUsageRows, buildUsageLogsHref, rankUsageRows, resolveIndexTimeRange };
     }
 
     // 页面初始化
     if (typeof window !== 'undefined') window.initPageBootstrap({
       topbarKey: 'index',
       run: () => {
+      if (window.shouldHideTraffic()) usageMetrics = usageMetrics.filter(metric => metric !== 'traffic');
       restoreIndexTimeRange();
       window.bindTimeRangeSelector({
         containerId: 'index-time-range',
@@ -923,11 +946,11 @@
 
       // 摘要（含排行）与服务健康检测共用同一日期范围快照。
       loadDashboard();
-      window.startTrafficPolling(loadTrafficSummary, document);
 
       if (window.i18n && typeof window.i18n.onLocaleChange === 'function') {
         window.i18n.onLocaleChange(() => {
           updateStatsDisplay();
+          renderOverviewTraffic();
           if (serviceHealthModel) renderServiceHealth(serviceHealthModel);
           if (dashboardUpdatedAt) renderUpdatedAt();
         });

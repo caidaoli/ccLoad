@@ -10,8 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"ccLoad/internal/model"
 )
 
 /**
@@ -96,9 +94,8 @@ func TestTransportCountsCompressedResponse(t *testing.T) {
 		{name: "head request", method: http.MethodHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec, _ := newTestRecorder()
-			req := rec.NewRequest(RequestInfo{})
-			attempt := req.Attempt(1, "alpha", "m")
+			req := &Request{}
+			attempt := req.Attempt()
 			client := &http.Client{Transport: NewTransport(&http.Transport{DisableCompression: tc.disableCompression}, tc.disableCompression)}
 			var body io.Reader
 			if tc.method == http.MethodPost {
@@ -128,9 +125,8 @@ func TestTransportCountsCompressedResponse(t *testing.T) {
 			if tc.method == http.MethodPost {
 				wantOut = len("request body")
 			}
-			want := model.TrafficBytes{UpstreamIn: int64(tc.wantIn), UpstreamOut: int64(wantOut)}
-			if total := finish(rec, req); total != want {
-				t.Fatalf("bytes = %+v, want %+v", total, want)
+			if entry := finish(req); *entry.TrafficIn != int64(tc.wantIn) || *entry.TrafficOut != int64(wantOut) {
+				t.Fatalf("upstream in = %d, out = %d, want %d and %d", *entry.TrafficIn, *entry.TrafficOut, tc.wantIn, wantOut)
 			}
 		})
 	}
@@ -152,10 +148,9 @@ func TestTransportCountsRedirectedBodyEveryTime(t *testing.T) {
 	}))
 	defer server.Close()
 
-	rec, _ := newTestRecorder()
-	req := rec.NewRequest(RequestInfo{})
+	req := &Request{}
 	client := &http.Client{Transport: NewTransport(&http.Transport{}, false)}
-	httpReq, err := http.NewRequestWithContext(WithAttempt(context.Background(), req.Attempt(1, "alpha", "m")),
+	httpReq, err := http.NewRequestWithContext(WithAttempt(context.Background(), req.Attempt()),
 		http.MethodPost, server.URL+"/start", strings.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +160,7 @@ func TestTransportCountsRedirectedBodyEveryTime(t *testing.T) {
 	if received != 2*len(payload) {
 		t.Fatalf("server received %d bytes", received)
 	}
-	if got := finish(rec, req).UpstreamOut; got != 2*int64(len(payload)) {
+	if got := *finish(req).TrafficOut; got != 2*int64(len(payload)) {
 		t.Fatalf("upstream out = %d, want %d", got, 2*len(payload))
 	}
 }
@@ -175,8 +170,7 @@ func TestTransportCountsRedirectedBodyEveryTime(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestTransportCountsReplayedBody(t *testing.T) {
-	rec, _ := newTestRecorder()
-	req := rec.NewRequest(RequestInfo{})
+	req := &Request{}
 	replaying := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		body, err := r.GetBody()
@@ -186,14 +180,14 @@ func TestTransportCountsReplayedBody(t *testing.T) {
 		_, _ = io.Copy(io.Discard, body)
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 	})
-	httpReq, err := http.NewRequestWithContext(WithAttempt(context.Background(), req.Attempt(1, "alpha", "m")),
+	httpReq, err := http.NewRequestWithContext(WithAttempt(context.Background(), req.Attempt()),
 		http.MethodPost, "https://upstream.invalid", strings.NewReader("12345"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	do(t, &http.Client{Transport: NewTransport(replaying, false)}, httpReq)
 
-	if got := finish(rec, req).UpstreamOut; got != 10 {
+	if got := *finish(req).TrafficOut; got != 10 {
 		t.Fatalf("upstream out = %d, want 10", got)
 	}
 }
@@ -203,14 +197,13 @@ func TestTransportCountsReplayedBody(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestTransportPassesThroughWithoutAttempt(t *testing.T) {
-	rec, _ := newTestRecorder()
 	original := io.NopCloser(strings.NewReader("response"))
 	var seen *http.Request
 	next := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		seen = r
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: original}, nil
 	})
-	ctx := WithRequest(context.Background(), rec.NewRequest(RequestInfo{}))
+	ctx := WithRequest(context.Background(), &Request{})
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.invalid", strings.NewReader("x"))
 	if err != nil {
 		t.Fatal(err)
@@ -267,13 +260,12 @@ func TestTransportForwardsConnectionRetirement(t *testing.T) {
  * @param t 测试上下文。
  */
 func TestCountReads(t *testing.T) {
-	rec, _ := newTestRecorder()
-	req := rec.NewRequest(RequestInfo{})
+	req := &Request{}
 	body := CountReads(io.NopCloser(strings.NewReader("hello")), req.AddClientIn)
 	if got, err := io.ReadAll(body); err != nil || string(got) != "hello" {
 		t.Fatalf("read %q, %v", got, err)
 	}
-	if got := finish(rec, req); got != (model.TrafficBytes{ClientIn: 5}) {
-		t.Fatalf("client bytes = %+v", got)
+	if entry := finish(req); *entry.TrafficIn != 5 || *entry.TrafficOut != 0 {
+		t.Fatalf("client in = %d, out = %d, want 5 and 0", *entry.TrafficIn, *entry.TrafficOut)
 	}
 }

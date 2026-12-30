@@ -117,12 +117,6 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 		schema.DefineWebSessionsTable,
 		schema.DefineLogsTable,
 		schema.DefineDebugLogsTable,
-		schema.DefineTrafficMinutesTable,
-		schema.DefineTrafficMinutePeaksTable,
-		schema.DefineTrafficDaysTable,
-		schema.DefineTrafficDayPeaksTable,
-		schema.DefineTrafficEntityNamesTable,
-		schema.DefineTrafficCollectionTable,
 	}
 
 	// 一次性预查全库索引，避免每张表单独 SELECT 网络往返
@@ -654,6 +648,7 @@ func initDefaultSettings(ctx context.Context, db *sql.DB, dialect Dialect) error
 		{"auto_update_interval_hours", "12", "int", "非容器部署的版本检查间隔（整数小时；0=关闭检查；启用时最低1小时）", "12"},
 		{"auto_update_channel", "stable", "string", "非容器部署的版本检查和自动更新渠道（stable=稳定版，preview=稳定版和测试版）", "stable"},
 		{"log_channel_click_action", "edit", "string", "日志页点击渠道名后的操作", "edit"},
+		{config.ShowTrafficSettingKey, "true", "bool", "页面显示流量信息（关闭后只隐藏，不影响计量；保存后重启生效）", "true"},
 		{"channel_stats_range", "today", "string", "渠道管理页费用统计时间范围（today/yesterday/day_before_yesterday/this_week/last_week/this_month/last_month）", "today"},
 		// 健康度排序配置
 		{"enable_health_score", "false", "bool", "启用基于健康度的渠道动态排序", "false"},

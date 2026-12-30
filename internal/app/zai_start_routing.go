@@ -138,6 +138,7 @@ func (s *Server) runProxyAttemptLoopWithFailureBoundary(ctx context.Context, can
 				StartTime: queueStarted, Model: reqCtx.originalModel, ClientIP: reqCtx.clientIP,
 				Streaming: reqCtx.isStreaming, ChannelID: waiting.cfg.ID, ChannelName: waiting.cfg.Name,
 				ClientProtocol: string(reqCtx.clientProtocol), TokenID: reqCtx.tokenID, Abort: cancelWait,
+				Traffic: reqCtx.trafficRequest,
 			})
 		}
 		timedOut := false

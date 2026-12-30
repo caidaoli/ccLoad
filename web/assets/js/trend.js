@@ -3,7 +3,7 @@
 
     window.trendData = null;
     window.currentRange = 'today'; // 默认"本日"
-    const DEFAULT_TREND_TYPE = 'count'; // count/rpm/first_byte/duration/tokens/cost
+    const DEFAULT_TREND_TYPE = 'count'; // count/rpm/first_byte/duration/tokens/cost/traffic
     window.currentTrendType = DEFAULT_TREND_TYPE;
     window.currentTrendChartType = 'line'; // 默认使用折线图，可切换为柱状图
     window.currentModel = ''; // 当前模型筛选（空字符串表示全部模型）
@@ -599,6 +599,27 @@
             return cost || 0;
           })
         });
+      } else if (trendType === 'traffic') {
+        // 流量趋势：接收、发送两条线；没有请求的时段为 0，有请求但都未计量的时段留空
+        [
+          ['common.trafficIn', 'traffic_in', '#3b82f6'],
+          ['common.trafficOut', 'traffic_out', '#10b981']
+        ].forEach(([nameKey, field, color]) => {
+          series.push({
+            name: t(nameKey),
+            type: 'line',
+            smooth: 0.25,
+            symbol: 'circle',
+            symbolSize: 4,
+            showSymbol: false,
+            sampling: 'lttb',
+            connectNulls: false,
+            emphasis: { focus: 'series', showSymbol: true },
+            itemStyle: { color },
+            lineStyle: { width: 2, color, cap: 'round', join: 'round' },
+            data: window.trendData.map(point => point[field] ?? ((point.success || point.error) ? null : 0))
+          });
+        });
       } else if (trendType === 'rpm') {
         // RPM趋势：每分钟请求数 = (success + error) / bucketMin
         const bucketMin = window.currentHours ? computeBucketMin(window.currentHours) : 5;
@@ -810,6 +831,27 @@
               data: costData
             });
           }
+        } else if (trendType === 'traffic') {
+          // 流量趋势：渠道接收实线、发送虚线
+          [
+            ['trend.channelTrafficIn', 'traffic_in', 'solid'],
+            ['trend.channelTrafficOut', 'traffic_out', 'dashed']
+          ].forEach(([nameKey, field, lineType]) => {
+            const data = trendData.map(point => point.channels?.[channelName]?.[field] ?? null);
+            if (!data.some(value => value > 0)) return;
+            series.push({
+              name: t(nameKey, { channel: channelName }),
+              type: 'line',
+              smooth: 0.25,
+              symbol: 'none',
+              sampling: 'lttb',
+              connectNulls: false,
+              emphasis: { focus: 'series' },
+              itemStyle: { color: color },
+              lineStyle: { width: 1.5, color: color, type: lineType, cap: 'round', join: 'round' },
+              data
+            });
+          });
         } else if (trendType === 'rpm') {
           // RPM趋势：渠道每分钟请求数
           const bucketMin = window.currentHours ? computeBucketMin(window.currentHours) : 5;
@@ -912,6 +954,8 @@
                 formattedValue = value.toFixed(1) + 's';
               } else if (window.currentTrendType === 'cost') {
                 formattedValue = window.formatCost(value);
+              } else if (window.currentTrendType === 'traffic') {
+                formattedValue = window.formatTrafficBytes(value);
               } else if (window.currentTrendType === 'tokens') {
                 formattedValue = window.formatNumber(value);
               } else if (window.currentTrendType === 'rpm') {
@@ -1008,6 +1052,8 @@
                 return value.toFixed(1) + 's';
               } else if (trendType === 'cost') {
                 return window.formatCost(value);
+              } else if (trendType === 'traffic') {
+                return window.formatTrafficBytes(value);
               } else if (trendType === 'tokens') {
                 return window.formatNumber(value);
               } else if (trendType === 'rpm') {
@@ -1778,7 +1824,8 @@ function shouldShowZoom(points, hours, trendType) {
 
         // 恢复趋势类型
         window.currentTrendType = DEFAULT_TREND_TYPE;
-        if (['count', 'rpm', 'first_byte', 'duration', 'tokens', 'cost'].includes(restoredFilters.trendType)) {
+        if (['count', 'rpm', 'first_byte', 'duration', 'tokens', 'cost', 'traffic'].includes(restoredFilters.trendType)
+          && !(restoredFilters.trendType === 'traffic' && window.shouldHideTraffic())) {
           window.currentTrendType = restoredFilters.trendType;
         }
 

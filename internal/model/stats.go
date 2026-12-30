@@ -18,6 +18,8 @@ type MetricPoint struct {
 	OutputTokens            int64                    `json:"output_tokens,omitempty"`               // 输出Token
 	CacheReadTokens         int64                    `json:"cache_read_tokens,omitempty"`           // 缓存读取Token
 	CacheCreationTokens     int64                    `json:"cache_creation_tokens,omitempty"`       // 缓存创建Token
+	TrafficIn               *int64                   `json:"traffic_in,omitempty"`                  ///< 接收业务数据字节，口径同 StatsEntry.TrafficIn；nil 表示该桶没有计量过的日志
+	TrafficOut              *int64                   `json:"traffic_out,omitempty"`                 ///< 发送业务数据字节，口径同 StatsEntry.TrafficOut；nil 含义同 TrafficIn
 	Channels                map[string]ChannelMetric `json:"channels,omitempty"`
 }
 
@@ -33,6 +35,8 @@ type ChannelMetric struct {
 	OutputTokens            int64    `json:"output_tokens,omitempty"`               // 输出Token
 	CacheReadTokens         int64    `json:"cache_read_tokens,omitempty"`           // 缓存读取Token
 	CacheCreationTokens     int64    `json:"cache_creation_tokens,omitempty"`       // 缓存创建Token
+	TrafficIn               *int64   `json:"traffic_in,omitempty"`                  ///< 接收业务数据字节，口径与 nil 含义同 MetricPoint.TrafficIn
+	TrafficOut              *int64   `json:"traffic_out,omitempty"`                 ///< 发送业务数据字节，口径与 nil 含义同 MetricPoint.TrafficOut
 }
 
 // HealthPoint 健康状态数据点（用于健康状态指示器）
@@ -91,12 +95,30 @@ type StatsEntry struct {
 	TotalCacheCreationInputTokens *int64   `json:"total_cache_creation_input_tokens,omitempty"` // 总缓存创建Token
 	TotalCost                     *float64 `json:"total_cost,omitempty"`                        // 标准成本（美元）
 	EffectiveCost                 *float64 `json:"effective_cost,omitempty"`                    // 倍率后成本（美元）
+	TrafficIn                     *int64   `json:"traffic_in,omitempty"`                        ///< 接收业务数据字节：客户端 → ccLoad 与上游 → ccLoad 之和；nil 表示范围内没有计量过的日志
+	TrafficOut                    *int64   `json:"traffic_out,omitempty"`                       ///< 发送业务数据字节：ccLoad → 客户端与 ccLoad → 上游之和；nil 含义同 TrafficIn
 
 	// 健康状态时间线（2025-12新增）
 	HealthTimeline []HealthPoint `json:"health_timeline,omitempty"` // 固定24个时间点的健康状态
 }
 
-// UsageTotals 首页各汇总维度共用的请求、Token 与费用累计（不含 499）。
+/**
+ * @brief 累加可能未计量的字节数
+ * @param total 累计值；首次遇到已计量的值前保持 nil
+ * @param value 单行合计；nil 表示该行没有计量过的日志，不参与累加
+ * @note 首次累加时新建累计值，不与 value 共享指针
+ */
+func AddMetered(total **int64, value *int64) {
+	if value == nil {
+		return
+	}
+	if *total == nil {
+		*total = new(int64)
+	}
+	**total += *value
+}
+
+// UsageTotals 首页各汇总维度共用的请求、Token、费用与流量累计；请求数不含 499。
 type UsageTotals struct {
 	TotalRequests            int     `json:"total_requests"`
 	SuccessRequests          int     `json:"success_requests"`
@@ -107,6 +129,8 @@ type UsageTotals struct {
 	TotalCacheCreationTokens int64   `json:"total_cache_creation_tokens,omitempty"`
 	TotalCost                float64 `json:"total_cost,omitempty"`
 	EffectiveCost            float64 `json:"effective_cost"`
+	TrafficIn                *int64  `json:"traffic_in,omitempty"`  ///< 接收业务数据字节，口径同 StatsEntry.TrafficIn；nil 表示没有计量过的日志
+	TrafficOut               *int64  `json:"traffic_out,omitempty"` ///< 发送业务数据字节，口径同 StatsEntry.TrafficOut；nil 含义同 TrafficIn
 }
 
 // Add 累加另一组用量。
@@ -120,6 +144,8 @@ func (u *UsageTotals) Add(other UsageTotals) {
 	u.TotalCacheCreationTokens += other.TotalCacheCreationTokens
 	u.TotalCost += other.TotalCost
 	u.EffectiveCost += other.EffectiveCost
+	AddMetered(&u.TrafficIn, other.TrafficIn)
+	AddMetered(&u.TrafficOut, other.TrafficOut)
 }
 
 // UsageBreakdownRow 按入口协议×渠道×模型聚合的用量；首页摘要据此派生各维度汇总。

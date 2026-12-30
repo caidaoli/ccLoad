@@ -127,7 +127,7 @@ storage/
 ├── schema/      # Table definitions (DefineXxxTable) and the SQLite/MySQL/PostgreSQL schema builder
 ├── sql/         # Shared SQL implementation for all three databases: channel config, API keys,
 │                # cooldowns, URL states, logs, debug logs, metrics, auth tokens and their stats,
-│                # Web sessions, system settings, OAuth quota cost, proxy traffic, transactions, replica writes
+│                # Web sessions, system settings, OAuth quota cost, transactions, replica writes
 └── sqlite/      # SQLite-specific tests only
 ```
 
@@ -146,7 +146,6 @@ storage/
 - `logs` - Request logs (with base_url upstream URL tracking)
 - `debug_logs` - Debug logs (upstream request/response raw data, independent cleanup policy)
 - `auth_tokens` - Auth tokens (with cost limits, model/channel restrictions, concurrency limits, first byte time tracking)
-- `traffic_*` - Proxy traffic aggregates (minute and daily amounts and peaks, entity names, collection start), retained independently of logs
 - `web_sessions` - Role-aware Web sessions bound to an optional API token
 - `system_settings` - System config (database-backed, applied after automatic restart)
 

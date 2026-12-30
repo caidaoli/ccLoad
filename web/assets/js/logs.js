@@ -51,12 +51,14 @@ const LOG_COLUMNS = [
   { key: 'cacheWrite',  cls: 'logs-col-cache-write', i18n: 'logs.colCacheWrite' },
   { key: 'cacheUtil',   cls: 'logs-col-cache-util',  i18n: 'logs.colCacheUtil' },
   { key: 'cost',        cls: 'logs-col-cost',        i18n: 'logs.colCost' },
+  { key: 'trafficIn',   cls: 'logs-col-traffic-in',  i18n: 'common.trafficIn' },
+  { key: 'trafficOut',  cls: 'logs-col-traffic-out', i18n: 'common.trafficOut' },
   { key: 'message',     cls: 'logs-col-message',     i18n: 'logs.colMessage' },
 ];
 
 // 窄桌面放不下全部列，这些列默认隐藏；列设置里的显式选择优先
-const LOGS_NARROW_HIDDEN_COLUMNS = new Set(['ip', 'tokenDesc']);
-const logsNarrowDesktopQuery = window.matchMedia?.('(min-width: 769px) and (max-width: 1439px)');
+const LOGS_NARROW_HIDDEN_COLUMNS = new Set(['ip', 'tokenDesc', 'apiKey']);
+const logsNarrowDesktopQuery = window.matchMedia?.('(min-width: 769px) and (max-width: 1499px)');
 
 let colVisibility = {};
 let colStyleEl = null;
@@ -112,6 +114,7 @@ function renderColToggleMenu() {
   if (!list) return;
   list.innerHTML = '';
   for (const col of LOG_COLUMNS) {
+    if (window.shouldHideTraffic?.() && col.key.startsWith('traffic')) continue;
     const visible = isColVisible(col.key);
     const item = document.createElement('label');
     item.className = 'logs-col-toggle-item';
@@ -279,31 +282,13 @@ function toUnixMs(value) {
   return null;
 }
 
-// 格式化字节数为可读形式（K/M/G）- 使用对数优化
-function formatBytes(bytes) {
-  if (bytes == null || bytes <= 0) return '';
-  const UNITS = ['B', 'K', 'M', 'G'];
-  const FACTOR = 1024;
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(FACTOR)), UNITS.length - 1);
-  const value = bytes / Math.pow(FACTOR, i);
-  return value.toFixed(i > 0 ? 1 : 0) + ' ' + UNITS[i];
-}
-
 function buildActiveRequestInfoContent(req) {
-  const bytesInfo = formatBytes(req?.bytes_received);
-  const hasBytes = !!bytesInfo;
-  const infoDisplay = hasBytes
-    ? t('logs.receivedBytes', { bytes: bytesInfo })
-    : (req?.debug_log_available ? t('logs.upstreamDetails') : '-');
-  const infoColor = hasBytes ? 'var(--success-600)' : 'var(--neutral-500)';
-  const infoHtml = `<span style="color: ${infoColor};">${escapeHtml(infoDisplay)}</span>`;
   const activeRequestId = Number(req?.id);
-
   if (!req?.debug_log_available || !Number.isFinite(activeRequestId) || activeRequestId <= 0) {
-    return infoHtml;
+    return '<span style="color: var(--neutral-500);">-</span>';
   }
 
-  return `<span class="debug-log-link has-upstream-detail" data-active-request-id="${activeRequestId}" title="${escapeHtml(t('logs.debugLogTitle'))}">${infoHtml}</span>`;
+  return `<span class="debug-log-link has-upstream-detail" data-active-request-id="${activeRequestId}" title="${escapeHtml(t('logs.debugLogTitle'))}"><span style="color: var(--neutral-500);">${escapeHtml(t('logs.upstreamDetails'))}</span></span>`;
 }
 
 // IP 地址掩码处理（隐藏最后两段）
@@ -566,6 +551,8 @@ function getLogMobileLabels() {
     cacheWrite: escapeHtml(t('logs.colCacheWrite')),
     cacheUtil: escapeHtml(t('logs.colCacheUtil')),
     cost: escapeHtml(t('logs.colCost')),
+    trafficIn: escapeHtml(t('common.trafficIn')),
+    trafficOut: escapeHtml(t('common.trafficOut')),
     message: escapeHtml(t('logs.colMessage'))
   };
 }
@@ -680,54 +667,12 @@ function reasoningDecisionDescription(entry) {
 }
 
 /**
- * @brief 解释一条日志的四向流量字段，区分未记录与客户端侧缺失。
- * @param entry 日志 API 条目；四个流量字段为整数字节，未记录时整个字段缺省。
- * @return state 为 none（旧日志或未计量）、upstream_only（客户端收发量记在本次请求的最后一条日志上）
- *         或 full；client、upstream、total 为 {in, out} 字节数，缺失的一侧为 null。
- *         upstream_only 时 total 只含上游侧。
+ * @brief 格式化一条日志或进行中请求某个方向的流量
+ * @param {number|undefined} bytes 客户端与上游两侧合计字节
+ * @return {string} 显示文本；未计量时为空字符串，与零字节区分
  */
-function describeLogTraffic(entry) {
-  const side = (received, sent) => (received === undefined ? null : { in: received, out: sent });
-  const client = side(entry.client_in, entry.client_out);
-  const upstream = side(entry.upstream_in, entry.upstream_out);
-  if (!upstream) return { state: 'none', client: null, upstream: null, total: null };
-  if (!client) return { state: 'upstream_only', client, upstream, total: upstream };
-  return { state: 'full', client, upstream, total: { in: client.in + upstream.in, out: client.out + upstream.out } };
-}
-
-/**
- * @brief 流量表缺失状态对应的说明文案键；full 状态无说明
- */
-const LOG_TRAFFIC_NOTE_KEYS = {
-  none: 'logs.trafficNotRecorded',
-  upstream_only: 'logs.trafficUpstreamOnlyNote'
-};
-
-/**
- * @brief 生成日志详情中的流量表。
- * @param entry 日志 API 条目。
- * @return 表格及缺失说明的 HTML；缺失的数值显示「—」。
- */
-function buildLogTrafficHtml(entry) {
-  const { state, client, upstream, total } = describeLogTraffic(entry);
-  const value = (bytes) => (bytes === undefined ? '—' : window.formatTrafficBytes(bytes));
-  const row = (labelKey, bytes) => `<tr><th scope="row">${escapeHtml(t(labelKey))}</th>${[
-    bytes?.in,
-    bytes?.out,
-    bytes ? bytes.in + bytes.out : undefined
-  ].map(cell => `<td>${escapeHtml(value(cell))}</td>`).join('')}</tr>`;
-  const head = ['traffic.in', 'traffic.out', 'traffic.sum']
-    .map(key => `<th scope="col">${escapeHtml(t(key))}</th>`).join('');
-  const noteKey = LOG_TRAFFIC_NOTE_KEYS[state];
-  return `<table class="log-traffic-table">
-    <caption>${escapeHtml(t('logs.trafficTitle'))}</caption>
-    <thead><tr><td></td>${head}</tr></thead>
-    <tbody>
-      ${row('logs.trafficClient', client)}
-      ${row('logs.trafficUpstream', upstream)}
-      ${row(state === 'upstream_only' ? 'logs.trafficUpstreamTotal' : 'traffic.sum', total)}
-    </tbody>
-  </table>${noteKey ? `<p class="log-traffic-note">${escapeHtml(t(noteKey))}</p>` : ''}`;
+function formatLogTraffic(bytes) {
+  return bytes === undefined ? '' : window.formatTrafficBytes(bytes);
 }
 
 /**
@@ -746,14 +691,15 @@ function buildLogMessageContent(entry) {
 
   // 桌面端按行数截断长错误，完整文本保留在 title 与 Debug 详情中
   const titleAttr = messageText ? ` title="${messageText}"` : '';
-  const logId = Number(entry?.id);
   let inner;
-  if (!(logId > 0)) {
+  if (!canInspectDebugLog(entry)) {
     inner = `<span class="logs-message-text"${titleAttr}>${messageText}</span>`;
   } else {
+    const logId = Number(entry?.id);
+    const logIdAttr = Number.isFinite(logId) && logId > 0 ? ` data-log-id="${logId}"` : '';
     const privacyMaskNS = entry.privacy_mask_ns;
     const privacyAttr = Number.isFinite(privacyMaskNS) && privacyMaskNS > 0 ? ` data-privacy-mask-ns="${privacyMaskNS}"` : '';
-    inner = `<span class="logs-message-text debug-log-link has-upstream-detail" data-log-id="${logId}"${privacyAttr}${titleAttr}>${messageText}</span>`;
+    inner = `<span class="logs-message-text debug-log-link has-upstream-detail"${logIdAttr}${privacyAttr}${titleAttr}>${messageText}</span>`;
   }
   return `${badges}${inner}`;
 }
@@ -1111,6 +1057,8 @@ function renderActiveRequests(activeRequests) {
     }
 
     const infoContent = buildActiveRequestInfoContent(req);
+    const trafficInDisplay = formatLogTraffic(req.traffic_in);
+    const trafficOutDisplay = formatLogTraffic(req.traffic_out);
 
     let existingRow = tbody.querySelector(`tr.pending-row[data-req-id="${id}"]`);
 
@@ -1126,6 +1074,12 @@ function renderActiveRequests(activeRequests) {
       if (compactStatus && !statusCell) compactStatus.textContent = activeRequestStatusLabel(req);
       const msgCell = existingRow.querySelector('.logs-col-message');
       if (msgCell) msgCell.innerHTML = infoContent;
+      for (const [cls, display] of [['logs-col-traffic-in', trafficInDisplay], ['logs-col-traffic-out', trafficOutDisplay]]) {
+        const trafficCell = existingRow.querySelector(`.${cls}`);
+        if (!trafficCell) continue;
+        trafficCell.textContent = display;
+        trafficCell.classList.toggle('mobile-empty-cell', !display);
+      }
       // 动态思考在发送时才确定等级，晚于行创建
       const modelCell = existingRow.querySelector('.logs-col-model, .active-model-slot');
       if (modelCell) modelCell.innerHTML = modelDisplay;
@@ -1172,6 +1126,8 @@ function renderActiveRequests(activeRequests) {
             <td class="logs-col-cache-write mobile-empty-cell" data-mobile-label="${logMobileLabels.cacheWrite}" style="text-align: right; white-space: nowrap;"></td>
             <td class="logs-col-cache-util mobile-empty-cell" data-mobile-label="${logMobileLabels.cacheUtil}" style="text-align: right; white-space: nowrap;"></td>
             <td class="logs-col-cost mobile-empty-cell" data-mobile-label="${logMobileLabels.cost}" style="text-align: right; white-space: nowrap;"></td>
+            <td class="logs-col-traffic-in${trafficInDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.trafficIn}" style="text-align: right; white-space: nowrap;">${trafficInDisplay}</td>
+            <td class="logs-col-traffic-out${trafficOutDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.trafficOut}" style="text-align: right; white-space: nowrap;">${trafficOutDisplay}</td>
             <td class="logs-col-message" data-mobile-label="${logMobileLabels.message}">${infoContent}</td>
           `;
       }
@@ -1223,7 +1179,7 @@ function getTableColspan() {
     || document.querySelector('.logs-table');
   const headerCells = table ? table.querySelectorAll('thead th') : [];
   const visibleCount = Array.from(headerCells).filter(cell => !window.getComputedStyle || window.getComputedStyle(cell).display !== 'none').length;
-  return visibleCount || 16; // fallback到16列（日志页默认列数）
+  return visibleCount || 18; // fallback到18列（日志页默认列数）
 }
 
 function formatCacheUtilRate(inputTokens, cacheReadTokens, cacheCreationTokens) {
@@ -1399,6 +1355,8 @@ function renderLogs(data) {
       entry.cache_read_input_tokens,
       entry.cache_creation_input_tokens
     );
+    const trafficInDisplay = formatLogTraffic(entry.traffic_in);
+    const trafficOutDisplay = formatLogTraffic(entry.traffic_out);
     const messageContent = buildLogMessageContent(entry);
 
     // === 直接拼接行 HTML ===
@@ -1418,6 +1376,8 @@ function renderLogs(data) {
           <td class="logs-col-cache-write${cacheCreationDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.cacheWrite}" style="text-align: right; white-space: nowrap;">${cacheCreationDisplay}</td>
           <td class="logs-col-cache-util${cacheUtilDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.cacheUtil}" style="text-align: right; white-space: nowrap;">${cacheUtilDisplay}</td>
           <td class="logs-col-cost${costDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.cost}"${costTitleAttr} style="text-align: right; white-space: nowrap;">${costDisplay}</td>
+          <td class="logs-col-traffic-in${trafficInDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.trafficIn}" style="text-align: right; white-space: nowrap;">${trafficInDisplay}</td>
+          <td class="logs-col-traffic-out${trafficOutDisplay ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.trafficOut}" style="text-align: right; white-space: nowrap;">${trafficOutDisplay}</td>
           <td class="logs-col-message${messageContent ? '' : ' mobile-empty-cell'}" data-mobile-label="${logMobileLabels.message}">${messageContent}</td>
         </tr>`;
   }
@@ -2708,10 +2668,7 @@ const debugMergedStates = Object.fromEntries(
  * @return 详情完成加载的 Promise。
  */
 async function showDebugLogModal(logId, privacyMaskNS) {
-  const entry = displayedLogs.find(item => item.id === logId);
-  // 令牌用户与无渠道日志没有可查看的 Debug 正文，详情只含流量
-  const url = canInspectDebugLog(entry) ? `/admin/debug-logs/${logId}` : '';
-  return showDebugLogModalFromUrl(url, { privacyMaskNS, entry });
+  return showDebugLogModalFromUrl(`/admin/debug-logs/${logId}`, { privacyMaskNS });
 }
 
 async function showActiveDebugLogModal(activeRequestId) {
@@ -2730,15 +2687,11 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
   // 若上一次模态框未清理，先停掉旧的轮询
   stopActiveDebugLogPolling();
 
-  const traffic = document.getElementById('debugLogTraffic');
-  traffic.innerHTML = opts.entry ? buildLogTrafficHtml(opts.entry) : '';
-  traffic.hidden = !opts.entry;
-  modal.querySelector('.modal-content').classList.toggle('upstream-detail-modal-content--compact', !url);
-  const title = document.getElementById('debugLogTitleText');
-  title.dataset.i18n = url ? 'logs.debugLogTitle' : 'logs.detailTitle';
-  title.textContent = t(title.dataset.i18n);
-
-  loading.style.display = url ? '' : 'none';
+  // 只有显示请求/响应正文时才需要大窗口，加载和提示按内容收缩
+  const setCompact = compact => modal.querySelector('.modal-content')
+    .classList.toggle('upstream-detail-modal-content--compact', compact);
+  setCompact(true);
+  loading.style.display = '';
   error.style.display = 'none';
   error.innerHTML = '';
   error.textContent = '';
@@ -2755,7 +2708,6 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
   resetDebugMergedViews();
   applyDebugLogWrapMode();
   updateDebugActionButtons();
-  if (!url) return;
 
   try {
     const { res, payload } = await fetchAPIWithAuthRaw(url);
@@ -2773,6 +2725,7 @@ async function showDebugLogModalFromUrl(url, opts = {}) {
     currentDebugLogData = data;
     loading.style.display = 'none';
     content.style.display = 'flex';
+    setCompact(false);
 
     configureDebugProtocolTabs(data);
     renderDebugPrivacySummary(data, opts.privacyMaskNS);
@@ -3166,7 +3119,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { isPrefixOrSuffixVariant, buildLogModelDisplay, buildCacheCreationDisplay, describeLogTraffic, applyColVisibility, renderColToggleMenu, showDebugLogModal };
+  module.exports = { isPrefixOrSuffixVariant, buildLogModelDisplay, buildCacheCreationDisplay, applyColVisibility, renderColToggleMenu };
 }
 
 if (typeof window !== 'undefined') {

@@ -573,7 +573,6 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		}
 		return
 	}
-	trafficRequest.SetModel(incoming.authorizationModel())
 	all := incoming.body
 	// 后续改写都经 sjson 生成新切片，incoming.body 保持客户端原文。
 	originalReasoningBody := incoming.body
@@ -945,8 +944,8 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		ctx = withReasoningRequest(ctx, reqCtx)
 	}
 	reqCtx.observer = &ForwardObserver{
-		OnBytesRead: func(n int64) {
-			s.activeRequests.AddBytes(reqCtx.activeReqID, n)
+		OnBytesRead: func() {
+			s.activeRequests.MarkReceiving(reqCtx.activeReqID)
 		},
 		OnFirstByteRead: func(firstByteTime time.Duration) {
 			s.activeRequests.SetClientFirstByteTime(reqCtx.activeReqID, firstByteTime)
@@ -1418,7 +1417,7 @@ func (s *Server) writeFinalProxyResponse(
 	skipLog := lastResult != nil && (lastResult.isClientCanceled || finalStatus == http.StatusBadRequest)
 	skipLog = skipLog || (candidateCount <= 1 && (lastResult == nil || lastResult.zaiLocalPlanKind == ""))
 	if !skipLog {
-		s.addProxyLog(reqCtx, &model.LogEntry{
+		entry := &model.LogEntry{
 			Time:           model.JSONTime{Time: reqCtx.startTime},
 			Model:          reqCtx.requestLogModel(),
 			LogSource:      model.LogSourceProxy,
@@ -1428,7 +1427,14 @@ func (s *Server) writeFinalProxyResponse(
 			Duration:       time.Since(reqCtx.startTime).Seconds(),
 			IsStreaming:    isStreaming,
 			ClientIP:       reqCtx.clientIP,
-		})
+		}
+		if reqCtx.trafficRequest.HasPendingLog() {
+			// 汇总日志不带令牌，令牌用户看不到；客户端收发量留给暂存的渠道日志。
+			entry.PrivacyMaskNS = reqCtx.takePrivacyMaskNS()
+			s.AddLogAsync(nil, entry)
+		} else {
+			s.addProxyLog(reqCtx, entry)
+		}
 	}
 
 	if isStreaming && reqCtx.clientProtocol == protocol.Codex && c.Writer.Written() {

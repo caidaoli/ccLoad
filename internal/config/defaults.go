@@ -27,6 +27,7 @@ const AdminPasswordHashSettingKey = "admin_password_hash"
 const (
 	APITokenLoginEnabledSettingKey = "api_token_login_enabled"
 	APITokenShowChannelsSettingKey = "api_token_show_channels"
+	ShowTrafficSettingKey          = "show_traffic" ///< 管理界面是否显示流量；只影响显示，不影响计量
 	CodexBaseURLSettingKey         = "CODEX_BASE_URL"
 	XAIBaseURLSettingKey           = "XAI_BASE_URL"
 	AntigravityURLSettingKey       = "ANTIGRAVITY_URL"

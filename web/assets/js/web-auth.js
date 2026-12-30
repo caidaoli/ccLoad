@@ -8,7 +8,7 @@
   const REFRESH_KEY = 'ccload_refreshable';
   const ROLE_KEY = 'ccload_web_role';
   const API_TOKEN_ROLE = 'api_token';
-  const API_TOKEN_NAV = new Set(['index', 'stats', 'trend', 'traffic', 'logs']);
+  const API_TOKEN_NAV = new Set(['index', 'stats', 'trend', 'logs']);
 
   function buildLoginPayload(mode, credential) {
     if (mode === API_TOKEN_ROLE) return { mode, token: credential };

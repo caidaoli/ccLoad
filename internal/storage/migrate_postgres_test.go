@@ -137,7 +137,6 @@ func cleanupPostgresTables(t *testing.T, db *sql.DB) {
 		"debug_logs", "logs", "web_sessions", "admin_sessions", "system_settings",
 		"auth_tokens", "channel_models", "channel_model_cooldowns", "channel_protocol_transforms", "api_keys", "channel_url_states", "oauth_quota_cost_ledger",
 		"channels", "codex_refresh_journal", "schema_migrations", "key_rr",
-		"traffic_minutes", "traffic_minute_peaks", "traffic_days", "traffic_day_peaks", "traffic_entity_names", "traffic_collection",
 	}
 	for _, table := range tables {
 		if _, err := db.Exec("DROP TABLE IF EXISTS " + table + " CASCADE"); err != nil {
@@ -168,12 +167,6 @@ func TestPostgres(t *testing.T) {
 	t.Run("ExtendModelCooldowns", func(t *testing.T) {
 		assertExtendModelCooldowns(t, newPostgresQueryStore(t, env).(*sqlstore.SQLStore))
 	})
-
-	for name, assert := range trafficStoreContracts {
-		t.Run("Traffic"+name, func(t *testing.T) {
-			assert(t, newPostgresQueryStore(t, env))
-		})
-	}
 
 	t.Run("CodexRefreshJournal", func(t *testing.T) {
 		store := newPostgresQueryStore(t, env)
@@ -737,6 +730,8 @@ func TestPostgres(t *testing.T) {
 				InputTokens:   30,
 				OutputTokens:  40,
 				Cost:          0.02,
+				TrafficIn:     new(int64(3000)),
+				TrafficOut:    new(int64(30000)),
 			},
 		} {
 			if err := store.AddLog(ctx, entry); err != nil {
@@ -762,6 +757,9 @@ func TestPostgres(t *testing.T) {
 			}
 			if got.AvgDurationSeconds == nil || math.Abs(*got.AvgDurationSeconds-0.17895) > 0.001 {
 				t.Fatalf("avg duration=%v want about 0.17895", got.AvgDurationSeconds)
+			}
+			if got.TrafficIn == nil || *got.TrafficIn != 3000 || got.TrafficOut == nil || *got.TrafficOut != 30000 {
+				t.Fatalf("traffic in=%v out=%v want 3000/30000", got.TrafficIn, got.TrafficOut)
 			}
 		}
 
@@ -814,6 +812,9 @@ func TestPostgres(t *testing.T) {
 				}
 				if point.Error != 0 || point.AvgFirstByteTimeSeconds == nil || point.AvgDurationSeconds == nil {
 					t.Fatalf("aggregate point=%+v", point)
+				}
+				if point.TrafficIn == nil || *point.TrafficIn != 3000 || point.TrafficOut == nil || *point.TrafficOut != 30000 {
+					t.Fatalf("aggregate traffic in=%v out=%v want 3000/30000", point.TrafficIn, point.TrafficOut)
 				}
 				return
 			}
@@ -888,6 +889,9 @@ func TestPostgres(t *testing.T) {
 			}
 			if tokenStats[authToken.ID] == nil || tokenStats[authToken.ID].SuccessCount != 2 {
 				t.Fatalf("auth token stats=%+v want token_id=%d success=2", tokenStats, authToken.ID)
+			}
+			if got := tokenStats[authToken.ID]; got.TrafficIn == nil || *got.TrafficIn != 3000 || got.TrafficOut == nil || *got.TrafficOut != 30000 {
+				t.Fatalf("auth token traffic in=%v out=%v want 3000/30000", got.TrafficIn, got.TrafficOut)
 			}
 			if err := store.FillAuthTokenRPMStats(ctx, tokenStats, start, end, true); err != nil {
 				t.Fatalf("FillAuthTokenRPMStats: %v", err)

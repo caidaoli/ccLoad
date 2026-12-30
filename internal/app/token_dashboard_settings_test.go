@@ -203,6 +203,40 @@ func TestAPITokenChannelSettingReachesWebSession(t *testing.T) {
 	}
 }
 
+func TestShowTrafficSettingReachesWebSession(t *testing.T) {
+	previous, store := setupAPITokenLoginService(t, "sk-traffic-setting")
+	previous.Close()
+	tokens, err := store.ListAuthTokens(context.Background())
+	if err != nil || len(tokens) != 1 {
+		t.Fatalf("list auth tokens: %d, %v", len(tokens), err)
+	}
+	limiter := util.NewLoginRateLimiter()
+	t.Cleanup(limiter.Stop)
+	for value, want := range map[string]bool{"": true, "true": true, "false": false} {
+		cfg := NewConfigService(store)
+		if value != "" {
+			cfg.cache[config.ShowTrafficSettingKey] = &model.SystemSetting{Value: value}
+		}
+		svc := NewAuthService("admin-pass", limiter, store, cfg)
+		t.Cleanup(svc.Close)
+		for _, identity := range []WebIdentity{
+			{Role: model.WebRoleAdmin},
+			{Role: model.WebRoleAPIToken, AuthTokenID: tokens[0].ID},
+		} {
+			c, w := newTestContext(t, newRequest(http.MethodGet, "/dashboard/session", nil))
+			c.Set(webIdentityContextKey, identity)
+			svc.HandleWebSession(c)
+			var session struct {
+				ShowTraffic *bool `json:"show_traffic"`
+			}
+			mustUnmarshalAPIResponseData(t, w.Body.Bytes(), &session)
+			if w.Code != http.StatusOK || session.ShowTraffic == nil || *session.ShowTraffic != want {
+				t.Fatalf("value=%q role=%s session: %d %s", value, identity.Role, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
 func TestTokenLogModelVisibility(t *testing.T) {
 	server, store, cleanup := setupAdminTestServer(t)
 	defer cleanup()

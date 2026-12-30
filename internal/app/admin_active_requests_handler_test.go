@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"ccLoad/internal/traffic"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -15,13 +17,17 @@ func TestHandleActiveRequests(t *testing.T) {
 	t.Parallel()
 
 	m := newActiveRequestManager()
+	handle := &traffic.Request{}
+	handle.AddClientIn(100)
+	handle.Attempt().AddUpstreamIn(23)
+	handle.AddClientOut(45)
 	id := m.BeginAttempt(0, activeRequestAttempt{
 		StartTime: time.Now(), Model: "m1", ClientIP: "1.2.3.4", Streaming: true,
 		ChannelID: 10, ChannelName: "ch", APIKey: "sk-test",
-		ClientProtocol: "openai", TokenID: 7, BaseURL: "https://upstream.example.com", CostMultiplier: 1.5,
+		ClientProtocol: "openai", TokenID: 7, BaseURL: "https://upstream.example.com", CostMultiplier: 1.5, Traffic: handle,
 	})
 	m.SetUpstreamWebsocket(id, true)
-	m.AddBytes(id, 123)
+	m.MarkReceiving(id)
 	m.SetClientFirstByteTime(id, 50*time.Millisecond)
 
 	s := newTestServer(&Server{activeRequests: m})
@@ -43,8 +49,8 @@ func TestHandleActiveRequests(t *testing.T) {
 	if !resp.Success || resp.Count != 1 || len(resp.Data) != 1 {
 		t.Fatalf("unexpected resp: %+v", resp)
 	}
-	if resp.Data[0].BytesReceived != 123 {
-		t.Fatalf("bytes_received=%d, want 123", resp.Data[0].BytesReceived)
+	if resp.Data[0].TrafficIn != 123 || resp.Data[0].TrafficOut != 45 {
+		t.Fatalf("traffic in=%d out=%d, want 123/45", resp.Data[0].TrafficIn, resp.Data[0].TrafficOut)
 	}
 	if resp.Data[0].ClientFirstByteTime <= 0 {
 		t.Fatalf("client_first_byte_time=%v, want >0", resp.Data[0].ClientFirstByteTime)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ccLoad/internal/model"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 )
 
@@ -36,7 +37,8 @@ type ActiveRequest struct {
 	APIKeyUsed          string  `json:"api_key_used,omitempty"`           // 脱敏后的key
 	TokenID             int64   `json:"token_id,omitempty"`               // 令牌ID（用于前端筛选，0表示无令牌）
 	BaseURL             string  `json:"base_url,omitempty"`               // 当前使用的上游URL
-	BytesReceived       int64   `json:"bytes_received,omitempty"`         // 上游已返回的字节数（快照）
+	TrafficIn           int64   `json:"traffic_in,omitempty"`             ///< 已接收字节，口径同请求此刻结束时的日志
+	TrafficOut          int64   `json:"traffic_out,omitempty"`            ///< 已发送字节，口径同 TrafficIn
 	ClientFirstByteTime float64 `json:"client_first_byte_time,omitempty"` // 客户端侧首字节响应时间（秒），流式请求有效
 	CostMultiplier      float64 `json:"cost_multiplier"`                  // 渠道成本倍率
 	UpstreamWebsocket   bool    `json:"upstream_websocket,omitempty"`     // 实际上游请求是否使用WebSocket
@@ -71,8 +73,8 @@ type activeRequest struct {
 	// 同渠道同 URL 内的内部重试共用它，因此 Retry 不得清空。
 	abort context.CancelCauseFunc
 
-	bytesCounter            atomic.Int64 // 上游已返回的字节数（原子累加）
-	clientFirstByteTimeUsec atomic.Int64 // 客户端侧首字节响应时间（微秒），CAS保证只写一次，0表示未设置
+	traffic                 *traffic.Request ///< 所属请求的流量句柄，nil 表示未计量
+	clientFirstByteTimeUsec atomic.Int64     // 客户端侧首字节响应时间（微秒），CAS保证只写一次，0表示未设置
 }
 
 type activeRequestAttempt struct {
@@ -90,7 +92,8 @@ type activeRequestAttempt struct {
 	CostMultiplier   float64
 	ThinkingEffort   string
 	// Abort 取消这次上游尝试。为 nil 时该尝试不可中断（前端不显示中断入口）。
-	Abort context.CancelCauseFunc
+	Abort   context.CancelCauseFunc
+	Traffic *traffic.Request ///< 所属请求的流量句柄，nil 表示未计量
 }
 
 // activeRequestManager 管理进行中的请求（内存状态，不持久化）
@@ -139,7 +142,7 @@ func (m *activeRequestManager) BeginAttempt(id int64, attempt activeRequestAttem
 	req.debugCapture = nil
 	req.abort = attempt.Abort
 	req.clientFirstByteTimeUsec.Store(0)
-	req.bytesCounter.Store(0)
+	req.traffic = attempt.Traffic
 	return id
 }
 
@@ -173,7 +176,6 @@ func (m *activeRequestManager) Retry(id int64) {
 		req.UpstreamWebsocket = false
 		req.debugCapture = nil
 		req.clientFirstByteTimeUsec.Store(0)
-		req.bytesCounter.Store(0)
 	}
 	m.mu.Unlock()
 }
@@ -239,15 +241,14 @@ func (m *activeRequestManager) Remove(id int64) {
 	m.mu.Unlock()
 }
 
-// AddBytes 原子地增加指定请求的字节数（线程安全）
-func (m *activeRequestManager) AddBytes(id int64, n int64) {
-	if n <= 0 {
-		return
-	}
+/**
+ * @brief 标记当前上游尝试已开始返回数据
+ * @param id 活跃请求 ID；不存在时忽略
+ * @note 并发安全
+ */
+func (m *activeRequestManager) MarkReceiving(id int64) {
 	m.mu.Lock()
-	req := m.requests[id]
-	if req != nil {
-		req.bytesCounter.Add(n)
+	if req := m.requests[id]; req != nil {
 		req.UpstreamStatus = activeRequestStatusReceiving
 	}
 	m.mu.Unlock()
@@ -297,7 +298,6 @@ func (m *activeRequestManager) List() []*ActiveRequest {
 			APIKeyUsed:        req.APIKeyUsed,
 			TokenID:           req.TokenID,
 			BaseURL:           req.BaseURL,
-			BytesReceived:     req.bytesCounter.Load(),
 			CostMultiplier:    req.CostMultiplier,
 			UpstreamWebsocket: req.UpstreamWebsocket,
 			DebugLogAvailable: req.debugCapture != nil,
@@ -306,6 +306,7 @@ func (m *activeRequestManager) List() []*ActiveRequest {
 			UpstreamStatus:    req.UpstreamStatus,
 			Abortable:         req.abort != nil,
 		}
+		view.TrafficIn, view.TrafficOut = req.traffic.Totals()
 		if usec := req.clientFirstByteTimeUsec.Load(); usec > 0 {
 			view.ClientFirstByteTime = float64(usec) / 1e6
 		}

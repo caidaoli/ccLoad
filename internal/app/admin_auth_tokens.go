@@ -152,6 +152,8 @@ func (s *Server) HandleListAuthTokens(c *gin.Context) {
 				t.DurationCount = stat.DurationCount
 				t.SpeedOutputTokens = stat.SpeedOutputTokens
 				t.SpeedDurationSeconds = stat.SpeedDurationSeconds
+				t.TrafficIn = stat.TrafficIn
+				t.TrafficOut = stat.TrafficOut
 				// RPM统计
 				t.PeakRPM = stat.PeakRPM
 				t.AvgRPM = stat.AvgRPM
