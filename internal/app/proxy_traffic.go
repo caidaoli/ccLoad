@@ -55,22 +55,15 @@ func newTrafficAttempt(ctx context.Context, cfg *model.Config) *traffic.Attempt 
 }
 
 /**
- * @brief 建立一个代理请求的计量句柄
- * @param c 已通过令牌认证的请求
- * @param source 流量来源
+ * @brief 建立一个请求的计量句柄，所有来源的请求句柄都从这里建立和结束
+ * @param info 令牌、协议与来源；TokenName 按 AuthTokenID 补齐
  * @return 请求句柄
  * @return 结束函数，调用方必须且只能调用一次（通常 defer）
  * @note 未结束的请求会推迟关闭时的最后一次写库
  */
-func (s *Server) beginTraffic(c *gin.Context, source string) (*traffic.Request, func()) {
-	tokenID := c.GetInt64("token_id")
-	protocolName, _ := clientRequestMetadata(c)
-	handle := s.traffic.NewRequest(traffic.RequestInfo{
-		AuthTokenID: tokenID,
-		TokenName:   s.authService.TokenName(tokenID),
-		Protocol:    string(protocolName),
-		Source:      source,
-	})
+func (s *Server) beginTraffic(info traffic.RequestInfo) (*traffic.Request, func()) {
+	info.TokenName = s.authService.TokenName(info.AuthTokenID)
+	handle := s.traffic.NewRequest(info)
 	s.trafficInflight.Add(1)
 	return handle, func() {
 		handle.Done()
@@ -86,11 +79,16 @@ func (s *Server) beginTraffic(c *gin.Context, source string) (*traffic.Request, 
  * @note 改写 c.Request（句柄入 ctx、请求体按线上字节计数）与 c.Writer
  */
 func (s *Server) meterProxyExchange(c *gin.Context) (*traffic.Request, func()) {
+	protocolName, path := clientRequestMetadata(c)
 	source := model.LogSourceProxy
-	if _, path := clientRequestMetadata(c); protocol.DetectRequestFamily(path) == protocol.RequestFamilyCountTokens {
+	if protocol.DetectRequestFamily(path) == protocol.RequestFamilyCountTokens {
 		source = model.LogSourceCountTokens
 	}
-	handle, done := s.beginTraffic(c, source)
+	handle, done := s.beginTraffic(traffic.RequestInfo{
+		AuthTokenID: c.GetInt64("token_id"),
+		Protocol:    string(protocolName),
+		Source:      source,
+	})
 	c.Request = c.Request.WithContext(traffic.WithRequest(c.Request.Context(), handle))
 	if c.Request.Body != nil && c.Request.Body != http.NoBody {
 		c.Request.Body = traffic.CountReads(c.Request.Body, handle.AddClientIn)
