@@ -142,6 +142,7 @@ window.WebAuth = window.WebAuth || {
     { key: 'tokens', labelKey: 'nav.tokens', href: '/web/tokens.html', icon: iconKey },
     { key: 'stats', labelKey: 'nav.stats', href: '/web/stats.html', icon: iconBars },
     { key: 'trend', labelKey: 'nav.trend', href: '/web/trend.html', icon: iconTrend },
+    { key: 'traffic', labelKey: 'nav.traffic', href: '/web/traffic.html', icon: iconTraffic },
     { key: 'logs', labelKey: 'nav.logs', href: '/web/logs.html', icon: iconAlert },
     { key: 'model-test', labelKey: 'nav.modelTest', href: '/web/model-test.html', icon: iconTest },
     { key: 'settings', labelKey: 'nav.settings', href: '/web/settings.html', icon: iconSettings },
@@ -178,6 +179,13 @@ window.WebAuth = window.WebAuth || {
   }
   function iconTrend() {
     return svg(`<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 21l4-4 4 4"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4h18"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/>`);
+  }
+  /**
+   * @brief 流量统计导航图标
+   * @return 上下双向箭头 SVG 元素
+   */
+  function iconTraffic() {
+    return svg(`<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/>`);
   }
   function iconAlert() {
     return svg(`<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.864-.833-2.634 0L4.18 16.5c-.77.833.192 2.5 1.732 2.5z"/>`);
@@ -1675,6 +1683,54 @@ window.WebAuth = window.WebAuth || {
   }
 
   /**
+   * @brief 按 1000 进位把数值换算到合适单位并格式化
+   * @param value 以最小单位计的非负数值
+   * @param units 由小到大的单位列表，每项为 [单位名, 小数位]
+   * @return 带单位的文本；零为 "0 单位"，不足最小显示精度时以 "<" 前缀与零区分
+   */
+  function formatDecimalUnits(value, units) {
+    let index = 0;
+    let scaled = value;
+    let text = scaled.toFixed(units[0][1]);
+    while (Number(text) >= 1000 && index < units.length - 1) {
+      index++;
+      scaled /= 1000;
+      text = scaled.toFixed(units[index][1]);
+    }
+    const [unit, digits] = units[index];
+    if (value === 0) return `0 ${unit}`;
+    if (Number(text) === 0) return `<${(10 ** -digits).toFixed(digits)} ${unit}`;
+    return `${text} ${unit}`;
+  }
+
+  /**
+   * @brief 格式化代理流量
+   * @param bytes 字节数
+   * @return KB/MB/GB/TB 文本（1000 进位）
+   */
+  function formatTrafficBytes(bytes) {
+    return formatDecimalUnits(bytes / 1000, [['KB', 1], ['MB', 1], ['GB', 2], ['TB', 2]]);
+  }
+
+  /**
+   * @brief 格式化传输速率
+   * @param bytesPerSecond 每秒字节数
+   * @return KB/s 或 MB/s 文本
+   */
+  function formatTrafficRate(bytesPerSecond) {
+    return formatDecimalUnits(bytesPerSecond / 1000, [['KB/s', 1], ['MB/s', 1]]);
+  }
+
+  /**
+   * @brief 格式化代理带宽峰值
+   * @param bytesPerSecond 每秒字节数
+   * @return Mbps 或 Gbps 文本（1 MB/s = 8 Mbps）
+   */
+  function formatTrafficPeak(bytesPerSecond) {
+    return formatDecimalUnits(bytesPerSecond * 8 / 1e6, [['Mbps', 2], ['Gbps', 2]]);
+  }
+
+  /**
    * 百分比统一格式：保留 1 位小数，0/100 等整数也不省略（100.0%）
    * @param {number} ratio - 0~1 的比例
    * @returns {string} 无效值返回 '--'
@@ -1737,6 +1793,9 @@ window.WebAuth = window.WebAuth || {
   window.getCacheHitRateLevel = getCacheHitRateLevel;
   window.getCacheHitRateColor = getCacheHitRateColor;
   window.formatNumber = formatNumber;
+  window.formatTrafficBytes = formatTrafficBytes;
+  window.formatTrafficRate = formatTrafficRate;
+  window.formatTrafficPeak = formatTrafficPeak;
   window.formatPercent = formatPercent;
   window.escapeHtml = escapeHtml;
   window.toggleResponse = toggleResponse;

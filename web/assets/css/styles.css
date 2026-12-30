@@ -3268,11 +3268,13 @@ html[data-resolved-theme="dark"] .time-range-selector {
 }
 
 /* 统计页筛选栏：各组按内容自然宽度排列，不等比拉伸 */
-.stats-filter-controls .filter-group {
+.stats-filter-controls .filter-group,
+.traffic-filter-controls .filter-group {
   flex: 0 1 auto;
 }
 
-.stats-filter-controls .filter-combobox-wrapper {
+.stats-filter-controls .filter-combobox-wrapper,
+.traffic-filter-controls .filter-combobox-wrapper {
   min-width: 120px;
 }
 
@@ -6484,6 +6486,78 @@ body.trend-page .chart-container {
 
 body.trend-page .chart-info {
   flex: 0 0 auto;
+}
+
+/* 流量统计页：入站/出站固定配色（明暗各自校验过色觉区分度） */
+body.traffic-page {
+  --traffic-in: #2563eb;
+  --traffic-out: #d97706;
+}
+
+html[data-resolved-theme="dark"] body.traffic-page {
+  --traffic-in: #3b82f6;
+}
+
+.traffic-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-2);
+  border-radius: 2px;
+}
+
+.traffic-swatch--in { background: var(--traffic-in); }
+.traffic-swatch--out { background: var(--traffic-out); }
+
+.traffic-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.traffic-card {
+  padding: var(--space-5);
+}
+
+.traffic-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.traffic-group-toggle {
+  flex-wrap: wrap;
+}
+
+.traffic-group-toggle .hidden {
+  display: none;
+}
+
+.traffic-page .chart-container {
+  height: 280px;
+}
+
+.traffic-notice {
+  margin: var(--space-3) 0;
+  color: var(--neutral-500);
+  font-size: var(--text-sm);
+}
+
+.traffic-notice--error {
+  color: var(--error-600);
+}
+
+@media (max-width: 1024px) {
+  .traffic-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .traffic-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .trend-chart-type-toggle {
