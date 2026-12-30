@@ -18,6 +18,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
 	"ccLoad/internal/protocol/cliproxy/signature"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/tidwall/gjson"
@@ -510,6 +511,10 @@ func (s *Server) sendAICodeRequest(cfg *model.Config, req *http.Request) (*http.
 		plan.captureWireRequest(out, header, flat)
 	}
 	do := func(r *http.Request) (*http.Response, error) {
+		// 推理发送点（首发、续写、重试）挂尝试句柄；目录与授权请求不挂，不计量。
+		if attempt := newTrafficAttempt(r.Context(), cfg); attempt != nil {
+			r = r.WithContext(traffic.WithAttempt(r.Context(), attempt))
+		}
 		res, err := client.Do(r)
 		if err != nil {
 			return nil, err

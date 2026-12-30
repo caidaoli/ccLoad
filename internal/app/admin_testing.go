@@ -880,6 +880,9 @@ func (s *Server) handleChannelTestRequest(c *gin.Context, requireBaseURL bool) {
 
 	requestedModel := testReq.Model
 	logModel, logThinking := channelTestLogIdentity(requestedModel, testReq.ThinkingEffort)
+	trafficCtx, trafficDone := s.meterDetection(c.Request.Context(), cfg, resolveClientProtocol(&testReq), model.LogSourceManualTest, logModel)
+	defer trafficDone()
+	c.Request = c.Request.WithContext(trafficCtx)
 	testResult := s.testChannelAPIWithCooldownTarget(
 		c.Request.Context(), runtimeCfg, keySelection.requestCredential, &testReq,
 		keySelection.keyIndex, keySelection.updatePersistedCooldown,
@@ -1998,6 +2001,7 @@ func (s *Server) testChannelAPIWithURLForProtocol(
 	attemptReq.ZAI = testutil.ZAITestOutcome{}
 	selected, _ := s.firstModelRow(cfg, requestedModel)
 	attemptReq.Model = s.resolveFinalUpstreamModel(cfg, selected, upstreamProtocol)
+	reqCtx = withTrafficForwardModel(reqCtx, attemptReq.Model)
 	if attemptReq.Model != requestedModel {
 		log.Printf("[INFO] [测试-请求体修改] 渠道ID=%d, 修改后模型=%s", cfg.ID, attemptReq.Model)
 	}

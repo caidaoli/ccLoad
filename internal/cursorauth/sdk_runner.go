@@ -66,7 +66,8 @@ type sdkSession struct {
 	toolPolicy         map[string]*sdkv1.CustomToolDefinition ///< Run 已收紧的权限；nil 表示沿用 tools。写入须持 turnMu 和 runner.mu。
 	toolsDigest        string                                 ///< 自定义工具定义摘要，参与停放键。
 	captureRaw         bool
-	emitMu             sync.Mutex ///< 串行发布事件和终态，不阻塞附着时的会话元数据更新。
+	meter              sessionMeter ///< 当前附着请求的流量归属。
+	emitMu             sync.Mutex   ///< 串行发布事件和终态，不阻塞附着时的会话元数据更新。
 	eventMu            sync.Mutex
 	transcriptDigest   string          ///< 最近附着请求的完整消息摘要；受 eventMu 保护。
 	turnText           strings.Builder ///< 当前 HTTP 轮正文，含已排队的增量；受 eventMu 保护。
@@ -355,6 +356,9 @@ func (r *SDKRunner) runFreshTurn(ctx context.Context, apiKey, model string, requ
 	}
 	createStarted := time.Now()
 	createCtx, createCancel := context.WithTimeout(ctx, RequestTimeout)
+	if attempt := TrafficAttemptFrom(ctx); attempt != nil {
+		createCtx = context.WithValue(createCtx, bridgeMeterContextKey{}, attempt)
+	}
 	created, err := client.agent.CreateAgent(createCtx, connect.NewRequest(&sdkv1.CreateAgentRequest{
 		Options: &sdkv1.AgentOptions{
 			Model:  selection,
@@ -454,13 +458,15 @@ func (r *SDKRunner) startRun(ctx context.Context, run sdkRunStart) (<-chan Event
 	if run.sendModel != nil {
 		session.parkedStart = make(chan error, 1)
 	}
+	session.meter.use(ctx)
 	if err := r.registerSession(session); err != nil {
 		stopRun(nil)
 		r.active.Go(func() { r.deleteAgent(client.agent, run.agentID, client.workdir, run.apiKey) })
 		return nil, nil, err
 	}
 	stopCaller := context.AfterFunc(ctx, func() { session.cancelRun(nil) })
-	stream, err := client.agent.Send(runCtx, connect.NewRequest(&sdkv1.SendRequest{
+	sendCtx := context.WithValue(runCtx, bridgeMeterContextKey{}, &session.meter)
+	stream, err := client.agent.Send(sendCtx, connect.NewRequest(&sdkv1.SendRequest{
 		AgentId: run.agentID,
 		Message: &sdkv1.UserMessage{Text: run.message, Images: sdkImages(run.images)},
 		Options: &sdkv1.SendOptions{
@@ -1057,6 +1063,7 @@ func (r *SDKRunner) prepareMixedToolTurn(ctx context.Context, model string, requ
 		if original.ctx.Err() != nil {
 			return nil, ErrToolSessionNotFound
 		}
+		original.meter.use(ctx)
 		if err := r.resolveToolResults(original, turn.pending, nil, ""); err != nil {
 			return nil, err
 		}
@@ -1396,6 +1403,8 @@ func (s *sdkSession) nextTurn(ctx context.Context, sentEffort *string, captureTu
 		s.turnMu.Unlock()
 		return nil, ErrToolTurnInProgress
 	}
+	// 须在 before 提交工具结果之前切换，回调应答才记到本轮。
+	s.meter.use(ctx)
 	var reply *nativeToolReply
 	if before != nil {
 		var err error

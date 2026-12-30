@@ -20,6 +20,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/tidwall/gjson"
@@ -267,6 +268,11 @@ func (s *Server) executeReasoningDecision(parent context.Context, transcript rea
  */
 func (s *Server) runReasoningDecision(ctx context.Context, start time.Time, cfg *model.ReasoningAutoConfig, transcript reasoningProjection, levels []string) (result reasoningCallResult, err error) {
 	result.reason = "decision_unavailable"
+	// 判档是网关自身开销：用无令牌的独立句柄顶替触发它的客户端请求句柄；来源与判档日志一致。
+	handle, done := s.beginTraffic(traffic.RequestInfo{Protocol: string(protocol.SystemOne), Source: model.LogSourceProxy})
+	defer done()
+	handle.SetModel(cfg.DecisionModel)
+	ctx = traffic.WithRequest(ctx, handle)
 	defer func() {
 		result.duration = time.Since(start)
 		if err != nil && ctx.Err() != nil {

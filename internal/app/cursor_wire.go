@@ -333,6 +333,8 @@ func (s *Server) forwardCursorAgent(
 		result.proxyLogWritten = !reqCtx.skipProxyLog
 		return result, nil
 	}
+	// 只能计 ccLoad 与本地 Bridge 之间的载荷，Bridge 与 Cursor 服务端之间不可见。
+	runCtx = cursorauth.WithTrafficAttempt(runCtx, newTrafficAttempt(withTrafficForwardModel(ctx, modelID), cfg))
 	events, err := runner.Run(runCtx, credential, request)
 	if errors.Is(err, cursorauth.ErrURLImageUnsupported) {
 		result := cursorErrorResult(cfg, http.StatusBadRequest, err.Error(), cooldown.ActionSkipChannel, format, "")

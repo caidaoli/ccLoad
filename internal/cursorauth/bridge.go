@@ -22,6 +22,7 @@ import (
 
 	sdkv1 "ccLoad/internal/cursorauth/sdkgen/sdk/v1"
 	"ccLoad/internal/cursorauth/sdkgen/sdk/v1/sdkv1connect"
+	"ccLoad/internal/traffic"
 )
 
 type bridgeState uint8
@@ -518,7 +519,19 @@ func (t *bridgeAuthTransport) RoundTrip(request *http.Request) (*http.Response, 
 	clone := request.Clone(request.Context())
 	clone.Header = request.Header.Clone()
 	clone.Header.Set("Authorization", "Bearer "+t.token)
-	return t.next.RoundTrip(clone)
+	meter, metered := request.Context().Value(bridgeMeterContextKey{}).(bridgeMeter)
+	if !metered {
+		return t.next.RoundTrip(clone)
+	}
+	if clone.Body != nil {
+		clone.Body = traffic.CountReads(clone.Body, meter.AddUpstreamOut)
+	}
+	response, err := t.next.RoundTrip(clone)
+	if err != nil {
+		return nil, err
+	}
+	response.Body = traffic.CountReads(response.Body, meter.AddUpstreamIn)
+	return response, nil
 }
 
 func validateBridgeClient(ctx context.Context, client *bridgeClient) error {

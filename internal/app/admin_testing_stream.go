@@ -84,6 +84,9 @@ func (s *Server) HandleChannelChat(c *gin.Context) {
 
 	originalModel := testReq.Model
 	clientProtocol := resolveClientProtocol(&testReq)
+	trafficCtx, trafficDone := s.meterDetection(c.Request.Context(), cfg, clientProtocol, model.LogSourceManualChat, model.RoutingModelName(originalModel))
+	defer trafficDone()
+	c.Request = c.Request.WithContext(trafficCtx)
 
 	urls := cfg.GetURLs()
 	if len(urls) == 0 {
@@ -530,7 +533,7 @@ func (s *Server) streamChatWithURLForProtocol(
 	}()
 
 	req, requestPlan, cancel, err := s.buildTestUpstreamRequestForProtocol(
-		c.Request.Context(), cfg, keySelection.requestCredential, testReq, originalModel, clientProtocol, upstreamProtocol, selectedURL,
+		withTrafficForwardModel(c.Request.Context(), attemptReq.Model), cfg, keySelection.requestCredential, testReq, originalModel, clientProtocol, upstreamProtocol, selectedURL,
 	)
 	if err != nil {
 		if isAutomaticProtocolTranslationFailure(cfg, err) {
