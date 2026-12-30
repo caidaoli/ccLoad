@@ -11,7 +11,7 @@ import (
  * @details 只计数据帧载荷，握手、帧头、掩码与控制帧不计；启用 permessage-deflate 时载荷是压缩后的大小。
  */
 type WebsocketConn struct {
-	net.Conn
+	net.Conn                          ///< 被计量的明文连接。
 	attempt   atomic.Pointer[Attempt] ///< 占用连接的尝试；回合结束后保留，回合外的帧归最近回合。
 	in        websocketFrames         ///< 读方向的帧状态，只由读取方使用。
 	out       websocketFrames         ///< 写方向的帧状态，只由写入方使用。

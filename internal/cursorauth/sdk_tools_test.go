@@ -286,6 +286,13 @@ func mustStruct(values map[string]any) *structpb.Struct {
 	return value
 }
 
+/**
+ * @brief 创建连接内存版 Agent 与控制服务的 Bridge 测试执行器。
+ * @param t 测试上下文；结束时关闭服务与会话。
+ * @param middleware 依次包裹服务端处理器，后传入的在外层。
+ * @return 已处于运行状态的执行器。
+ * @return 记录建会话、工具结果与用量的 Agent 服务桩。
+ */
 func newNativeToolTestRunner(t *testing.T, middleware ...func(http.Handler) http.Handler) (*SDKRunner, *nativeToolAgentHandler) {
 	t.Helper()
 	control := &nativeToolControlHandler{}

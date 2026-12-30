@@ -94,9 +94,12 @@ func (s *Server) responsesWebsocketTimeouts() (idle, ping time.Duration) {
 	return idle, ping
 }
 
-// HandleResponsesWebsocket terminates the downstream Responses WebSocket.
-// An explicit Session-Id binds conversation state to the authenticated subject,
-// so a downstream reconnect does not destroy transcript or upstream affinity.
+/**
+ * @brief 终结下游 Responses WebSocket 连接并按回合转发。
+ * @param c 已通过鉴权的升级请求。
+ * @details 显式 Session-Id 把会话状态绑定到鉴权主体，下游重连不丢失会话记录与上游亲和。
+ * @note 阻塞到连接关闭；服务关闭时发送 CloseGoingAway 并断开。升级前的拒绝写 HTTP 错误响应。
+ */
 func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 	if !websocket.IsWebSocketUpgrade(c.Request) {
 		c.JSON(http.StatusUpgradeRequired, gin.H{"error": "websocket upgrade required"})
@@ -344,8 +347,8 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
  * @brief 下游 Responses WebSocket 连接及其消息的流量归属。
  */
 type responsesWebsocketDownstream struct {
-	*websocket.Conn
-	turn *traffic.Request ///< 最近回合的请求句柄，回合外的消息也归它；首个回合前为 nil。
+	*websocket.Conn                  ///< 已升级的下游连接。
+	turn            *traffic.Request ///< 最近回合的请求句柄，回合外的消息也归它；首个回合前为 nil。
 }
 
 /**
@@ -1446,7 +1449,7 @@ func responsesWebsocketUpstreamHeaders(source http.Header) http.Header {
  */
 type responsesWebsocketBridgeWriter struct {
 	interrupt              *responsesWebsocketInterrupt
-	conn                   *responsesWebsocketDownstream
+	conn                   *responsesWebsocketDownstream ///< 接收转写消息并做流量归属的下游连接。
 	header                 http.Header
 	pending                bytes.Buffer
 	completed              bool

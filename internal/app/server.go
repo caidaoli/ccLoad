@@ -2288,9 +2288,13 @@ func (s *Server) HandleChannelKeys(c *gin.Context) {
 	s.handleGetChannelKeys(c, id)
 }
 
-// Shutdown 优雅关闭Server，等待所有后台goroutine完成
-// 参数ctx用于控制最大等待时间，超时后强制退出
-// 返回值：nil表示成功，context.DeadlineExceeded表示超时
+/**
+ * @brief 优雅关闭服务：停止后台任务，写入剩余日志与流量后关闭存储。
+ * @param ctx 限定等待时间；到期后不再等待未结束的任务与请求。
+ * @return nil 表示关闭完成。
+ * @return 等待超时返回 ctx.Err()，后台任务管理器或 Cursor Bridge 关闭失败返回其错误。
+ * @note 并发及重复调用安全；后续调用只等待首次关闭结束。超时返回时仍会写入已计量部分并关闭数据库连接。
+ */
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.modelCatalogSyncMu.Lock()
 	if s.isShuttingDown.Swap(true) {

@@ -121,8 +121,8 @@ func (s *Server) meterProxyExchange(c *gin.Context) (*traffic.Request, func()) {
  * @brief 按写出字节计量客户端响应体，其余能力沿用内层 ResponseWriter
  */
 type trafficResponseWriter struct {
-	gin.ResponseWriter
-	count func(int) ///< 接收每块实际写出的字节数
+	gin.ResponseWriter           ///< 实际写出响应的内层对象。
+	count              func(int) ///< 接收每块实际写出的字节数
 }
 
 /**

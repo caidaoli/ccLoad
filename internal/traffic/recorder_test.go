@@ -318,7 +318,7 @@ func TestRestoreAndSameSecondAcrossBatches(t *testing.T) {
  * @brief 按写出顺序收集日志及其流量的写出目标。
  */
 type logSink struct {
-	mu      sync.Mutex
+	mu      sync.Mutex        ///< 保护 entries。
 	entries []*model.LogEntry ///< 已写出的日志。
 }
 

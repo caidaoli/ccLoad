@@ -174,21 +174,21 @@ func getTraffic[T any](t *testing.T, env *trafficTestEnv, session, path string) 
  * @brief 历史接口响应中测试关心的字段。
  */
 type trafficHistoryBody struct {
-	Since         int64                      `json:"since"`
-	Until         int64                      `json:"until"`
-	Granularity   string                     `json:"granularity"`
-	Granularities []string                   `json:"granularities"`
-	Downgraded    bool                       `json:"downgraded"`
-	StartedAt     int64                      `json:"collection_started_at"`
-	CoveredSince  int64                      `json:"covered_since"`
-	CoveredUntil  int64                      `json:"covered_until"`
-	Totals        model.TrafficBytes         `json:"totals"`
-	Series        []model.TrafficSeriesPoint `json:"series"`
+	Since         int64                      `json:"since"`                 ///< 请求时段起点，Unix 秒。
+	Until         int64                      `json:"until"`                 ///< 请求时段终点，Unix 秒。
+	Granularity   string                     `json:"granularity"`           ///< 实际采用的趋势粒度。
+	Granularities []string                   `json:"granularities"`         ///< 该时段可选的粒度。
+	Downgraded    bool                       `json:"downgraded"`            ///< 请求的粒度是否被降级。
+	StartedAt     int64                      `json:"collection_started_at"` ///< 采集起点，Unix 秒。
+	CoveredSince  int64                      `json:"covered_since"`         ///< 实际覆盖起点，Unix 秒。
+	CoveredUntil  int64                      `json:"covered_until"`         ///< 实际覆盖终点，Unix 秒。
+	Totals        model.TrafficBytes         `json:"totals"`                ///< 时段合计。
+	Series        []model.TrafficSeriesPoint `json:"series"`                ///< 趋势时间桶。
 	Peak          struct {
-		Available bool  `json:"available"`
-		In        int64 `json:"in"`
-		Out       int64 `json:"out"`
-	} `json:"peak"`
+		Available bool  `json:"available"` ///< 当前筛选组合是否有峰值。
+		In        int64 `json:"in"`        ///< 入站峰值，字节每秒。
+		Out       int64 `json:"out"`       ///< 出站峰值，字节每秒。
+	} `json:"peak"` ///< 时段内的秒级峰值。
 }
 
 /**
@@ -435,10 +435,10 @@ func TestTrafficHistoryPeakSumsChannelsSendingInTheSameSecond(t *testing.T) {
  * @brief 排行接口响应中测试关心的字段。
  */
 type trafficRankingBody struct {
-	GroupBy     string                 `json:"group_by"`
-	Totals      model.TrafficBytes     `json:"totals"`
-	Denominator model.TrafficBytes     `json:"denominator"`
-	Rows        []model.TrafficRankRow `json:"rows"`
+	GroupBy     string                 `json:"group_by"`    ///< 实际采用的排行维度。
+	Totals      model.TrafficBytes     `json:"totals"`      ///< 筛选范围合计。
+	Denominator model.TrafficBytes     `json:"denominator"` ///< 占比分母。
+	Rows        []model.TrafficRankRow `json:"rows"`        ///< 排行行。
 }
 
 /**
@@ -569,11 +569,11 @@ func TestTrafficFilterOptionsFollowIdentity(t *testing.T) {
  * @brief 实时接口响应中测试关心的字段。
  */
 type trafficRealtimeBody struct {
-	StartedAt  int64               `json:"collection_started_at"`
-	CurveSince int64               `json:"curve_since"`
-	Curve      []model.TrafficPeak `json:"curve"`
-	TodayPeak  model.TrafficPeak   `json:"today_peak"`
-	Today      model.TrafficBytes  `json:"today"`
+	StartedAt  int64               `json:"collection_started_at"` ///< 采集起点，Unix 秒。
+	CurveSince int64               `json:"curve_since"`           ///< 曲线首点时刻，Unix 秒。
+	Curve      []model.TrafficPeak `json:"curve"`                 ///< 逐秒速率，字节每秒。
+	TodayPeak  model.TrafficPeak   `json:"today_peak"`            ///< 今日秒级峰值。
+	Today      model.TrafficBytes  `json:"today"`                 ///< 今日合计。
 }
 
 /**
