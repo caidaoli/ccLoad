@@ -23,6 +23,7 @@ import (
 	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/gin-gonic/gin"
@@ -810,6 +811,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return responsesWebsocketTurnResult{}, s.rejectPrivacyRequest(&proxyRequestContext{
 			clientModel: clientModel, clientProtocol: protocol.Codex, isStreaming: true,
 			tokenID: tokenIDInt64, clientIP: c.ClientIP(), startTime: startTime, privacySession: privacySession,
+			trafficRequest: traffic.RequestFrom(ctx),
 		}, err)
 	}
 	ctx = withPrivacySession(ctx, privacySession)
@@ -834,6 +836,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 		startTime:          startTime,
 		thinkingEffort:     thinkingEffort,
 		privacySession:     privacySession,
+		trafficRequest:     traffic.RequestFrom(ctx),
 		routingSession:     executionSession,
 		nativeCodexWS:      nativeCodexWS,
 		nativeCodexBody:    nativeRequestBody,

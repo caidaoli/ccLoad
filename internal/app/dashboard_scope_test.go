@@ -102,6 +102,10 @@ func TestDashboardLogsForceTokenScopeAndExposeSafeChannelFields(t *testing.T) {
 			ClientProtocol:           "codex",
 			UpstreamProtocol:         "openai",
 			PrivacyMaskNS:            12_345,
+			ClientIn:                 new(int64(11)),
+			ClientOut:                new(int64(12)),
+			UpstreamIn:               new(int64(13)),
+			UpstreamOut:              new(int64(14)),
 		},
 		{
 			Time:        now,
@@ -141,6 +145,10 @@ func TestDashboardLogsForceTokenScopeAndExposeSafeChannelFields(t *testing.T) {
 	assertJSONString(t, entry, "model", "gpt-5.6")
 	assertJSONString(t, entry, "actual_model", "gpt-5.6-2026-07-01")
 	assertJSONString(t, entry, "response_model", "gpt-5.6-served")
+	assertJSONNumber(t, entry, "client_in", 11)
+	assertJSONNumber(t, entry, "client_out", 12)
+	assertJSONNumber(t, entry, "upstream_in", 13)
+	assertJSONNumber(t, entry, "upstream_out", 14)
 	var upstreamWebsocket bool
 	if err := json.Unmarshal(entry["upstream_websocket"], &upstreamWebsocket); err != nil {
 		t.Fatalf("decode upstream_websocket: %v", err)

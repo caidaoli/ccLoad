@@ -20,6 +20,7 @@ type RequestInfo struct {
  * @brief 一次客户端请求（WebSocket 为一个回合）的计量句柄。
  * @details 请求模型确定前的字节立即计入全局、令牌、渠道与转发模型的逐秒合计；
  *          分钟增量与请求模型峰值暂存，由 SetModel 或 Done 按原来的秒补记。
+ *          日志经 Log 写出：只暂存最近一条，使最后一条能带上请求结束时的客户端收发量。
  */
 type Request struct {
 	rec        *Recorder          ///< 所属记账器。
@@ -33,7 +34,17 @@ type Request struct {
 	resolved     bool                              ///< 请求模型是否已确定。
 	pending      map[pendingKey]model.TrafficBytes ///< 请求模型确定前暂存的字节。
 	pendingSince int64                             ///< 最早暂存字节的秒。
-	logBytes     model.TrafficBytes                ///< 供日志读取：客户端侧累计，上游侧为尚未取走的部分。
+	logBytes     model.TrafficBytes                ///< 供日志读取：客户端侧累计，上游侧为尚未写入日志的部分。
+	heldLog      *heldLog                          ///< 最近一条尚未写出的日志。
+	ended        bool                              ///< 是否已结束，结束后到达的日志不再暂存。
+}
+
+/**
+ * @brief 等待补齐流量的日志。
+ */
+type heldLog struct {
+	entry *model.LogEntry       ///< 待写出的日志。
+	write func(*model.LogEntry) ///< 写出目标。
 }
 
 /**
@@ -102,11 +113,70 @@ func (q *Request) SetModel(name string) {
 }
 
 /**
- * @brief 结束请求；模型仍未确定时按空模型补记。
- * @note 之后仍可经句柄继续记账（例如后台排空上游响应）。
+ * @brief 结束请求：模型仍未确定时按空模型补记，并写出带客户端收发量的最后一条日志。
+ * @note 须在最后一次写客户端之后调用。之后仍可经句柄继续记账（例如后台排空上游响应）。
  */
 func (q *Request) Done() {
 	q.SetModel("")
+
+	q.rec.mu.Lock()
+	q.ended = true
+	last := q.takeHeldLog()
+	if last != nil {
+		last.entry.ClientIn, last.entry.ClientOut = new(q.logBytes.ClientIn), new(q.logBytes.ClientOut)
+	}
+	q.rec.mu.Unlock()
+	last.release()
+}
+
+/**
+ * @brief 写出本请求的一条日志，补齐自上一条日志以来的上游收发量。
+ * @param entry 待写出的日志，移交后调用方不得再修改。
+ * @param write 写出目标，恰好调用一次，不得回调本句柄。
+ * @note 并发安全。日志暂存到下一条日志、下一次上游发送或请求结束中最先发生的时刻，
+ *       因此失败尝试的日志不会等待后续长流；请求结束后到达的日志立即写出，不带客户端收发量。
+ *       接收者为 nil（请求未计量）时立即原样写出。
+ */
+func (q *Request) Log(entry *model.LogEntry, write func(*model.LogEntry)) {
+	if q == nil {
+		write(entry)
+		return
+	}
+	q.rec.mu.Lock()
+	previous := q.takeHeldLog()
+	q.heldLog = &heldLog{entry: entry, write: write}
+	var late *heldLog
+	if q.ended {
+		late = q.takeHeldLog()
+	}
+	q.rec.mu.Unlock()
+	previous.release()
+	late.release()
+}
+
+/**
+ * @brief 取出暂存的日志，并把尚未写入日志的上游收发量记到它名下。
+ * @return 待写出的日志，没有暂存时为 nil。
+ * @note 调用方须持有 rec.mu，并在释放锁后调用 release。
+ */
+func (q *Request) takeHeldLog() *heldLog {
+	held := q.heldLog
+	if held == nil {
+		return nil
+	}
+	held.entry.UpstreamIn, held.entry.UpstreamOut = new(q.logBytes.UpstreamIn), new(q.logBytes.UpstreamOut)
+	q.logBytes.UpstreamIn, q.logBytes.UpstreamOut = 0, 0
+	q.heldLog = nil
+	return held
+}
+
+/**
+ * @brief 写出已补齐流量的日志；接收者为 nil 时不做任何事。
+ */
+func (h *heldLog) release() {
+	if h != nil {
+		h.write(h.entry)
+	}
 }
 
 /**
@@ -123,30 +193,6 @@ func (q *Request) AddClientIn(n int) {
  */
 func (q *Request) AddClientOut(n int) {
 	q.add(0, model.TrafficScope{}, "", model.TrafficBytes{ClientOut: int64(n)})
-}
-
-/**
- * @brief 读取本请求与客户端之间的累计收发量，供日志使用。
- * @return 只有 ClientIn 与 ClientOut 非零。
- * @note 并发安全。
- */
-func (q *Request) ClientBytes() model.TrafficBytes {
-	q.rec.mu.Lock()
-	defer q.rec.mu.Unlock()
-	return model.TrafficBytes{ClientIn: q.logBytes.ClientIn, ClientOut: q.logBytes.ClientOut}
-}
-
-/**
- * @brief 取走自上次调用以来本请求各次尝试的上游收发量，供单条日志使用。
- * @return 只有 UpstreamIn 与 UpstreamOut 非零。
- * @note 并发安全；取走后清零，不影响汇总。
- */
-func (q *Request) TakeUpstreamBytes() model.TrafficBytes {
-	q.rec.mu.Lock()
-	defer q.rec.mu.Unlock()
-	taken := model.TrafficBytes{UpstreamIn: q.logBytes.UpstreamIn, UpstreamOut: q.logBytes.UpstreamOut}
-	q.logBytes.UpstreamIn, q.logBytes.UpstreamOut = 0, 0
-	return taken
 }
 
 /**
@@ -225,13 +271,19 @@ type Attempt struct {
 }
 
 /**
- * @brief 派生一次上游尝试的句柄。
+ * @brief 派生一次上游尝试的句柄，并立即写出上一次尝试留下的日志。
  * @param channelID 渠道稳定 ID。
  * @param channelName 渠道显示名称。
  * @param forwardModel 本次实际发往上游的模型。
  * @return 尝试句柄，请求结束后仍可记账。
+ * @note 须在发送开始时调用，此后的上游字节计入下一条日志。
  */
 func (q *Request) Attempt(channelID int64, channelName, forwardModel string) *Attempt {
+	q.rec.mu.Lock()
+	previous := q.takeHeldLog()
+	q.rec.mu.Unlock()
+	previous.release()
+
 	attempt := &Attempt{req: q, channelID: channelID, forwardModel: forwardModel}
 	if channelID != 0 {
 		attempt.channelScope = entityScope(model.TrafficScopeChannel, channelID)

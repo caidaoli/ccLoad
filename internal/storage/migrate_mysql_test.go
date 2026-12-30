@@ -243,6 +243,16 @@ func TestMySQL(t *testing.T) {
 		verifyUsageEstimateMigrationAndRoundTrip(t, env.db, store, DialectMySQL)
 	})
 
+	t.Run("LogTrafficMigrationAndRoundTrip", func(t *testing.T) {
+		cleanupMySQLTables(t, env.db)
+		store, err := CreateMySQLStoreForTest(env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		verifyLogTrafficMigrationAndRoundTrip(t, env.db, store, DialectMySQL)
+	})
+
 	t.Run("CostBreakdownMigrationAndRoundTrip", func(t *testing.T) {
 		cleanupMySQLTables(t, env.db)
 		store, err := CreateMySQLStoreForTest(env.dsn)

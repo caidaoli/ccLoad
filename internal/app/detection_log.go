@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"ccLoad/internal/config"
 	"ccLoad/internal/model"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 )
 
@@ -89,12 +91,26 @@ func detectionSkipLog(cfg *model.Config, logSource, modelName, reason string) *m
 	}
 }
 
+/**
+ * @brief 写入检测或测试日志，成功后记录 URL 结果。
+ * @param ctx 检测请求的上下文，提供流量句柄；调用时已取消则不写入，被取消的检测不计为渠道失败。
+ * @param entry 待写入的日志，移交后不得再修改。
+ * @note 有流量句柄时最迟在请求结束时写入，此时 ctx 往往已取消，故写入不受取消影响；否则同步写入。
+ */
 func (s *Server) persistDetectionLog(ctx context.Context, entry *model.LogEntry) {
-	if err := s.store.AddLog(ctx, entry); err != nil {
+	if err := ctx.Err(); err != nil {
 		log.Printf("[WARN] 检测日志写入失败: %v", err)
 		return
 	}
-	s.recordURLRequestFromLog(entry)
+	traffic.RequestFrom(ctx).Log(entry, func(entry *model.LogEntry) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.LogFlushTimeoutMs*time.Millisecond)
+		defer cancel()
+		if err := s.store.AddLog(ctx, entry); err != nil {
+			log.Printf("[WARN] 检测日志写入失败: %v", err)
+			return
+		}
+		s.recordURLRequestFromLog(entry)
+	})
 }
 
 /**

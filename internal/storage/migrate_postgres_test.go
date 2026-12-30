@@ -225,6 +225,16 @@ func TestPostgres(t *testing.T) {
 		verifyUsageEstimateMigrationAndRoundTrip(t, env.db, store, DialectPostgres)
 	})
 
+	t.Run("LogTrafficMigrationAndRoundTrip", func(t *testing.T) {
+		cleanupPostgresTables(t, env.db)
+		store, err := CreatePostgresStoreForTest(env.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		verifyLogTrafficMigrationAndRoundTrip(t, env.db, store, DialectPostgres)
+	})
+
 	t.Run("CostBreakdownMigrationAndRoundTrip", func(t *testing.T) {
 		cleanupPostgresTables(t, env.db)
 		store, err := CreatePostgresStoreForTest(env.dsn)

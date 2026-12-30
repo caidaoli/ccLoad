@@ -2434,6 +2434,19 @@ func TestUsageEstimateMigrationAndRoundTripSQLite(t *testing.T) {
 }
 
 /**
+ * @brief 验证 SQLite 旧日志迁移及日志流量持久化。
+ * @param t 测试上下文。
+ */
+func TestLogTrafficMigrationAndRoundTripSQLite(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	if err := migrate(context.Background(), db, DialectSQLite); err != nil {
+		t.Fatal(err)
+	}
+	verifyLogTrafficMigrationAndRoundTrip(t, db, sqlstore.NewSQLStore(db, "sqlite"), DialectSQLite)
+}
+
+/**
  * @brief 验证 SQLite 旧日志迁移及计费明细快照持久化。
  * @param t 测试上下文。
  */
@@ -2608,6 +2621,72 @@ func verifyUsageEstimateMigrationAndRoundTrip(t *testing.T, db *sql.DB, store St
 	}
 	if _, err := store.ListLogs(ctx, now.Add(-time.Minute), 10, 0, &model.LogFilter{Model: "estimated"}); err == nil || !strings.Contains(err.Error(), "usage_estimate") {
 		t.Fatalf("invalid estimate JSON error = %v", err)
+	}
+}
+
+/**
+ * @brief 验证旧库迁移及单条和批量写入保留四向流量，并区分未采集与已采集的零流量。
+ * @param t 测试上下文。
+ * @param db 测试数据库。
+ * @param store 测试存储。
+ * @param dialect 数据库方言。
+ */
+func verifyLogTrafficMigrationAndRoundTrip(t *testing.T, db *sql.DB, store Store, dialect Dialect) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now()
+	if err := store.AddLog(ctx, &model.LogEntry{Time: model.JSONTime{Time: now}, Model: "legacy", StatusCode: 200, Message: "legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"client_in", "client_out", "upstream_in", "upstream_out"} {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE logs DROP COLUMN "+column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := migrate(ctx, db, dialect); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const large = int64(5) << 32 // 超出 32 位，确认列宽
+	if err := store.AddLog(ctx, &model.LogEntry{
+		Time: model.JSONTime{Time: now}, Model: "last", StatusCode: 200, Message: "last",
+		ClientIn: new(large), ClientOut: new(large + 1), UpstreamIn: new(large + 2), UpstreamOut: new(large + 3),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BatchAddLogs(ctx, []*model.LogEntry{
+		{Time: model.JSONTime{Time: now}, Model: "earlier", StatusCode: 502, Message: "earlier", UpstreamIn: new(int64(0)), UpstreamOut: new(int64(7))},
+		{Time: model.JSONTime{Time: now}, Model: "unmetered", StatusCode: 200, Message: "unmetered"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"legacy":    `{}`,
+		"last":      `{"client_in":21474836480,"client_out":21474836481,"upstream_in":21474836482,"upstream_out":21474836483}`,
+		"earlier":   `{"upstream_in":0,"upstream_out":7}`,
+		"unmetered": `{}`,
+	} {
+		logs, err := store.ListLogs(ctx, now.Add(-time.Minute), 10, 0, &model.LogFilter{Model: name})
+		if err != nil || len(logs) != 1 {
+			t.Fatalf("%s logs: %+v, error = %v", name, logs, err)
+		}
+		encoded, err := json.Marshal(logs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			ClientIn    *int64 `json:"client_in,omitempty"`
+			ClientOut   *int64 `json:"client_out,omitempty"`
+			UpstreamIn  *int64 `json:"upstream_in,omitempty"`
+			UpstreamOut *int64 `json:"upstream_out,omitempty"`
+		}
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if traffic, err := json.Marshal(got); err != nil || string(traffic) != want {
+			t.Fatalf("%s traffic = %s, want %s (error = %v)", name, traffic, want, err)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -229,6 +230,181 @@ func TestProxyTrafficChannelFailover(t *testing.T) {
 	}
 	if got := forwarded["gpt-4o-mini"].Bytes.UpstreamOut; got != secondReceived.Load() {
 		t.Fatalf("forward model gpt-4o-mini upstream out = %d, want %d", got, secondReceived.Load())
+	}
+}
+
+/**
+ * @brief 应答首个 SSE 事件后等待放行，再写完其余事件的上游。
+ * @param t 测试上下文。
+ * @param received 累计收到的请求体字节数。
+ * @return 监听本地端口的上游服务。
+ * @return 放行函数，可重复调用；测试结束时自动放行。
+ */
+func newGatedStreamUpstream(t *testing.T, received *atomic.Int64) (*httptest.Server, func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, trafficStreamHead)
+		w.(http.Flusher).Flush()
+		<-gate
+		_, _ = io.WriteString(w, trafficStreamTail)
+	}))
+	t.Cleanup(upstream.Close)
+	t.Cleanup(release)
+	return upstream, release
+}
+
+/**
+ * @brief OpenAI 上游分两段发送的流式应答。
+ */
+const (
+	trafficStreamHead = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n"
+	trafficStreamTail = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}` + "\n\ndata: [DONE]\n\n"
+)
+
+/**
+ * @brief 经本地端口发起流式请求，收到响应头后返回。
+ * @param t 测试上下文。
+ * @param env 代理环境。
+ * @param body 请求体。
+ * @return 尚未读完的响应正文，测试结束时关闭。
+ */
+func openTrafficStream(t *testing.T, env *proxyTestEnv, body string) io.Reader {
+	t.Helper()
+	proxy := httptest.NewServer(env.engine)
+	t.Cleanup(proxy.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, proxy.URL+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "test-api-key")
+	resp, err := proxy.Client().Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.Body
+}
+
+/**
+ * @brief 验证两次失败后换渠道成功的流式请求：失败日志不等流结束即可查到，各日志流量之和等于汇总。
+ * @param t 测试上下文。
+ */
+func TestProxyLogTrafficAcrossFailover(t *testing.T) {
+	const failReply = `{"error":{"message":"upstream exploded","type":"server_error"}}`
+	var firstReceived, secondReceived, thirdReceived atomic.Int64
+	first := newCountingUpstream(t, http.StatusInternalServerError, failReply, &firstReceived)
+	second := newCountingUpstream(t, http.StatusInternalServerError, failReply, &secondReceived)
+	third, finishStream := newGatedStreamUpstream(t, &thirdReceived)
+	env := setupTrafficTestEnv(t, []testChannel{
+		{name: "first", models: "gpt-4o", apiKey: "sk-first"},
+		{name: "second", models: "gpt-4o", apiKey: "sk-second"},
+		{name: "third", models: "gpt-4o", apiKey: "sk-third"},
+	}, map[int]string{0: first.URL, 1: second.URL, 2: third.URL})
+
+	body := `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	stream := openTrafficStream(t, env, body)
+	for _, entry := range waitForProxyLogs(t, env, 2) {
+		if entry.StatusCode != http.StatusInternalServerError || entry.ClientIn != nil || entry.ClientOut != nil ||
+			entry.UpstreamIn == nil || *entry.UpstreamIn != int64(len(failReply)) ||
+			entry.UpstreamOut == nil || *entry.UpstreamOut != firstReceived.Load() {
+			t.Fatalf("failure log = %+v, want only the bytes of its own attempt", entry)
+		}
+	}
+
+	finishStream()
+	streamed, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	shutdownForTraffic(t, env.server)
+
+	var sum model.TrafficBytes
+	logs := waitForProxyLogs(t, env, 3)
+	for _, entry := range logs {
+		sum.UpstreamIn += *entry.UpstreamIn
+		sum.UpstreamOut += *entry.UpstreamOut
+		if entry.ClientIn == nil {
+			continue
+		}
+		if entry.StatusCode != http.StatusOK || *entry.ClientOut != int64(len(streamed)) {
+			t.Fatalf("log with client bytes = %+v, want the successful one with all %d streamed bytes", entry, len(streamed))
+		}
+		sum.ClientIn += *entry.ClientIn
+		sum.ClientOut += *entry.ClientOut
+	}
+	want := model.TrafficBytes{
+		ClientIn:    int64(len(body)),
+		ClientOut:   int64(len(streamed)),
+		UpstreamIn:  int64(2*len(failReply) + len(trafficStreamHead) + len(trafficStreamTail)),
+		UpstreamOut: firstReceived.Load() + secondReceived.Load() + thirdReceived.Load(),
+	}
+	if totals := trafficTotals(t, env.store, recentTraffic()); sum != want || totals != want {
+		t.Fatalf("logs sum = %+v, totals = %+v, want %+v", sum, totals, want)
+	}
+}
+
+/**
+ * @brief 验证关闭开始、日志 Worker 已退出后才结束的请求仍会写出日志。
+ * @param t 测试上下文。
+ */
+func TestShutdownKeepsLogOfInflightRequest(t *testing.T) {
+	var received atomic.Int64
+	upstream, finishStream := newGatedStreamUpstream(t, &received)
+	env := setupTrafficTestEnv(t, []testChannel{{name: "only", models: "gpt-4o", apiKey: "sk-only"}},
+		map[int]string{0: upstream.URL})
+	stream := openTrafficStream(t, env, `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- env.server.Shutdown(ctx) }()
+	<-env.server.shutdownCh
+	env.server.wg.Wait()
+
+	finishStream()
+	streamed, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if entry := waitForProxyLogs(t, env, 1)[0]; entry.StatusCode != http.StatusOK || entry.ClientOut == nil || *entry.ClientOut != int64(len(streamed)) {
+		t.Fatalf("log = %+v, want the completed stream with %d client bytes", entry, len(streamed))
+	}
+}
+
+/**
+ * @brief 验证检测日志在请求结束时带流量写入，即使请求上下文已先行取消。
+ * @param t 测试上下文。
+ */
+func TestDetectionLogCarriesRequestTraffic(t *testing.T) {
+	env := setupTrafficTestEnv(t, nil, nil)
+	handle, done := env.server.beginTraffic(traffic.RequestInfo{Source: model.LogSourceManualTest})
+	ctx, cancel := context.WithCancel(traffic.WithRequest(context.Background(), handle))
+	attempt := handle.Attempt(1, "alpha", "gpt-4o")
+	attempt.AddUpstreamOut(5)
+	attempt.AddUpstreamIn(7)
+	env.server.persistDetectionLog(ctx, &model.LogEntry{
+		Time: model.JSONTime{Time: time.Now()}, LogSource: model.LogSourceManualTest, ChannelID: 1, Model: "gpt-4o", StatusCode: http.StatusOK,
+	})
+	cancel()
+	done()
+
+	logs, err := env.store.ListLogs(context.Background(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: model.LogSourceManualTest})
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("logs = %+v, error = %v, want 1", logs, err)
+	}
+	if entry := logs[0]; entry.UpstreamOut == nil || *entry.UpstreamOut != 5 || entry.UpstreamIn == nil || *entry.UpstreamIn != 7 {
+		t.Fatalf("log = %+v, want upstream out 5 in 7", entry)
 	}
 }
 

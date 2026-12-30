@@ -129,7 +129,7 @@ func TestTransportCountsCompressedResponse(t *testing.T) {
 				wantOut = len("request body")
 			}
 			want := model.TrafficBytes{UpstreamIn: int64(tc.wantIn), UpstreamOut: int64(wantOut)}
-			if total := req.TakeUpstreamBytes(); total != want {
+			if total := finish(rec, req); total != want {
 				t.Fatalf("bytes = %+v, want %+v", total, want)
 			}
 		})
@@ -165,7 +165,7 @@ func TestTransportCountsRedirectedBodyEveryTime(t *testing.T) {
 	if received != 2*len(payload) {
 		t.Fatalf("server received %d bytes", received)
 	}
-	if got := req.TakeUpstreamBytes().UpstreamOut; got != 2*int64(len(payload)) {
+	if got := finish(rec, req).UpstreamOut; got != 2*int64(len(payload)) {
 		t.Fatalf("upstream out = %d, want %d", got, 2*len(payload))
 	}
 }
@@ -193,7 +193,7 @@ func TestTransportCountsReplayedBody(t *testing.T) {
 	}
 	do(t, &http.Client{Transport: NewTransport(replaying, false)}, httpReq)
 
-	if got := req.TakeUpstreamBytes().UpstreamOut; got != 10 {
+	if got := finish(rec, req).UpstreamOut; got != 10 {
 		t.Fatalf("upstream out = %d, want 10", got)
 	}
 }
@@ -273,7 +273,7 @@ func TestCountReads(t *testing.T) {
 	if got, err := io.ReadAll(body); err != nil || string(got) != "hello" {
 		t.Fatalf("read %q, %v", got, err)
 	}
-	if got := req.ClientBytes(); got != (model.TrafficBytes{ClientIn: 5}) {
+	if got := finish(rec, req); got != (model.TrafficBytes{ClientIn: 5}) {
 		t.Fatalf("client bytes = %+v", got)
 	}
 }

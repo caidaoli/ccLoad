@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +79,17 @@ func sumOf(batch model.TrafficBatch, match func(model.TrafficDims) bool) model.T
  * @return 恒为 true。
  */
 func anyDims(model.TrafficDims) bool { return true }
+
+/**
+ * @brief 结束请求并汇总记账器中的全部字节。
+ * @param rec 只含该请求流量的记账器。
+ * @param req 待结束的请求。
+ * @return 该请求四个方向的字节数。
+ */
+func finish(rec *Recorder, req *Request) model.TrafficBytes {
+	req.Done()
+	return sumOf(rec.Take(), anyDims)
+}
 
 /**
  * @brief 验证规格验收示例 1：一次上传、两个渠道各发送一次，客户端上传只计一次。
@@ -302,29 +315,121 @@ func TestRestoreAndSameSecondAcrossBatches(t *testing.T) {
 }
 
 /**
- * @brief 验证日志取数：客户端量是请求累计值，上游量是自上次取走以来的增量。
+ * @brief 按写出顺序收集日志及其流量的写出目标。
+ */
+type logSink struct {
+	mu      sync.Mutex
+	entries []*model.LogEntry ///< 已写出的日志。
+}
+
+/**
+ * @brief 接收一条写出的日志。
+ * @param entry 已补齐流量的日志。
+ */
+func (s *logSink) write(entry *model.LogEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = append(s.entries, entry)
+}
+
+/**
+ * @brief 断言已写出的日志及其四向流量，依次为客户端入、客户端出、上游入、上游出。
+ * @param t 测试上下文。
+ * @param want 每条日志的期望文本，未记录的方向为 "-"。
+ */
+func (s *logSink) expect(t *testing.T, want ...string) {
+	t.Helper()
+	got := make([]string, 0, len(s.entries))
+	for _, e := range s.entries {
+		text := e.Message
+		for _, n := range []*int64{e.ClientIn, e.ClientOut, e.UpstreamIn, e.UpstreamOut} {
+			if n == nil {
+				text += " -"
+			} else {
+				text += " " + strconv.FormatInt(*n, 10)
+			}
+		}
+		got = append(got, text)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("written logs = %q, want %q", got, want)
+	}
+}
+
+/**
+ * @brief 验证日志在下一次上游发送或下一条日志到来时即写出，客户端量只写在最后一条。
  * @param t 测试上下文。
  */
-func TestRequestBytesForLogs(t *testing.T) {
+func TestRequestLogsReleaseAndShareClientBytes(t *testing.T) {
 	rec, _ := newTestRecorder()
 	req := rec.NewRequest(RequestInfo{})
+	var sink logSink
+	log := func(name string) { req.Log(&model.LogEntry{Message: name}, sink.write) }
+
 	req.AddClientIn(10)
 	first := req.Attempt(1, "alpha", "m")
 	first.AddUpstreamOut(11)
 	first.AddUpstreamOut(11)
 	first.AddUpstreamIn(3)
-	if got := req.TakeUpstreamBytes(); got != (model.TrafficBytes{UpstreamOut: 22, UpstreamIn: 3}) {
-		t.Fatalf("first take = %+v", got)
-	}
-	req.Attempt(2, "beta", "m").AddUpstreamIn(5)
+	log("first")
+	first.AddUpstreamIn(1) // 日志之后、下次发送之前到达的尾部
+	sink.expect(t)
+
+	second := req.Attempt(2, "beta", "m")
+	sink.expect(t, "first - - 4 22")
+	second.AddUpstreamIn(5)
+	log("second")
+	log("summary")
+	sink.expect(t, "first - - 4 22", "second - - 5 0")
+
 	req.AddClientOut(7)
 	req.Done()
+	sink.expect(t, "first - - 4 22", "second - - 5 0", "summary 10 7 0 0")
+
 	first.AddUpstreamIn(2) // 请求结束后后台排空
-	if got := req.TakeUpstreamBytes(); got != (model.TrafficBytes{UpstreamIn: 7}) {
-		t.Fatalf("second take = %+v", got)
+	log("late")
+	sink.expect(t, "first - - 4 22", "second - - 5 0", "summary 10 7 0 0", "late - - 2 0")
+}
+
+/**
+ * @brief 验证没有请求句柄时日志立即写出且不带流量。
+ * @param t 测试上下文。
+ */
+func TestLogWithoutRequestIsWrittenImmediately(t *testing.T) {
+	var sink logSink
+	RequestFrom(t.Context()).Log(&model.LogEntry{Message: "plain"}, sink.write)
+	sink.expect(t, "plain - - - -")
+}
+
+/**
+ * @brief 验证写日志、上游发送与请求结束并发时，每条日志恰好写出一次且上游量不重不漏。
+ * @param t 测试上下文。
+ */
+func TestConcurrentLogsAreWrittenOnce(t *testing.T) {
+	rec, _ := newTestRecorder()
+	const workers, logs = 8, 100
+	req := rec.NewRequest(RequestInfo{})
+	var sink logSink
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for range logs {
+				req.Attempt(1, "alpha", "m").AddUpstreamOut(1)
+				req.Log(&model.LogEntry{}, sink.write)
+			}
+		})
 	}
-	if got := req.ClientBytes(); got != (model.TrafficBytes{ClientIn: 10, ClientOut: 7}) {
-		t.Fatalf("client bytes = %+v", got)
+	wg.Go(req.Done)
+	wg.Wait()
+
+	var upstreamOut int64
+	seen := make(map[*model.LogEntry]bool)
+	for _, entry := range sink.entries {
+		seen[entry] = true
+		upstreamOut += *entry.UpstreamOut
+	}
+	if len(sink.entries) != workers*logs || len(seen) != workers*logs || upstreamOut != workers*logs {
+		t.Fatalf("written %d logs (%d distinct) with %d upstream bytes, want %d each", len(sink.entries), len(seen), upstreamOut, workers*logs)
 	}
 }
 

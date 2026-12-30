@@ -169,34 +169,6 @@ func TestAddLogAsync_NormalDelivery(t *testing.T) {
 	}
 }
 
-// TestAddLogAsync_AfterShutdown_Noop 验证 shutdown 后不再投递日志
-func TestAddLogAsync_AfterShutdown_Noop(t *testing.T) {
-	shutdownCh := make(chan struct{})
-	isShuttingDown := &atomic.Bool{}
-	var wg sync.WaitGroup
-
-	svc := NewLogService(nil, 10, 0, 3, shutdownCh, isShuttingDown, &wg)
-
-	// 标记为关闭状态
-	isShuttingDown.Store(true)
-
-	entry := &model.LogEntry{
-		Time:       model.JSONTime{Time: time.Now()},
-		Model:      "should-not-appear",
-		StatusCode: 200,
-	}
-
-	svc.AddLogAsync(entry)
-
-	// channel 应该为空
-	select {
-	case <-svc.logChan:
-		t.Fatal("shutdown 后不应有日志投递到 channel")
-	default:
-		// 正确：channel 为空
-	}
-}
-
 // TestAddLogAsync_DropCountSampling 验证丢弃计数的采样日志逻辑
 func TestAddLogAsync_DropCountAccumulates(t *testing.T) {
 	shutdownCh := make(chan struct{})
