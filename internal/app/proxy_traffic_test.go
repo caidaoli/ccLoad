@@ -307,7 +307,8 @@ func openTrafficStream(t *testing.T, env *proxyTestEnv, body string) io.Reader {
 }
 
 /**
- * @brief 验证两次失败后换渠道成功的流式请求：失败日志不等流结束即可查到，各日志流量之和等于汇总。
+ * @brief 验证两次失败后换渠道成功的流式请求：失败日志不等流结束即可查到，各日志流量之和等于汇总，
+ *        清理日志不改变已记录的汇总与峰值。
  * @param t 测试上下文。
  */
 func TestProxyLogTrafficAcrossFailover(t *testing.T) {
@@ -359,8 +360,61 @@ func TestProxyLogTrafficAcrossFailover(t *testing.T) {
 		UpstreamIn:  int64(2*len(failReply) + len(trafficStreamHead) + len(trafficStreamTail)),
 		UpstreamOut: firstReceived.Load() + secondReceived.Load() + thirdReceived.Load(),
 	}
-	if totals := trafficTotals(t, env.store, recentTraffic()); sum != want || totals != want {
+	filter := recentTraffic()
+	if totals := trafficTotals(t, env.store, filter); sum != want || totals != want {
 		t.Fatalf("logs sum = %+v, totals = %+v, want %+v", sum, totals, want)
+	}
+
+	ctx := context.Background()
+	global := model.TrafficScope{Kind: model.TrafficScopeGlobal}
+	peak, err := env.store.TrafficPeak(ctx, global, filter.Since, filter.Until)
+	if err != nil || peak.In == 0 || peak.Out == 0 {
+		t.Fatalf("TrafficPeak = %+v, %v", peak, err)
+	}
+	if err := env.store.CleanupLogsBefore(ctx, filter.Until); err != nil {
+		t.Fatalf("CleanupLogsBefore: %v", err)
+	}
+	waitForProxyLogs(t, env, 0)
+	after, err := env.store.TrafficPeak(ctx, global, filter.Since, filter.Until)
+	if totals := trafficTotals(t, env.store, filter); err != nil || totals != want || after != peak {
+		t.Fatalf("after log cleanup: totals = %+v, peak = %+v (%v), want %+v and %+v", totals, after, err, want, peak)
+	}
+}
+
+/**
+ * @brief 多模态回退改写转发模型后，流量仍按客户端请求的模型归集，上游量另记在实际发送的模型下。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficMultimodalFallbackKeepsRequestModel(t *testing.T) {
+	var received atomic.Int64
+	upstream := newCountingUpstream(t, http.StatusOK, trafficOKReply, &received)
+	env := setupTrafficTestEnv(t, []testChannel{{name: "vision", models: "gpt-vision", apiKey: "sk-vision"}},
+		map[int]string{0: upstream.URL})
+	env.server.setMultimodalFallbackModels(map[string]string{"gpt-text": "gpt-vision"})
+
+	response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+		"model": "gpt-text",
+		"messages": []map[string]any{{"role": "user", "content": []map[string]any{
+			{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,iVBORw0KGgo="}},
+		}}},
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	shutdownForTraffic(t, env.server)
+
+	totals := trafficTotals(t, env.store, recentTraffic())
+	if totals.ClientIn == 0 || totals.UpstreamOut != received.Load() || totals.UpstreamIn != int64(len(trafficOKReply)) {
+		t.Fatalf("totals = %+v, upstream received %d", totals, received.Load())
+	}
+	requested := trafficRank(t, env.store, model.TrafficGroupRequestModel)
+	if len(requested) != 1 || requested["gpt-text"].Bytes != totals {
+		t.Fatalf("request model rank = %+v, want all traffic under gpt-text", requested)
+	}
+	forwarded := trafficRank(t, env.store, model.TrafficGroupForwardModel)
+	upstreamOnly := model.TrafficBytes{UpstreamIn: totals.UpstreamIn, UpstreamOut: totals.UpstreamOut}
+	if forwarded["gpt-vision"].Bytes != upstreamOnly {
+		t.Fatalf("forward model rank = %+v, want upstream bytes under gpt-vision", forwarded)
 	}
 }
 

@@ -75,6 +75,7 @@ type credential struct {
 | 渠道/Key/URL、模型后缀、动态思考等级、多模态回退 | `selector*.go`、`key_selector.go`、`url_selector.go`、`reasoning_*.go`；[路由契约](.claude/agent-guide/routing.md)，动态思考另读[判档契约](.claude/agent-guide/reasoning-auto.md) |
 | 上游认证、请求指纹、provider wire | 各提供商 `*_wire.go` / `*_credentials.go` / `internal/*auth/`；[上游契约](.claude/agent-guide/upstream.md) |
 | Registry 与协议转换 | `internal/protocol/registry.go` → `builtin/register.go` → `builtin/cliproxy_adapter.go`；[转换边界](.claude/agent-guide/protocol.md)，快照来源见 `internal/protocol/cliproxy/UPSTREAM.md` |
+| 代理流量计量与统计 | `internal/traffic/`、`proxy_traffic.go`、`admin_traffic.go`；[计量契约](.claude/agent-guide/proxy.md#代理流量计量)、[存储与查询](.claude/agent-guide/runtime-storage.md#代理流量存储与查询)；新增上游推理发送点前必读 |
 | 计费、访问控制、OAuth 额度 | `internal/util/cost_calculator.go`、`internal/oauthcost/`、`oauth_quota_cost.go`；[计费契约](.claude/agent-guide/billing.md) |
 | 系统设置、超时、连接、存储与迁移 | `config_service.go`、`internal/storage/`；[运行与存储契约](.claude/agent-guide/runtime-storage.md)；写库后按改动失效 `InvalidateChannelListCache` / `InvalidateAPIKeysCache` |
 | Admin API、管理账户与定时任务 | `admin_types.go` → `admin_<feature>.go` → `server.go:SetupRoutes`；账户核心为 `channel_management_service.go`；[管理与定时任务](.claude/agent-guide/runtime-storage.md#渠道管理与定时检测) |

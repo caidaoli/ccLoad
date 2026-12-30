@@ -498,4 +498,5 @@ The admin console shows requests, logs, token usage, and channel state in real t
   - Custom time range selector for flexible analysis
   - Per API token ID classification for multi-tenant billing
   - Supports Gemini/OpenAI cache token visualization
+- 📶 **Proxy Traffic** - The Traffic page shows bytes received and sent on both the client and upstream sides, the live rate and peaks, hourly or daily history, and rankings by channel, model, token and protocol; log details show the traffic of each request. Only body bytes as transferred are counted (no headers or TCP/TLS overhead), so figures differ from NIC counters and cloud bills. Minute data is kept for 90 days and daily data permanently. API token users see only their own traffic. Scripts can read `/dashboard/traffic/{realtime,history,ranking,filter-options}` with the Admin API Key
 - 🎛️ **Log Column Customization** - Click the gear icon to show/hide columns, settings auto-saved to browser

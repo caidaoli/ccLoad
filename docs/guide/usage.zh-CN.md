@@ -499,4 +499,5 @@ Claude-API-1,sk-ant-xxx,"[{""url"":""https://api.anthropic.com"",""protocols"":[
   - 自定义时间范围，想看哪段看哪段
   - 按API令牌分类，多租户也能分账
   - 支持Gemini/OpenAI缓存Token展示
+- 📶 **代理流量** - “流量统计”页展示客户端与上游两侧的收发字节、实时速率与峰值、按小时或天的历史，以及按渠道、模型、令牌和协议的排行；日志详情显示单次请求的流量。只计实际传输的正文字节（不含请求头和 TCP/TLS 开销），与网卡计数和云账单会有差异。分钟数据保留 90 天，每日数据永久保留。API 令牌用户只能看到自己的流量。脚本可用 Admin API Key 读取 `/dashboard/traffic/{realtime,history,ranking,filter-options}`
 - 🎛️ **日志列显隐自定义** - 点击齿轮图标按需显示/隐藏列，设置自动保存到浏览器

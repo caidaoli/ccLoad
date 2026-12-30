@@ -131,7 +131,7 @@ storage/
 ├── schema/      # 表结构定义（DefineXxxTable）与 SQLite/MySQL/PostgreSQL 差异化 Schema 构建器
 ├── sql/         # 三种数据库共用的 SQL 实现：渠道配置、API 密钥、冷却、URL 状态、日志、
 │                # 调试日志、指标统计、认证令牌及其统计、Web 会话、系统设置、
-│                # OAuth 额度费用、事务、副本写入
+│                # OAuth 额度费用、代理流量、事务、副本写入
 └── sqlite/      # 仅 SQLite 专属测试
 ```
 
@@ -150,6 +150,7 @@ storage/
 - `logs` - 请求日志（含base_url上游URL追踪）
 - `debug_logs` - 调试日志（上游请求/响应原始数据，独立清理策略）
 - `auth_tokens` - 认证令牌（支持费用限额、模型/渠道限制、并发限制、首字节时间记录）
+- `traffic_*` - 代理流量汇总（分钟与每日的用量和峰值、实体名称、采集起点），留存独立于日志
 - `web_sessions` - 可绑定 API Token 的角色化 Web 会话
 - `system_settings` - 系统配置（数据库存储，保存后自动重启生效）
 

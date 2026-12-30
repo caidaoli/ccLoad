@@ -380,11 +380,54 @@ func TestTrafficHistoryPeakRequiresExactlyOneScope(t *testing.T) {
 		{"own token and model", env, trafficOwnerSession, "&model=gpt", false, 0, 0},
 		{"own token and channel", env, trafficOwnerSession, "&channel_id=" + id(env.alpha), false, 0, 0},
 		{"own token, hidden channel ignored", hidden, trafficOwnerSession, "&channel_id=" + id(hidden.alpha), true, 400, 300},
+		{"deleted channel and token", env, trafficAdminSession, "&channel_id=" + id(env.gone) + "&auth_token_id=" + id(env.owner), false, 0, 0},
 	} {
 		got := getTraffic[trafficHistoryBody](t, tt.env, tt.session, "history?range=today"+tt.query).Peak
 		if got.Available != tt.available || got.In != tt.in || got.Out != tt.out {
 			t.Errorf("%s: peak=%+v, want {%v %d %d}", tt.name, got, tt.available, tt.in, tt.out)
 		}
+	}
+	// 渠道删除后，组合筛选仍能查到它的历史流量
+	totals := getTraffic[trafficHistoryBody](t, env, trafficAdminSession,
+		"history?range=today&channel_id="+id(env.gone)+"&auth_token_id="+id(env.owner)).Totals
+	if want := (model.TrafficBytes{UpstreamIn: 30, UpstreamOut: 10}); totals != want {
+		t.Errorf("deleted channel and token: totals=%+v, want %+v", totals, want)
+	}
+}
+
+/**
+ * @brief 两个渠道各发 1 MB：不同秒发送时全局出站峰值为 8 Mbps，同一秒发送时为 16 Mbps。
+ * @param t 测试上下文
+ */
+func TestTrafficHistoryPeakSumsChannelsSendingInTheSameSecond(t *testing.T) {
+	const mb = 1_000_000
+	for _, tt := range []struct {
+		name string
+		gap  time.Duration
+		want int64 // 字节每秒
+	}{
+		{"different seconds", time.Second, mb},
+		{"same second", 0, 2 * mb},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newTrafficTestEnv(t, true)
+			now := env.today
+			recorder := traffic.NewRecorder(func() time.Time { return now })
+			request := recorder.NewRequest(traffic.RequestInfo{Source: model.LogSourceProxy})
+			request.SetModel("gpt")
+			request.Attempt(env.alpha, "alpha-channel", "gpt").AddUpstreamOut(mb)
+			now = now.Add(tt.gap)
+			request.Attempt(env.bravo, "secret-channel", "gpt").AddUpstreamOut(mb)
+			request.Done()
+			if err := env.server.store.AddTrafficBatch(context.Background(), recorder.Take()); err != nil {
+				t.Fatalf("AddTrafficBatch: %v", err)
+			}
+
+			got := getTraffic[trafficHistoryBody](t, env, trafficAdminSession, "history?range=today").Peak
+			if !got.Available || got.Out != tt.want {
+				t.Fatalf("peak=%+v, want out=%d", got, tt.want)
+			}
+		})
 	}
 }
 
