@@ -561,6 +561,7 @@ func (s *Server) callSystemOne(ctx context.Context, cfg *model.Config, key, base
 	start := time.Now()
 	defer func() { result.duration = time.Since(start) }()
 	result.actualModel = s.resolveFinalUpstreamModel(cfg, row, string(protocol.SystemOne))
+	ctx = withTrafficForwardModel(ctx, result.actualModel)
 	provider := reasoningProvider(result.actualModel)
 	prompt := resolveReasoningPrompt(template, custom, result.actualModel)
 	result.baseURL = baseURL
