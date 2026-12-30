@@ -273,6 +273,9 @@ func (s *Server) HandleChannelImageGeneration(c *gin.Context) {
 		return
 	}
 	runtimeCfg = s.imageGenerationRuntimeConfig(runtimeCfg, imageReq.GenerationAPI)
+	trafficCtx, trafficDone := s.meterDetection(c.Request.Context(), runtimeCfg, util.ProtocolOpenAI, model.LogSourceManualTest, model.RoutingModelName(imageReq.Model))
+	defer trafficDone()
+	c.Request = c.Request.WithContext(trafficCtx)
 
 	result := s.testChannelImageGenerationByAPI(c.Request.Context(), runtimeCfg, keySelection.requestCredential, &imageReq)
 	if imageReq.GenerationAPI == imageGenerationAPIMiniMax {
@@ -672,7 +675,7 @@ func (s *Server) testChannelImageGenerationWithURL(
 	body = applyBodyRules("application/json", body, cfg.BodyRules())
 	actualModel = resolveModelAfterBodyRules(actualModel, cfg.BodyRules())
 
-	ctx, timeout := s.newChannelTestTimeoutContextWithTimeouts(parent, false, s.resolveProtocolTimeouts(protocol.TransformPlan{
+	ctx, timeout := s.newChannelTestTimeoutContextWithTimeouts(withTrafficForwardModel(parent, actualModel), false, s.resolveProtocolTimeouts(protocol.TransformPlan{
 		UpstreamProtocol: protocol.OpenAI,
 	}))
 	defer timeout.cancelAll()
@@ -851,7 +854,7 @@ func (s *Server) testResponsesImageGeneration(
 		body = prepareCodexOAuthResponsesBody(cfg, protocol.Codex, "/v1/responses", body, nil)
 		body = applyBodyRules("application/json", body, cfg.BodyRules())
 	}
-	ctx, timeout := s.newChannelTestTimeoutContextWithTimeouts(parent, false, s.resolveProtocolTimeouts(protocol.TransformPlan{
+	ctx, timeout := s.newChannelTestTimeoutContextWithTimeouts(withTrafficForwardModel(parent, actualModel), false, s.resolveProtocolTimeouts(protocol.TransformPlan{
 		UpstreamProtocol: protocol.Codex,
 	}))
 	defer timeout.cancelAll()

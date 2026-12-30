@@ -1030,6 +1030,8 @@ func (s *Server) testOAuthCredentialChannel(
 		Stream:          false,
 		WaitForCapacity: true,
 	}
+	ctx, trafficDone := s.meterDetection(ctx, runtimeCfg, req.ClientProtocol, model.LogSourceManualTest, model.RoutingModelName(modelName))
+	defer trafficDone()
 	return s.testChannelAPI(ctx, runtimeCfg, keySelection.requestCredential, req), testedCfg, testedAccessToken, nil
 }
 

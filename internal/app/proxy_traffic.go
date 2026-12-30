@@ -72,6 +72,26 @@ func (s *Server) beginTraffic(info traffic.RequestInfo) (*traffic.Request, func(
 }
 
 /**
+ * @brief 为定时检测与管理测试建立无令牌的请求句柄，替换 ctx 中已有的句柄
+ * @param ctx 检测的父上下文
+ * @param cfg 被检测渠道；决策渠道的协议固定为 system_one
+ * @param clientProtocol 检测请求的入口协议
+ * @param source 来源，取 model.LogSource* 常量
+ * @param requestModel 请求模型基名
+ * @return 携带请求句柄的子上下文
+ * @return 结束函数，语义同 beginTraffic
+ * @note 只经由该 ctx 发出的推理请求计上游侧，管理页面与浏览器之间不计
+ */
+func (s *Server) meterDetection(ctx context.Context, cfg *model.Config, clientProtocol, source, requestModel string) (context.Context, func()) {
+	if cfg.IsSystemOne() {
+		clientProtocol = string(protocol.SystemOne)
+	}
+	handle, done := s.beginTraffic(traffic.RequestInfo{Protocol: clientProtocol, Source: source})
+	handle.SetModel(requestModel)
+	return traffic.WithRequest(ctx, handle), done
+}
+
+/**
  * @brief 把一次 HTTP 代理交换接入流量计量
  * @param c 尚未读取请求体、尚未写响应的请求
  * @return 请求句柄
