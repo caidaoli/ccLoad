@@ -13,6 +13,7 @@ import (
 	"ccLoad/internal/antigravityauth"
 	"ccLoad/internal/model"
 	"ccLoad/internal/qoderauth"
+	"ccLoad/internal/traffic"
 )
 
 type rpmReservation struct {
@@ -356,6 +357,10 @@ func (s *Server) compressionFallbackActive(target requestCompressionTarget) bool
  * @return 传输或响应归一化失败时返回错误。
  */
 func (s *Server) sendInferenceRequest(cfg *model.Config, req *http.Request) (*http.Response, error) {
+	// 尝试句柄只挂在本次发出的请求上，同一 ctx 树里的凭证刷新等旁路请求不计量。
+	if attempt := newTrafficAttempt(req.Context(), cfg); attempt != nil {
+		req = req.WithContext(traffic.WithAttempt(req.Context(), attempt))
+	}
 	resp, err := s.getClientForChannel(cfg).Do(req)
 	if err != nil {
 		return nil, err

@@ -450,7 +450,8 @@ func prepareZAIPackageRequest(cfg *model.Config, req *http.Request, credential *
 		// 付费头重建后恢复管理入口的 identity，避免显式 gzip 使检测读到压缩字节。
 		setAdminTestAcceptEncoding(cfg, outbound)
 	}
-	return outbound, nil
+	// 套餐最终化会改写模型名，流量按实际发出的模型归属。
+	return outbound.WithContext(withTrafficForwardModel(outbound.Context(), gjson.GetBytes(body, "model").String())), nil
 }
 
 /**

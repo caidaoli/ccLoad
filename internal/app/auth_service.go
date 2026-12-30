@@ -46,6 +46,7 @@ type AuthService struct {
 	authTokens          map[string]int64                    // Token哈希 → 过期时间(Unix毫秒，0=永不过期)
 	authTokenIDs        map[string]int64                    // Token哈希 → Token ID 映射（用于日志记录，2025-12新增）
 	authTokenHashes     map[int64]string                    // Token ID → Token哈希（Web会话绑定代理身份）
+	authTokenNames      map[int64]string                    ///< Token ID → 描述，流量统计的实体名称。
 	authTokenModels     map[string]model.ModelRestriction   ///< 按令牌哈希保存模型访问策略，仅记录有限制的令牌。
 	authTokenChannels   map[string]model.ChannelRestriction // Token哈希 → 已校验的渠道限制策略
 	authTokenCostLimits map[string]tokenCostLimit           // Token哈希 → 费用限额状态（仅限额>0的令牌）
@@ -993,6 +994,18 @@ func (s *AuthService) reloadAuthTokensAndRecordStateLocked() error {
 }
 
 /**
+ * @brief 读取令牌描述，作为流量统计中的令牌名称
+ * @param tokenID 认证令牌 ID
+ * @return 令牌描述；未知令牌返回空串
+ * @note 并发安全；返回值不含令牌明文或哈希
+ */
+func (s *AuthService) TokenName(tokenID int64) string {
+	s.authTokensMux.RLock()
+	defer s.authTokensMux.RUnlock()
+	return s.authTokenNames[tokenID]
+}
+
+/**
  * @brief 读取活动令牌并原子替换访问策略和使用限额快照。
  * @return 读取、校验或撤销会话失败时返回错误，否则为 nil。
  * @note 调用方持有 authTokensRefreshMu。
@@ -1011,6 +1024,7 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 	newTokens := make(map[string]int64, len(tokens))
 	newTokenIDs := make(map[string]int64, len(tokens))
 	newTokenHashes := make(map[int64]string, len(tokens))
+	newTokenNames := make(map[int64]string, len(tokens))
 	newTokenModels := make(map[string]model.ModelRestriction, len(tokens))
 	newTokenChannels := make(map[string]model.ChannelRestriction, len(tokens))
 	newTokenCostLimits := make(map[string]tokenCostLimit, len(tokens))
@@ -1029,6 +1043,7 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 		newTokens[t.Token] = expiresAt
 		newTokenIDs[t.Token] = t.ID
 		newTokenHashes[t.ID] = t.Token
+		newTokenNames[t.ID] = t.Description
 		if t.PrivacyMode != model.TokenPrivacyModeInherit {
 			newTokenPrivacy[t.Token] = t.PrivacyMode
 		}
@@ -1103,6 +1118,7 @@ func (s *AuthService) reloadAuthTokensLocked() error {
 	s.authTokens = newTokens
 	s.authTokenIDs = newTokenIDs
 	s.authTokenHashes = newTokenHashes
+	s.authTokenNames = newTokenNames
 	s.authTokenModels = newTokenModels
 	s.authTokenChannels = newTokenChannels
 	s.authTokenCostLimits = newTokenCostLimits

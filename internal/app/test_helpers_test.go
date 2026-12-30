@@ -32,6 +32,7 @@ import (
 	"ccLoad/internal/qoderauth"
 	"ccLoad/internal/storage"
 	"ccLoad/internal/testutil"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 	"ccLoad/internal/xaiauth"
 	"ccLoad/internal/zaiauth"
@@ -752,6 +753,9 @@ func newTestServer(s *Server) *Server {
 	}
 	if s.keySelector == nil {
 		s.keySelector = NewKeySelector()
+	}
+	if s.traffic == nil {
+		s.traffic = traffic.NewRecorder(time.Now)
 	}
 	if s.urlSelector == nil {
 		s.urlSelector = NewURLSelector()
