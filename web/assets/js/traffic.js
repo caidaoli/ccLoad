@@ -57,13 +57,6 @@
     { key: 'granularity', queryKeys: ['granularity'], defaultValue: '' },
     { key: 'groupBy', queryKeys: ['group_by'], defaultValue: '' }
   ];
-  const PROTOCOL_LABEL_KEYS = {
-    anthropic: 'modelTest.clientProtocolAnthropic',
-    codex: 'modelTest.clientProtocolCodex',
-    openai: 'modelTest.clientProtocolOpenAI',
-    gemini: 'modelTest.clientProtocolGemini',
-    system_one: 'modelTest.clientProtocolSystemOne'
-  };
   // 筛选控件 ID 与筛选值的对应关系
   const SELECTS = {
     f_client_protocol: 'protocol',
@@ -89,7 +82,6 @@
   const formatTime = (seconds) => window.formatMonthDayTime(seconds * 1000);
   const inBytes = window.trafficInBytes;
   const outBytes = window.trafficOutBytes;
-  const protocolLabel = (value) => (PROTOCOL_LABEL_KEYS[value] ? t(PROTOCOL_LABEL_KEYS[value]) : value);
 
   function setText(id, value) {
     el(id).textContent = value;
@@ -268,12 +260,21 @@
     ), true);
   }
 
+  /**
+   * @brief 渠道或令牌的显示名
+   * @param name 当前或最后记录的名称，可为空
+   * @param id 实体 ID，无名称时用于展示
+   * @param deleted 实体是否已删除
+   * @return 名称或 #ID，已删除时带后缀
+   */
+  function entityLabel(name, id, deleted) {
+    const label = name || `#${id}`;
+    return deleted ? `${label}${t('traffic.deletedSuffix')}` : label;
+  }
+
   function rankName(row, groupBy) {
-    if (groupBy === 'protocol') return protocolLabel(row.key) || t('traffic.unknown');
-    if (groupBy === 'channel' || groupBy === 'token') {
-      const name = row.name || `#${row.key}`;
-      return row.deleted ? `${name}${t('traffic.deletedSuffix')}` : name;
-    }
+    if (groupBy === 'protocol') return window.protocolDisplayName(row.key) || t('traffic.unknown');
+    if (groupBy === 'channel' || groupBy === 'token') return entityLabel(row.name, row.key, row.deleted);
     return row.name || row.key || t('traffic.unknown');
   }
 
@@ -361,10 +362,7 @@
   }
 
   function entityEntries(entities) {
-    return entities.map((entity) => {
-      const name = entity.name || `#${entity.id}`;
-      return [String(entity.id), entity.deleted ? `${name}${t('traffic.deletedSuffix')}` : name];
-    });
+    return entities.map((entity) => [String(entity.id), entityLabel(entity.name, entity.id, entity.deleted)]);
   }
 
   function renderOptions() {

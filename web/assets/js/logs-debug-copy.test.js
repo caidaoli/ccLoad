@@ -173,6 +173,7 @@ async function withLoadedLogsPage(options, assertions) {
     showChannels = false,
     logSource = 'proxy',
     entries = [],
+    elements: extraElements = {},
     locale
   } = options;
   const localeScripts = ['../locales/zh-CN.js', '../locales/en.js', './i18n.js'];
@@ -198,7 +199,8 @@ async function withLoadedLogsPage(options, assertions) {
     tbody,
     f_hours: { value: 'today' },
     f_log_source: sourceSelect,
-    f_auth_token: { value: '' }
+    f_auth_token: { value: '' },
+    ...extraElements
   };
   const restoredFilters = {
     range: 'today',
@@ -265,14 +267,18 @@ async function withLoadedLogsPage(options, assertions) {
     requestedURLs.push(url);
     return { success: true, count: entries.length, data: entries };
   });
+  setGlobal('fetchAPIWithAuthRaw', async (url) => {
+    requestedURLs.push(url);
+    return { res: { status: 404 }, payload: { success: false } };
+  });
 
   try {
     if (locale) localeScripts.forEach(script => require(script));
     delete require.cache[require.resolve('./logs.js')];
-    require('./logs.js');
+    const logs = require('./logs.js');
     await windowListeners.pageshow({ persisted: true });
     await new Promise(resolve => setImmediate(resolve));
-    await assertions({ requestedURLs, sourceGroup, sourceSelect, tbody });
+    await assertions({ logs, requestedURLs, sourceGroup, sourceSelect, tbody });
   } finally {
     if (locale) localeScripts.forEach(script => delete require.cache[require.resolve(script)]);
     delete require.cache[require.resolve('./logs.js')];
@@ -645,10 +651,37 @@ test('log traffic totals cover both sides only when the client side was recorded
 });
 
 test('API token sessions can open the detail of their own log entries', async () => {
+  const element = () => ({ style: {}, dataset: {} });
+  const modalClasses = new Set();
+  const elements = {
+    debugLogModal: {
+      classList: { add: name => modalClasses.add(name) },
+      querySelector: () => ({ classList: { toggle() {} } }),
+      querySelectorAll: () => []
+    },
+    debugLogLoading: element(),
+    debugLogError: element(),
+    debugLogContent: element(),
+    debugLogTraffic: element(),
+    debugLogTitleText: element()
+  };
   await withLoadedLogsPage({
     isTokenRole: true,
-    entries: [{ id: 7, time: Date.now(), model: 'm', status_code: 200, duration: 0.2, log_source: 'proxy', message: 'ok' }]
-  }, ({ tbody }) => {
-    assert.match(tbody.innerHTML, /debug-log-link has-upstream-detail[^>]*data-log-id="7"/);
+    elements,
+    entries: [{
+      id: 7, channel_id: 3, time: Date.now(), model: 'm', status_code: 200, duration: 0.2, log_source: 'proxy', message: 'ok',
+      client_in: 11, client_out: 22, upstream_in: 33, upstream_out: 44
+    }]
+  }, async ({ logs, tbody, requestedURLs }) => {
+    global.window.formatTrafficBytes = bytes => `${bytes} B`;
+    const logId = Number(tbody.innerHTML.match(/data-log-id="(\d+)"/)?.[1]);
+    await logs.showDebugLogModal(logId, NaN);
+
+    assert.ok(modalClasses.has('show'));
+    assert.equal(elements.debugLogTraffic.hidden, false);
+    for (const bytes of [11, 22, 33, 44]) {
+      assert.ok(elements.debugLogTraffic.innerHTML.includes(`${bytes} B`), `missing ${bytes} B`);
+    }
+    assert.deepEqual(requestedURLs.filter(url => url.startsWith('/admin/debug-logs')), []);
   });
 });

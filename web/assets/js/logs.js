@@ -3166,7 +3166,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { isPrefixOrSuffixVariant, buildLogModelDisplay, buildCacheCreationDisplay, describeLogTraffic, applyColVisibility, renderColToggleMenu };
+  module.exports = { isPrefixOrSuffixVariant, buildLogModelDisplay, buildCacheCreationDisplay, describeLogTraffic, applyColVisibility, renderColToggleMenu, showDebugLogModal };
 }
 
 if (typeof window !== 'undefined') {

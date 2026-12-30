@@ -1043,7 +1043,8 @@ window.WebAuth = window.WebAuth || {
     anthropic: 'modelTest.clientProtocolAnthropic',
     codex: 'modelTest.clientProtocolCodex',
     openai: 'modelTest.clientProtocolOpenAI',
-    gemini: 'modelTest.clientProtocolGemini'
+    gemini: 'modelTest.clientProtocolGemini',
+    system_one: 'modelTest.clientProtocolSystemOne'
   };
 
   function protocolDisplayName(value) {
@@ -1092,6 +1093,7 @@ window.WebAuth = window.WebAuth || {
   }
 
   // 导出到全局作用域
+  window.protocolDisplayName = protocolDisplayName;
   window.ProtocolManager = {
     getProtocols,
     renderProtocolSelect
