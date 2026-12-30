@@ -1,6 +1,5 @@
 // 流量统计页：实时速率与曲线（3 秒轮询）、历史合计/趋势/排行
 (function () {
-  const POLL_INTERVAL_MS = 3000;
   const FILTER_KEY = 'traffic.filters';
   const GROUPS = ['channel', 'request_model', 'forward_model', 'token', 'protocol'];
   const CHANNEL_GROUPS = ['channel', 'forward_model'];
@@ -40,36 +39,8 @@
     return params;
   }
 
-  /**
-   * @brief 启动实时轮询：页面可见时立即加载并每 3 秒刷新，隐藏时停止
-   * @param load 单次加载函数，须自行处理错误
-   * @param doc 提供 hidden 与 visibilitychange 的文档对象
-   * @note 上一次加载未结束时跳过本轮，避免旧响应覆盖新响应
-   */
-  function startTrafficPolling(load, doc) {
-    let timer = null;
-    let busy = false;
-    const tick = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        await load();
-      } finally {
-        busy = false;
-      }
-    };
-    const sync = () => {
-      clearInterval(timer);
-      if (doc.hidden) return;
-      tick();
-      timer = setInterval(tick, POLL_INTERVAL_MS);
-    };
-    doc.addEventListener('visibilitychange', sync);
-    sync();
-  }
-
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { resolveTrafficAccess, buildTrafficParams, startTrafficPolling };
+    module.exports = { resolveTrafficAccess, buildTrafficParams };
   }
   if (typeof window === 'undefined') return;
 
@@ -116,8 +87,8 @@
   const el = (id) => document.getElementById(id);
   const t = (key, params) => window.t(key, params);
   const formatTime = (seconds) => window.formatMonthDayTime(seconds * 1000);
-  const inBytes = (bytes) => bytes.client_in + bytes.upstream_in;
-  const outBytes = (bytes) => bytes.client_out + bytes.upstream_out;
+  const inBytes = window.trafficInBytes;
+  const outBytes = window.trafficOutBytes;
   const protocolLabel = (value) => (PROTOCOL_LABEL_KEYS[value] ? t(PROTOCOL_LABEL_KEYS[value]) : value);
 
   function setText(id, value) {
@@ -554,7 +525,7 @@
 
       loadOptions();
       reload();
-      startTrafficPolling(loadRealtime, document);
+      window.startTrafficPolling(loadRealtime, document);
     }
   });
 })();

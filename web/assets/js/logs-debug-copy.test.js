@@ -610,3 +610,45 @@ test('traffic volumes, rates and bandwidth peaks use 1000-based units and peaks 
     assert.equal(formatTrafficPeak(125_000_000), '1.00 Gbps');
   });
 });
+
+test('log traffic totals cover both sides only when the client side was recorded', () => {
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  global.window = { addEventListener() {}, initPageBootstrap() {} };
+  global.document = { addEventListener() {} };
+  delete require.cache[require.resolve('./logs.js')];
+  try {
+    const { describeLogTraffic } = require('./logs.js');
+
+    assert.deepEqual(describeLogTraffic({ client_in: 100, client_out: 200, upstream_in: 30, upstream_out: 40 }), {
+      state: 'full',
+      client: { in: 100, out: 200 },
+      upstream: { in: 30, out: 40 },
+      total: { in: 130, out: 240 }
+    });
+    // 非最终日志：客户端收发量记在本次请求的最后一条日志上，合计只能含上游侧
+    assert.deepEqual(describeLogTraffic({ upstream_in: 30, upstream_out: 40 }), {
+      state: 'upstream_only',
+      client: null,
+      upstream: { in: 30, out: 40 },
+      total: { in: 30, out: 40 }
+    });
+    // 旧日志或未计量
+    assert.deepEqual(describeLogTraffic({}), { state: 'none', client: null, upstream: null, total: null });
+    // 判档与测试日志没有客户端侧，记为 0 而不是缺失
+    assert.equal(describeLogTraffic({ client_in: 0, client_out: 0, upstream_in: 3, upstream_out: 4 }).state, 'full');
+  } finally {
+    delete require.cache[require.resolve('./logs.js')];
+    global.window = previousWindow;
+    global.document = previousDocument;
+  }
+});
+
+test('API token sessions can open the detail of their own log entries', async () => {
+  await withLoadedLogsPage({
+    isTokenRole: true,
+    entries: [{ id: 7, time: Date.now(), model: 'm', status_code: 200, duration: 0.2, log_source: 'proxy', message: 'ok' }]
+  }, ({ tbody }) => {
+    assert.match(tbody.innerHTML, /debug-log-link has-upstream-detail[^>]*data-log-id="7"/);
+  });
+});

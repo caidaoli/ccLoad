@@ -870,8 +870,33 @@
       });
     }
 
+    /**
+     * @brief 刷新首页流量摘要
+     * @note 接口失败时数值回到「—」并显示提示，不把过期速率当作当前值；不抛出错误
+     */
+    async function loadTrafficSummary() {
+      let values = ['—', '—', '—', '—'];
+      let failed = false;
+      try {
+        const { today, rate } = await window.fetchDataWithAuth('/dashboard/traffic/realtime');
+        values = [
+          window.formatTrafficBytes(window.trafficInBytes(today)),
+          window.formatTrafficBytes(window.trafficOutBytes(today)),
+          window.formatTrafficRate(rate.in),
+          window.formatTrafficRate(rate.out)
+        ];
+      } catch (error) {
+        console.error('Failed to load traffic summary:', error);
+        failed = true;
+      }
+      ['today-in', 'today-out', 'rate-in', 'rate-out'].forEach((name, index) => {
+        document.getElementById(`overview-traffic-${name}`).textContent = values[index];
+      });
+      document.getElementById('overview-traffic-error').hidden = !failed;
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
-      module.exports = { buildOverviewTotals, buildSparkSeries, buildSummaryUsageRows, buildUsageLogsHref, rankUsageRows, resolveIndexTimeRange };
+      module.exports = { buildOverviewTotals, buildSparkSeries, buildSummaryUsageRows, buildUsageLogsHref, rankUsageRows, resolveIndexTimeRange, loadTrafficSummary };
     }
 
     // 页面初始化
@@ -898,6 +923,7 @@
 
       // 摘要（含排行）与服务健康检测共用同一日期范围快照。
       loadDashboard();
+      window.startTrafficPolling(loadTrafficSummary, document);
 
       if (window.i18n && typeof window.i18n.onLocaleChange === 'function') {
         window.i18n.onLocaleChange(() => {

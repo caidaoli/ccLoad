@@ -666,6 +666,63 @@
       outline: 2px solid var(--primary-600);
     }
 
+    /* 日志详情的流量表：随弹窗固定在页签上方 */
+    .log-traffic {
+      margin-bottom: var(--space-3);
+    }
+
+    .log-traffic-table {
+      width: 100%;
+      max-width: 36rem;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .log-traffic-table caption {
+      margin-bottom: var(--space-1);
+      color: var(--neutral-900);
+      font-weight: var(--font-semibold);
+      text-align: left;
+    }
+
+    .log-traffic-table th,
+    .log-traffic-table td {
+      padding: 4px 0 4px var(--space-3);
+      border-bottom: 1px solid var(--surface-border);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .log-traffic-table thead th,
+    .log-traffic-table tbody th {
+      color: var(--neutral-500);
+      font-weight: var(--font-medium);
+    }
+
+    .log-traffic-table tbody th {
+      padding-left: 0;
+      text-align: left;
+      white-space: normal;
+    }
+
+    .log-traffic-table tbody td {
+      color: var(--neutral-900);
+    }
+
+    .log-traffic-note {
+      margin-top: var(--space-2);
+      color: var(--neutral-600);
+      font-size: var(--text-xs);
+      line-height: 1.6;
+    }
+
+    /* 只有流量时弹窗按内容收缩 */
+    #debugLogModal .upstream-detail-modal-content--compact {
+      width: min(36rem, 92vw);
+      height: auto;
+    }
+
     .debug-log-unavailable {
       padding: var(--space-4);
       border: 1px solid var(--surface-border);

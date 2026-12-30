@@ -312,3 +312,45 @@ test('rolling date presets retain exact durations and calendar presets', () => {
   assert.equal(window.getRangeHours('last_week'), 168);
   assert.equal(window.getRangeHours('last_month'), 720);
 });
+
+test('home traffic summary sums both sides and drops stale values when the endpoint fails', async (t) => {
+  const elements = {};
+  const element = (id) => (elements[id] ||= {
+    textContent: '',
+    hidden: false
+  });
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  t.after(() => {
+    delete require.cache[require.resolve('./index.js')];
+    global.window = previousWindow;
+    global.document = previousDocument;
+  });
+
+  let respond = async () => ({
+    rate: { in: 5000, out: 7000 },
+    today: { client_in: 1100, client_out: 2200, upstream_in: 3337, upstream_out: 1115 }
+  });
+  global.window = {
+    ...require('./traffic-common.js'),
+    initPageBootstrap() {},
+    fetchDataWithAuth: (url) => respond(url),
+    formatTrafficBytes: (bytes) => `${bytes} bytes`,
+    formatTrafficRate: (rate) => `${rate} B/s`
+  };
+  global.document = { getElementById: element };
+  delete require.cache[require.resolve('./index.js')];
+  const { loadTrafficSummary } = require('./index.js');
+
+  const values = () => ['today-in', 'today-out', 'rate-in', 'rate-out']
+    .map((name) => element(`overview-traffic-${name}`).textContent);
+
+  await loadTrafficSummary();
+  assert.deepEqual(values(), ['4437 bytes', '3315 bytes', '5000 B/s', '7000 B/s']);
+  assert.equal(element('overview-traffic-error').hidden, true);
+
+  respond = async () => { throw new Error('boom'); };
+  await loadTrafficSummary();
+  assert.deepEqual(values(), ['—', '—', '—', '—']);
+  assert.equal(element('overview-traffic-error').hidden, false);
+});

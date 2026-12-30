@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { resolveTrafficAccess, buildTrafficParams, startTrafficPolling } = require('./traffic.js');
+const { resolveTrafficAccess, buildTrafficParams } = require('./traffic.js');
+const { startTrafficPolling } = require('./traffic-common.js');
 
 const savedFilters = {
   channelId: '3',
