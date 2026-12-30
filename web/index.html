@@ -21,6 +21,7 @@
   <script defer src="/web/assets/js/searchable-select.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/service-health.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channel-provider-icons.js?v=__VERSION__"></script>
+  <script defer src="/web/assets/js/traffic-common.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/index.js?v=__VERSION__"></script>
 </head>
 <body class="page-index top-layout">
@@ -78,6 +79,30 @@
             <div id="overview-spark-tooltip-time" class="service-health-tooltip-time"></div>
             <strong id="overview-spark-tooltip-value" class="overview-spark-tooltip-value"></strong>
           </div>
+        </section>
+
+        <!-- 流量摘要：固定为今日与当前值，不随页头时间范围变化；整卡链接到流量统计页 -->
+        <section class="mb-4">
+          <a class="glass-card overview-card overview-traffic" href="/web/traffic.html">
+            <div class="overview-traffic-item">
+              <span class="overview-kpi-label" data-i18n="index.traffic.todayIn">今日入站</span>
+              <span class="overview-kpi-value" id="overview-traffic-today-in">—</span>
+            </div>
+            <div class="overview-traffic-item">
+              <span class="overview-kpi-label" data-i18n="index.traffic.todayOut">今日出站</span>
+              <span class="overview-kpi-value" id="overview-traffic-today-out">—</span>
+            </div>
+            <div class="overview-traffic-item">
+              <span class="overview-kpi-label" data-i18n="index.traffic.rateIn">当前入站速率</span>
+              <span class="overview-kpi-value" id="overview-traffic-rate-in">—</span>
+            </div>
+            <div class="overview-traffic-item">
+              <span class="overview-kpi-label" data-i18n="index.traffic.rateOut">当前出站速率</span>
+              <span class="overview-kpi-value" id="overview-traffic-rate-out">—</span>
+            </div>
+            <span class="overview-traffic-more"><span data-i18n="nav.traffic">流量</span> →</span>
+            <span id="overview-traffic-error" class="overview-traffic-error" role="status" data-i18n="index.traffic.loadFailed" hidden>流量数据暂时无法加载</span>
+          </a>
         </section>
 
         <!-- 用量分布：每组同时列出请求数/Token/费用，点列名切换排序，行底条随排序指标 -->

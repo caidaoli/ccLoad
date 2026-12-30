@@ -1287,6 +1287,39 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
   padding: var(--space-5) var(--space-6);
 }
 
+/* 流量摘要：四个数值一行，链接与失败提示占下一行 */
+.overview-traffic {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+  color: inherit;
+  text-decoration: none;
+}
+
+.overview-traffic-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.overview-traffic-item .overview-kpi-value {
+  margin-top: 0;
+  font-size: var(--text-2xl);
+}
+
+.overview-traffic-more {
+  grid-column: 1 / -1;
+  color: var(--primary-600);
+  font-size: var(--text-sm);
+}
+
+.overview-traffic-error {
+  grid-column: 1 / -1;
+  color: var(--neutral-500);
+  font-size: var(--text-sm);
+}
+
 /* Token 卡底部的构成：图例 + 压底的分段横条；图例列数按卡片宽度而非视口决定 */
 .token-mix {
   display: flex;
@@ -1640,6 +1673,14 @@ html[data-resolved-theme="dark"] .brand-flow-dots i {
 
   .overview-card {
     padding: var(--space-4);
+  }
+
+  .overview-traffic {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overview-traffic-item .overview-kpi-value {
+    font-size: var(--text-xl);
   }
 
   /* 三列放不下名称：数据行只显示当前排序指标，列名行仍保留三个列名用于切换 */
