@@ -179,3 +179,24 @@ type TrafficRankRow struct {
 	Deleted bool         `json:"deleted,omitempty"` ///< 渠道或令牌已删除。
 	Bytes   TrafficBytes `json:"bytes"`
 }
+
+/**
+ * @brief 筛选项中的一个渠道或令牌。
+ */
+type TrafficEntity struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`              ///< 当前名称；已删除的实体为最后记录的名称。
+	Deleted bool   `json:"deleted,omitempty"` ///< 渠道或令牌已删除。
+}
+
+/**
+ * @brief 筛选范围内出现过的各维度取值，不含空值。
+ */
+type TrafficFilterOptions struct {
+	Channels      []TrafficEntity `json:"channels"` ///< 按 ID 升序。
+	Tokens        []TrafficEntity `json:"tokens"`   ///< 按 ID 升序。
+	RequestModels []string        `json:"request_models"`
+	ForwardModels []string        `json:"forward_models"`
+	Protocols     []string        `json:"protocols"`
+	Sources       []string        `json:"sources"`
+}

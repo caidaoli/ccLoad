@@ -137,6 +137,7 @@ func cleanupPostgresTables(t *testing.T, db *sql.DB) {
 		"debug_logs", "logs", "web_sessions", "admin_sessions", "system_settings",
 		"auth_tokens", "channel_models", "channel_model_cooldowns", "channel_protocol_transforms", "api_keys", "channel_url_states", "oauth_quota_cost_ledger",
 		"channels", "codex_refresh_journal", "schema_migrations", "key_rr",
+		"traffic_minutes", "traffic_minute_peaks", "traffic_days", "traffic_day_peaks", "traffic_entity_names", "traffic_collection",
 	}
 	for _, table := range tables {
 		if _, err := db.Exec("DROP TABLE IF EXISTS " + table + " CASCADE"); err != nil {
@@ -167,6 +168,12 @@ func TestPostgres(t *testing.T) {
 	t.Run("ExtendModelCooldowns", func(t *testing.T) {
 		assertExtendModelCooldowns(t, newPostgresQueryStore(t, env).(*sqlstore.SQLStore))
 	})
+
+	for name, assert := range trafficStoreContracts {
+		t.Run("Traffic"+name, func(t *testing.T) {
+			assert(t, newPostgresQueryStore(t, env))
+		})
+	}
 
 	t.Run("CodexRefreshJournal", func(t *testing.T) {
 		store := newPostgresQueryStore(t, env)

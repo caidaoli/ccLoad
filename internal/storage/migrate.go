@@ -117,6 +117,12 @@ func migrate(ctx context.Context, db *sql.DB, dialect Dialect) error {
 		schema.DefineWebSessionsTable,
 		schema.DefineLogsTable,
 		schema.DefineDebugLogsTable,
+		schema.DefineTrafficMinutesTable,
+		schema.DefineTrafficMinutePeaksTable,
+		schema.DefineTrafficDaysTable,
+		schema.DefineTrafficDayPeaksTable,
+		schema.DefineTrafficEntityNamesTable,
+		schema.DefineTrafficCollectionTable,
 	}
 
 	// 一次性预查全库索引，避免每张表单独 SELECT 网络往返
