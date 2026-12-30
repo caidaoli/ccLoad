@@ -3170,6 +3170,7 @@ func (s *Server) forwardOnceAsyncWithNativeCodexWebsocket(
 	wireAliases upstreamWireAliases,
 	requireFastFallback bool,
 ) (*fwResult, float64, error) {
+	ctx = withTrafficForwardModel(ctx, plan.RequestModel())
 	clientBody := plan.OriginalBody
 	var compaction *responsesCompactionRequest
 	if plan.ClientProtocol == protocol.Codex {

@@ -15,6 +15,7 @@ import (
 	"ccLoad/internal/protocol"
 	modelregistry "ccLoad/internal/protocol/cliproxy/registry"
 	"ccLoad/internal/protocol/cliproxy/thinking"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/tidwall/gjson"
@@ -556,6 +557,8 @@ func containsExact(values []string, value string) bool {
 func reasoningDecisionContext(ctx context.Context) context.Context {
 	// Keep cancellation/deadlines, but the administrator's decision channel has
 	// no client token channel restrictions and cannot commit the business turn.
+	// 判档是网关自身开销，不得记到触发它的客户端令牌名下。
+	ctx = traffic.WithRequest(ctx, nil)
 	ctx = context.WithValue(ctx, channelRestrictionTokenContextKey{}, (*channelRestrictionState)(nil))
 	return context.WithValue(ctx, reasoningRequestContextKey{}, (*proxyRequestContext)(nil))
 }

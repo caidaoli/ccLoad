@@ -524,6 +524,8 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		s.HandleResponsesWebsocket(c)
 		return
 	}
+	trafficRequest, trafficDone := s.meterProxyExchange(c)
+	defer trafficDone()
 	httpMetrics := s.httpRuntime.begin()
 	defer func() {
 		httpMetrics.finish(c.Writer.Status(), c.Writer.Size())
@@ -570,6 +572,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		}
 		return
 	}
+	trafficRequest.SetModel(incoming.authorizationModel())
 	all := incoming.body
 	// 后续改写都经 sjson 生成新切片，incoming.body 保持客户端原文。
 	originalReasoningBody := incoming.body

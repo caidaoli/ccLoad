@@ -28,6 +28,7 @@ import (
 	"ccLoad/internal/config"
 	"ccLoad/internal/model"
 	"ccLoad/internal/storage"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 )
 
@@ -1206,7 +1207,8 @@ func TestAntigravityPoolMatchesSharedTransportPolicy(t *testing.T) {
 	}
 	client := newAntigravityHTTPClient(base, 0)
 	t.Cleanup(func() { closeUpstreamHTTPClient(client) })
-	transport := client.Transport.(*upstreamConnectionAgeTransport).current.transport.(*antigravityUpstreamRoundTripper)
+	pool := client.Transport.(*traffic.Transport).Unwrap().(*upstreamConnectionAgeTransport)
+	transport := pool.current.transport.(*antigravityUpstreamRoundTripper)
 	for _, pool := range []*http.Transport{transport.cloudCode, transport.oauth} {
 		if pool.DisableKeepAlives != base.DisableKeepAlives ||
 			pool.MaxIdleConns != base.MaxIdleConns ||

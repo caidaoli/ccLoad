@@ -37,6 +37,7 @@ import (
 	"ccLoad/internal/qoderauth"
 	"ccLoad/internal/qoderumid"
 	"ccLoad/internal/storage"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 	"ccLoad/internal/version"
 	"ccLoad/internal/xaiauth"
@@ -219,6 +220,9 @@ type Server struct {
 	oauthCredentialCleanupJobsMu sync.Mutex
 	oauthCredentialCleanupJobs   *oauthCredentialCleanupJobManager
 	oauthCredentialRefreshes     *oauthCredentialRefreshTracker
+
+	traffic         *traffic.Recorder ///< 代理流量内存累计，周期写库
+	trafficInflight sync.WaitGroup    ///< 尚未结束的流量计量请求，关闭时等其排空后做最后一次写库
 }
 
 // NewServer 创建并初始化一个新的 Server 实例
@@ -371,6 +375,7 @@ func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig
 		store:                  store,
 		configService:          configService,
 		reasoningDecisionSlots: make(chan struct{}, 16),
+		traffic:                traffic.NewRecorder(time.Now),
 
 		// 运行时配置（启动时加载，修改后重启生效）
 		maxKeyRetries:            runtimeCfg.MaxKeyRetries,
@@ -1101,6 +1106,14 @@ func (s *Server) startProxyWorkers() {
 	// Anthropic 额度响应头同理：CAS 退避与成本对账不得计入客户端 TTFB。
 	s.wg.Add(1)
 	go s.anthropicPassiveUsageWorker()
+
+	ctx, cancel := context.WithTimeout(context.Background(), trafficStoreTimeout)
+	defer cancel()
+	if _, err := s.store.EnsureTrafficCollectionStart(ctx, time.Now()); err != nil {
+		log.Printf("[WARN] 登记流量采集起点失败: %v", err)
+	}
+	s.wg.Add(1)
+	go s.trafficFlushLoop()
 }
 
 /**
@@ -1551,7 +1564,11 @@ func (s *Server) getClientForChannel(cfg *model.Config) *http.Client {
 		// the transport boundary; replacing it with a network transport would
 		// silently bypass the injected behavior.
 		if defaultClient != nil {
-			switch defaultClient.Transport.(type) {
+			transport := defaultClient.Transport
+			if metered, ok := transport.(interface{ Unwrap() http.RoundTripper }); ok {
+				transport = metered.Unwrap()
+			}
+			switch transport.(type) {
 			case *http.Transport, *codexUTLSRoundTripper, *upstreamConnectionAgeTransport:
 			default:
 				return defaultClient
@@ -2382,6 +2399,22 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	closeUpstreamHTTPClient(s.antigravityClient)
 	closeUpstreamHTTPClient(s.xaiSSOClient)
 	s.credentialTransports.closeAll()
+
+	// 强制关闭 HTTP 连接后处理器可能仍在收尾，等它们结束后写入剩余流量。
+	trafficDrained := make(chan struct{})
+	go func() {
+		s.trafficInflight.Wait()
+		close(trafficDrained)
+	}()
+	select {
+	case <-trafficDrained:
+	case <-ctx.Done():
+		log.Print("[WARN] 等待流量计量请求结束超时，仅写入已计量部分")
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	s.flushTraffic()
 
 	// 无论成功还是超时，都要关闭数据库连接
 	if closer, ok := s.store.(interface{ Close() error }); ok {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ccLoad/internal/antigravityauth"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 )
 
@@ -74,7 +75,8 @@ func newHTTPClientWithRoundTripperFactory(
 	// Keep the retirement gate even when connection-age rotation is disabled:
 	// an evicted client may still be held by a caller, but must not rebuild a pool.
 	roundTripper := newUpstreamConnectionAgeTransportWithFactory(base, maxAge, factory)
-	return &http.Client{Transport: roundTripper, Timeout: 0, CheckRedirect: refuseCrossOriginRedirect}
+	metered := traffic.NewTransport(roundTripper, base.DisableCompression)
+	return &http.Client{Transport: metered, Timeout: 0, CheckRedirect: refuseCrossOriginRedirect}
 }
 
 // refuseCrossOriginRedirect keeps upstream credentials on the requested origin.

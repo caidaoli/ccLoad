@@ -21,7 +21,7 @@ type countingBody struct {
  * @return 读到的字节数。
  * @return 底层读取的错误。
  */
-func (b countingBody) Read(p []byte) (int, error) {
+func (b *countingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.count(n)
 	return n, err
@@ -31,10 +31,10 @@ func (b countingBody) Read(p []byte) (int, error) {
  * @brief 包装 body，使每次读出的字节数上报给 count。
  * @param body 被计数的 body。
  * @param count 计数回调，例如 Request.AddClientIn；可能以 0 调用。
- * @return 包装后的 ReadCloser，Close 透传。
+ * @return 包装后的 ReadCloser，Close 透传；动态类型可比较，调用方可与原 body 做 ==。
  */
 func CountReads(body io.ReadCloser, count func(int)) io.ReadCloser {
-	return countingBody{ReadCloser: body, count: count}
+	return &countingBody{ReadCloser: body, count: count}
 }
 
 /**
