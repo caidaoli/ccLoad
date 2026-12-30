@@ -209,7 +209,7 @@ func (t *codexUTLSRoundTripper) CloseIdleConnections() {
 //
 //nolint:staticcheck // x/net deprecates this API, but net/http is not a drop-in replacement for uTLS.
 func newCodexUTLSH2Transport(base *http.Transport) *http2.Transport {
-	dialer := newCodexUTLSDialer(base)
+	dialer := newCodexUTLSDialer(base, "https")
 	maxConns := codexUTLSH2MaxConnsPerHost
 	if base.MaxConnsPerHost > 0 {
 		maxConns = min(maxConns, base.MaxConnsPerHost)
@@ -243,7 +243,7 @@ func newCodexUTLSH2Transport(base *http.Transport) *http2.Transport {
 }
 
 func newCodexUTLSHTTP11Transport(base *http.Transport) *http.Transport {
-	dialer := newCodexUTLSDialer(base)
+	dialer := newCodexUTLSDialer(base, "https")
 	transport := base.Clone()
 	transport.Proxy = nil
 	transport.ForceAttemptHTTP2 = false
@@ -260,7 +260,7 @@ func newCodexUTLSHTTP11Transport(base *http.Transport) *http.Transport {
 }
 
 func newAnthropicClaudeCodeHTTP11Transport(base *http.Transport) *http.Transport {
-	dialer := newCodexUTLSDialer(base)
+	dialer := newCodexUTLSDialer(base, "https")
 	sessionCache := utls.NewLRUClientSessionCache(anthropicClaudeCodeSessionCacheCapacity)
 	transport := base.Clone()
 	transport.Proxy = nil
@@ -610,7 +610,13 @@ func (c *releaseOnCloseConn) Close() error {
 
 type codexUTLSDialContext func(context.Context, string, string) (net.Conn, error)
 
-func newCodexUTLSDialer(base *http.Transport) codexUTLSDialContext {
+/**
+ * @brief 构建到目标地址的明文隧道拨号函数，按 base 的代理设置直连或经代理建立。
+ * @param base 提供代理选择、底层拨号与代理 TLS 配置的传输。
+ * @param scheme 目标协议 http 或 https，环境变量代理据此选择。
+ * @return 拨号函数；返回的连接尚未与目标进行 TLS 握手，由调用方关闭。
+ */
+func newCodexUTLSDialer(base *http.Transport, scheme string) codexUTLSDialContext {
 	baseDial := base.DialContext
 	if baseDial == nil {
 		dialer := &net.Dialer{Timeout: config.HTTPDialTimeout, KeepAlive: config.HTTPKeepAliveInterval}
@@ -620,7 +626,7 @@ func newCodexUTLSDialer(base *http.Transport) codexUTLSDialContext {
 		if base.Proxy == nil {
 			return baseDial(ctx, network, addr)
 		}
-		proxyURL, err := base.Proxy(&http.Request{URL: &neturl.URL{Scheme: "https", Host: addr}})
+		proxyURL, err := base.Proxy(&http.Request{URL: &neturl.URL{Scheme: scheme, Host: addr}})
 		if err != nil {
 			return nil, fmt.Errorf("resolve Codex uTLS proxy: %w", err)
 		}

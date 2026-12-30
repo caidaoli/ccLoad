@@ -21,6 +21,7 @@ import (
 
 	"ccLoad/internal/config"
 	"ccLoad/internal/model"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/bytedance/sonic"
@@ -776,6 +777,9 @@ func (s *codexUpstreamWebsocketSession) writeRequest(ctx context.Context, conn *
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if metered, ok := conn.NetConn().(*traffic.WebsocketConn); ok {
+		metered.SetAttempt(traffic.AttemptFrom(ctx))
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(config.HTTPDialTimeout))
 	err := conn.WriteMessage(websocket.TextMessage, body)
 	_ = conn.SetWriteDeadline(time.Time{})
@@ -1200,24 +1204,46 @@ func (s *Server) codexWebsocketDialer(cfg *model.Config) *websocket.Dialer {
 			transport = proxied
 		}
 	}
-	tlsConfig := transport.TLSClientConfig
-	if tlsConfig == nil {
-		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	} else {
-		tlsConfig = tlsConfig.Clone()
-	}
 	// 官方 HTTP 与 WebSocket 共用 Cloudflare Cookie；这里取同账号 HTTP 客户端的 jar。
 	var jar http.CookieJar
 	if cfg.UsesCodexOAuth() {
 		jar = s.getClientForChannel(cfg).Jar
 	}
 	return &websocket.Dialer{
-		Proxy:             transport.Proxy,
-		NetDialContext:    transport.DialContext,
+		NetDialContext:    codexWebsocketDialContext(transport, "http"),
+		NetDialTLSContext: codexWebsocketDialContext(transport, "https"),
 		HandshakeTimeout:  config.HTTPTLSHandshakeTimeout,
-		TLSClientConfig:   tlsConfig,
 		EnableCompression: true,
 		Jar:               jar,
+	}
+}
+
+/**
+ * @brief 构建返回计量连接的 WebSocket 拨号函数。
+ * @details gorilla 不暴露压缩后的载荷大小，计量须位于 TLS 之上，因此代理隧道与 TLS 握手在这里完成。
+ * @param transport 提供代理、底层拨号与 TLS 配置的传输。
+ * @param scheme 目标协议 http 或 https，https 时完成与目标的 TLS 握手。
+ * @return 拨号函数，返回的连接为 *traffic.WebsocketConn。
+ */
+func codexWebsocketDialContext(transport *http.Transport, scheme string) codexUTLSDialContext {
+	tunnel := newCodexUTLSDialer(transport, scheme)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := tunnel(ctx, network, addr)
+		if err != nil {
+			// 代理握手超时表现为连接被关闭，返回 ctx 错误才能归类为超时。
+			return nil, cmp.Or(ctx.Err(), err)
+		}
+		if scheme == "https" {
+			tlsConfig := cloneTLSConfig(transport.TLSClientConfig, nil)
+			tlsConfig.ServerName, _, _ = net.SplitHostPort(addr)
+			tlsConn := tls.Client(conn, tlsConfig)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			conn = tlsConn
+		}
+		return traffic.NewWebsocketConn(conn), nil
 	}
 }
 
@@ -1737,6 +1763,7 @@ func (s *codexUpstreamWebsocketSession) roundTrip(
 	usage *codexWebsocketUsageEffort,
 	onReconnectHandshake func(http.Header),
 ) (resp *http.Response, usedReq *http.Request, usedBody []byte, err error) {
+	ctx = traffic.WithAttempt(ctx, newTrafficAttempt(ctx, cfg))
 	s.turnMu.Lock()
 	handedOff := false
 	defer func() {

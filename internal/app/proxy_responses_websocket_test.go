@@ -25,6 +25,7 @@ import (
 	"ccLoad/internal/codexauth"
 	"ccLoad/internal/config"
 	"ccLoad/internal/model"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 	"ccLoad/internal/xaiauth"
 
@@ -626,7 +627,7 @@ func TestResponsesWebsocketBridgeWriterRejectsInvalidJSON(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	writer := newResponsesWebsocketBridgeWriter(conn, config.DefaultMaxBodyBytes)
+	writer := newResponsesWebsocketBridgeWriter(&responsesWebsocketDownstream{Conn: conn}, config.DefaultMaxBodyBytes)
 	_, writeErr := writer.Write([]byte("data: " + string(truncated) + "\n\n"))
 	if writeErr == nil {
 		t.Fatal("truncated response.completed SSE must fail Write")
@@ -650,7 +651,7 @@ func TestResponsesWebsocketBridgeWriterRejectsInvalidJSON(t *testing.T) {
 func TestResponsesWebsocketBridgeWriterCapsCollectedOutputBytes(t *testing.T) {
 	t.Parallel()
 	const limit = 32 << 10
-	writer := newResponsesWebsocketBridgeWriter(newBridgeWriterTestConn(t), limit)
+	writer := newResponsesWebsocketBridgeWriter(&responsesWebsocketDownstream{Conn: newBridgeWriterTestConn(t)}, limit)
 
 	text := strings.Repeat("x", limit/64)
 	var failed error
@@ -1688,9 +1689,9 @@ func TestResponsesWebsocketInterruptDuringHTTPFrameWrite(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			interrupt := &responsesWebsocketInterrupt{}
-			interrupt.begin(cancel, nil)
+			interrupt.begin(cancel, nil, traffic.NewRecorder(time.Now).NewRequest(traffic.RequestInfo{}))
 			defer interrupt.end()
-			bridge := newResponsesWebsocketBridgeWriter(conn, config.DefaultMaxBodyBytes)
+			bridge := newResponsesWebsocketBridgeWriter(&responsesWebsocketDownstream{Conn: conn}, config.DefaultMaxBodyBytes)
 			bridge.interrupt = interrupt
 			var target http.ResponseWriter = bridge
 			if tc.privacy {
@@ -1729,7 +1730,7 @@ func TestResponsesWebsocketInterruptDuringHTTPFrameWrite(t *testing.T) {
 			if err := <-written; err != nil {
 				t.Fatalf("already delivered frame write failed: %v", err)
 			}
-			_, err = writeResponsesWebsocketLocalInterrupt(conn, payload, []byte("[]"))
+			_, err = writeResponsesWebsocketLocalInterrupt(bridge.conn, payload, []byte("[]"))
 			if !tc.localInterrupt {
 				if err == nil {
 					t.Fatal("ordinary context cancellation did not close the active websocket write")
@@ -1745,7 +1746,7 @@ func TestResponsesWebsocketInterruptDuringHTTPFrameWrite(t *testing.T) {
 			if response["id"] != "resp-1" || details["reason"] != "interrupted" {
 				t.Fatalf("local interrupt event=%v", incomplete)
 			}
-			if err := writeResponsesWebsocketPayload(conn, []byte(`{"type":"response.completed","response":{"id":"resp-next","output":[]}}`)); err != nil {
+			if err := writeResponsesWebsocketPayload(bridge.conn, []byte(`{"type":"response.completed","response":{"id":"resp-next","output":[]}}`)); err != nil {
 				t.Fatalf("next turn could not reuse connection: %v", err)
 			}
 			readWebsocketUntilType(t, peer, "response.completed")
@@ -8935,6 +8936,45 @@ func TestNativeCodexWebsocketMessageTooBigAfterOutputClosesDownstream(t *testing
 	}
 }
 
+/**
+ * @brief 作为 HTTP 代理处理一次 CONNECT，转发到目标直到任一端关闭。
+ * @param t 测试上下文。
+ * @param w 代理响应，会被接管。
+ * @param r 客户端发给代理的请求。
+ */
+func serveConnectTunnel(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodConnect {
+		t.Errorf("proxy method=%q, want CONNECT", r.Method)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	upstreamConn, err := net.Dial("tcp", r.Host)
+	if err != nil {
+		t.Errorf("proxy dial target %q: %v", r.Host, err)
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		_ = upstreamConn.Close()
+		t.Error("proxy response writer cannot hijack")
+		return
+	}
+	clientConn, _, err := hijacker.Hijack()
+	if err != nil {
+		_ = upstreamConn.Close()
+		t.Errorf("proxy hijack: %v", err)
+		return
+	}
+	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	go func() {
+		defer func() { _ = clientConn.Close() }()
+		defer func() { _ = upstreamConn.Close() }()
+		_, _ = io.Copy(upstreamConn, clientConn)
+	}()
+	_, _ = io.Copy(clientConn, upstreamConn)
+}
+
 func TestNativeCodexWebsocketUsesChannelHTTPProxy(t *testing.T) {
 	t.Parallel()
 	var proxyCalls atomic.Int32
@@ -8961,36 +9001,7 @@ func TestNativeCodexWebsocketUsesChannelHTTPProxy(t *testing.T) {
 	defer upstream.Close()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyCalls.Add(1)
-		if r.Method != http.MethodConnect {
-			t.Errorf("proxy method=%q, want CONNECT", r.Method)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		upstreamConn, err := net.Dial("tcp", r.Host)
-		if err != nil {
-			t.Errorf("proxy dial target %q: %v", r.Host, err)
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			_ = upstreamConn.Close()
-			t.Error("proxy response writer cannot hijack")
-			return
-		}
-		clientConn, _, err := hijacker.Hijack()
-		if err != nil {
-			_ = upstreamConn.Close()
-			t.Errorf("proxy hijack: %v", err)
-			return
-		}
-		_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		go func() {
-			defer func() { _ = clientConn.Close() }()
-			defer func() { _ = upstreamConn.Close() }()
-			_, _ = io.Copy(upstreamConn, clientConn)
-		}()
-		_, _ = io.Copy(clientConn, upstreamConn)
+		serveConnectTunnel(t, w, r)
 	}))
 	defer proxy.Close()
 
@@ -11203,5 +11214,32 @@ func TestResponsesWebsocketNativeUntypedPolicyErrorEndsTurn(t *testing.T) {
 	channelCooldowns, err := env.store.GetAllChannelCooldowns(ctx)
 	if err != nil || len(channelCooldowns) != 0 {
 		t.Fatalf("channel cooldowns=%v err=%v, want none", channelCooldowns, err)
+	}
+}
+
+/**
+ * @brief 验证渠道代理不响应 CONNECT 时，握手在时限内失败并按超时分类。
+ * @param t 测试上下文。
+ */
+func TestCodexWebsocketDialerClassifiesHangingProxyAsTimeout(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	server := newInMemoryServer(t)
+	for _, scheme := range []string{"ws", "wss"} {
+		dialer := server.codexWebsocketDialer(&model.Config{ID: 1, ProxyURL: "http://" + listener.Addr().String()})
+		dialer.HandshakeTimeout = 100 * time.Millisecond
+		conn, resp, err := dialer.Dial(scheme+"://upstream.invalid/responses", nil)
+		if err == nil {
+			_ = conn.Close()
+			_ = resp.Body.Close()
+			t.Fatalf("%s: handshake through a hanging proxy succeeded", scheme)
+		}
+		if status, _, _ := util.ClassifyError(err); status != http.StatusGatewayTimeout {
+			t.Fatalf("%s: status = %d for %v, want 504", scheme, status, err)
+		}
 	}
 }

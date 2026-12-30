@@ -2,10 +2,14 @@ package app
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +23,9 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/storage"
 	"ccLoad/internal/traffic"
+
+	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 /**
@@ -450,5 +457,405 @@ func TestProxyTrafficExcludesReasoningJudge(t *testing.T) {
 	}
 	if upstreamOut != int64(len(requests[0])) {
 		t.Fatalf("upstream out = %d, want only the %d business bytes", upstreamOut, len(requests[0]))
+	}
+}
+
+/**
+ * @brief 计算 permessage-deflate 消息在线上的载荷字节数。
+ * @param t 测试上下文。
+ * @param message 压缩前的消息。
+ * @return 去掉 RFC 7692 规定省略的 4 字节尾部后的压缩长度，压缩等级同 gorilla 服务端默认值。
+ */
+func deflatedMessageSize(t *testing.T, message []byte) int64 {
+	t.Helper()
+	var buf bytes.Buffer
+	fw, err := flate.NewWriter(&buf, flate.BestSpeed)
+	if err != nil {
+		t.Fatalf("flate writer: %v", err)
+	}
+	if _, err := fw.Write(message); err != nil {
+		t.Fatalf("flate write: %v", err)
+	}
+	if err := fw.Flush(); err != nil {
+		t.Fatalf("flate flush: %v", err)
+	}
+	return int64(buf.Len() - 4)
+}
+
+/**
+ * @brief 发送一个下游 WebSocket 回合并读到终态。
+ * @param t 测试上下文。
+ * @param conn 下游连接。
+ * @param request 客户端消息。
+ * @return 本回合客户端侧的收发字节数。
+ */
+func runTrafficWebsocketTurn(t *testing.T, conn *websocket.Conn, request string) model.TrafficBytes {
+	t.Helper()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(request)); err != nil {
+		t.Fatalf("write turn: %v", err)
+	}
+	bytes := model.TrafficBytes{ClientIn: int64(len(request))}
+	for {
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read turn: %v", err)
+		}
+		bytes.ClientOut += int64(len(message))
+		switch gjson.GetBytes(message, "type").String() {
+		case "response.completed":
+			return bytes
+		case "error", "response.failed":
+			t.Fatalf("turn failed: %s", message)
+		}
+	}
+}
+
+/**
+ * @brief 验证复用的上游 WebSocket 按回合归属模型，入站按压缩后的线上载荷记账。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficNativeWebsocketTurns(t *testing.T) {
+	delta := []byte(`{"type":"response.output_text.delta","delta":"` + strings.Repeat("compress me ", 64<<10) + `"}`)
+	turns := make(chan model.TrafficBytes, 2)
+	var connections atomic.Int32
+	upgrader := websocket.Upgrader{EnableCompression: true, CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		connections.Add(1)
+		for turn := 1; ; turn++ {
+			_, message, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			got := model.TrafficBytes{UpstreamOut: int64(len(message))}
+			completed := fmt.Appendf(nil, `{"type":"response.completed","response":{"id":"resp-%d","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`, turn)
+			for _, event := range [][]byte{delta, completed} {
+				got.UpstreamIn += deflatedMessageSize(t, event)
+			}
+			// 控制帧不计入流量。
+			_ = conn.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(time.Second))
+			turns <- got
+			for _, event := range [][]byte{delta, completed} {
+				if err := conn.WriteMessage(websocket.TextMessage, event); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	env := setupTrafficTestEnv(t, []testChannel{{
+		name: "native", upstreamProtocol: "codex", websockets: true, apiKey: "sk-native",
+		modelEntries: []model.ModelEntry{{Model: "gpt-a", RedirectModel: "gpt-wire"}, {Model: "gpt-b", RedirectModel: "gpt-wire"}},
+	}}, map[int]string{0: upstream.URL})
+
+	conn := dialResponsesWebsocketWithSessionID(t, env.engine, "traffic-turns")
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	// 实际模型变化会换新连接，两个请求模型因此重定向到同一个上游模型。
+	want := make(map[string]model.TrafficBytes)
+	for _, name := range []string{"gpt-a", "gpt-b"} {
+		client := runTrafficWebsocketTurn(t, conn,
+			`{"type":"response.create","model":"`+name+`","input":[{"role":"user","content":"`+strings.Repeat(name, 20<<10)+`"}]}`)
+		want[name] = client.Plus(<-turns)
+	}
+	_ = conn.Close()
+	shutdownForTraffic(t, env.server)
+
+	if connections.Load() != 1 {
+		t.Fatalf("upstream connections = %d, want one reused connection", connections.Load())
+	}
+	requested := trafficRank(t, env.store, model.TrafficGroupRequestModel)
+	for name, expected := range want {
+		if got := requested[name].Bytes; got != expected {
+			t.Errorf("request model %s = %+v, want %+v", name, got, expected)
+		}
+	}
+	total := want["gpt-a"].Plus(want["gpt-b"])
+	upstreamOnly := model.TrafficBytes{UpstreamIn: total.UpstreamIn, UpstreamOut: total.UpstreamOut}
+	if got := trafficRank(t, env.store, model.TrafficGroupForwardModel)["gpt-wire"].Bytes; got != upstreamOnly {
+		t.Errorf("forward model gpt-wire = %+v, want %+v", got, upstreamOnly)
+	}
+	proxied := recentTraffic()
+	proxied.Protocol, proxied.Source = "codex", model.LogSourceProxy
+	if got := trafficTotals(t, env.store, proxied); got != total {
+		t.Errorf("proxy/codex totals = %+v, want %+v", got, total)
+	}
+}
+
+/**
+ * @brief 验证上游 WebSocket 中途断开后，重放与 HTTP 回退都按实际发送记账，被拒握手不计。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficNativeWebsocketReplay(t *testing.T) {
+	const completed = `{"type":"response.completed","response":{"id":"resp-1","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`
+	for _, tc := range []struct {
+		name            string
+		rejectReconnect bool
+	}{
+		{name: "reconnect with replay"},
+		{name: "reconnect rejected, fall back to HTTP", rejectReconnect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var handshakes, sends atomic.Int32
+			var received, replied atomic.Int64
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !websocket.IsWebSocketUpgrade(r) {
+					n, _ := io.Copy(io.Discard, r.Body)
+					sends.Add(1)
+					received.Add(n)
+					w.Header().Set("Content-Type", "text/event-stream")
+					sent, _ := io.WriteString(w, "data: "+completed+"\n\n")
+					replied.Add(int64(sent))
+					return
+				}
+				first := handshakes.Add(1) == 1
+				if !first && tc.rejectReconnect {
+					w.WriteHeader(http.StatusUpgradeRequired)
+					_, _ = io.WriteString(w, strings.Repeat("handshake rejected ", 32))
+					return
+				}
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("upgrade: %v", err)
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, message, err := conn.ReadMessage()
+				if err != nil {
+					t.Errorf("read request: %v", err)
+					return
+				}
+				sends.Add(1)
+				received.Add(int64(len(message)))
+				if first {
+					return
+				}
+				replied.Add(int64(len(completed)))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(completed))
+				_, _, _ = conn.ReadMessage()
+			}))
+			t.Cleanup(upstream.Close)
+			env := setupTrafficTestEnv(t, []testChannel{{
+				name: "native", models: "gpt-test", upstreamProtocol: "codex", websockets: true, apiKey: "sk-native",
+			}}, map[int]string{0: upstream.URL})
+
+			conn := dialResponsesWebsocket(t, env.engine)
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			want := runTrafficWebsocketTurn(t, conn, `{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"hello"}]}`)
+			_ = conn.Close()
+			shutdownForTraffic(t, env.server)
+
+			if sends.Load() != 2 || handshakes.Load() != 2 {
+				t.Fatalf("upstream saw %d sends and %d handshakes, want 2 of each", sends.Load(), handshakes.Load())
+			}
+			want.UpstreamOut, want.UpstreamIn = received.Load(), replied.Load()
+			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
+				t.Fatalf("totals = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证本地预热、本地中断与回合外消息都计入客户端侧。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficWebsocketClientMessages(t *testing.T) {
+	const partial = `data: {"type":"response.created","response":{"id":"resp-1"}}` + "\n\n" +
+		`data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	var received atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, partial)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(upstream.Close)
+	env := setupTrafficTestEnv(t, []testChannel{{
+		name: "http", models: "gpt-test", upstreamProtocol: "codex", apiKey: "sk-http",
+	}}, map[int]string{0: upstream.URL})
+
+	conn := dialResponsesWebsocket(t, env.engine)
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var client model.TrafficBytes
+	send := func(message string) {
+		t.Helper()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+			t.Fatalf("write %s: %v", message, err)
+		}
+		client.ClientIn += int64(len(message))
+	}
+	readUntil := func(eventType string) {
+		t.Helper()
+		for {
+			_, message, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("read until %s: %v", eventType, err)
+			}
+			client.ClientOut += int64(len(message))
+			if gjson.GetBytes(message, "type").String() == eventType {
+				return
+			}
+		}
+	}
+
+	send(`{"type":"response.create","model":"gpt-test","generate":false,"input":[{"role":"user","content":"warm up"}]}`)
+	readUntil("response.completed")
+	send(`{"type":"session.update"}`)
+	readUntil("error")
+	if received.Load() != 0 {
+		t.Fatalf("upstream received %d bytes before the first generating turn", received.Load())
+	}
+	send(`{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"long task"}]}`)
+	readUntil("response.output_text.delta")
+	send(`{"type":"response.interrupt","response_id":"resp-1"}`)
+	readUntil("response.incomplete")
+	_ = conn.Close()
+	shutdownForTraffic(t, env.server)
+
+	want := client
+	want.UpstreamOut, want.UpstreamIn = received.Load(), int64(len(partial))
+	if got := trafficRank(t, env.store, model.TrafficGroupRequestModel)["gpt-test"].Bytes; got != want {
+		t.Fatalf("request model gpt-test = %+v, want %+v", got, want)
+	}
+}
+
+/**
+ * @brief 启动只支持无认证 CONNECT 的 SOCKS5 代理。
+ * @param t 测试上下文。
+ * @param tunnels 累计建立的隧道数。
+ * @return 代理监听地址。
+ */
+func newSOCKS5Proxy(t *testing.T, tunnels *atomic.Int32) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	serve := func(client net.Conn) {
+		defer func() { _ = client.Close() }()
+		// 问候 05 01 00；请求 05 01 00 01 + IPv4 + 端口。
+		var greeting [3]byte
+		var request [10]byte
+		if _, err := io.ReadFull(client, greeting[:]); err != nil {
+			t.Errorf("SOCKS5 greeting: %v", err)
+			return
+		}
+		_, _ = client.Write([]byte{5, 0})
+		if _, err := io.ReadFull(client, request[:]); err != nil || request[3] != 1 {
+			t.Errorf("SOCKS5 request %x: %v", request, err)
+			return
+		}
+		target, err := net.DialTCP("tcp", nil, &net.TCPAddr{
+			IP: request[4:8], Port: int(binary.BigEndian.Uint16(request[8:])),
+		})
+		if err != nil {
+			t.Errorf("SOCKS5 target: %v", err)
+			return
+		}
+		defer func() { _ = target.Close() }()
+		tunnels.Add(1)
+		_, _ = client.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		go func() {
+			defer func() { _ = target.Close() }()
+			_, _ = io.Copy(target, client)
+		}()
+		_, _ = io.Copy(client, target)
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serve(client)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+/**
+ * @brief 验证 TLS 上游经各类渠道代理时，仍按压缩后的载荷计量。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficNativeWebsocketThroughTLSAndProxies(t *testing.T) {
+	completed := []byte(`{"type":"response.completed","response":{"id":"resp-1","output":[],"instructions":"` +
+		strings.Repeat("compress me ", 1<<10) + `","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)
+	var tunnels atomic.Int32
+	connect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tunnels.Add(1)
+		serveConnectTunnel(t, w, r)
+	})
+	httpProxy := httptest.NewServer(connect)
+	t.Cleanup(httpProxy.Close)
+	httpsProxy := httptest.NewTLSServer(connect)
+	t.Cleanup(httpsProxy.Close)
+
+	for _, tc := range []struct {
+		name     string
+		proxyURL string
+	}{
+		{name: "direct"},
+		{name: "http proxy", proxyURL: httpProxy.URL},
+		{name: "https proxy", proxyURL: httpsProxy.URL},
+		{name: "socks5 proxy", proxyURL: "socks5://" + newSOCKS5Proxy(t, &tunnels)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tunnels.Store(0)
+			var received atomic.Int64
+			upgrader := websocket.Upgrader{EnableCompression: true, CheckOrigin: func(*http.Request) bool { return true }}
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("upgrade: %v", err)
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, message, err := conn.ReadMessage()
+				if err != nil {
+					t.Errorf("read request: %v", err)
+					return
+				}
+				received.Add(int64(len(message)))
+				_ = conn.WriteMessage(websocket.TextMessage, completed)
+				_, _, _ = conn.ReadMessage()
+			}))
+			t.Cleanup(upstream.Close)
+			env := setupTrafficTestEnv(t, []testChannel{{
+				name: "native", models: "gpt-test", upstreamProtocol: "codex", websockets: true, apiKey: "sk-native",
+			}}, map[int]string{0: upstream.URL})
+			env.server.skipTLSVerify = true
+			configs, err := env.store.ListConfigs(context.Background())
+			if err != nil {
+				t.Fatalf("ListConfigs: %v", err)
+			}
+			configs[0].ProxyURL = tc.proxyURL
+			if _, err := env.store.UpdateConfig(context.Background(), configs[0].ID, configs[0]); err != nil {
+				t.Fatalf("UpdateConfig: %v", err)
+			}
+			env.server.InvalidateChannelListCache()
+
+			conn := dialResponsesWebsocket(t, env.engine)
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			want := runTrafficWebsocketTurn(t, conn, `{"type":"response.create","model":"gpt-test","input":[{"role":"user","content":"hello"}]}`)
+			_ = conn.Close()
+			shutdownForTraffic(t, env.server)
+
+			if proxied := tunnels.Load() == 1; proxied != (tc.proxyURL != "") {
+				t.Fatalf("tunnels = %d with proxy %q", tunnels.Load(), tc.proxyURL)
+			}
+			want.UpstreamOut, want.UpstreamIn = received.Load(), deflatedMessageSize(t, completed)
+			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
+				t.Fatalf("totals = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

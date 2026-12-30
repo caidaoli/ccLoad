@@ -23,6 +23,7 @@ import (
 	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/gin-gonic/gin"
@@ -138,10 +139,11 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 	}
 	defer releaseConnection()
 
-	conn, err := responsesWebsocketUpgrader.Upgrade(c.Writer, c.Request, nil)
+	upgraded, err := responsesWebsocketUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
 	}
+	conn := &responsesWebsocketDownstream{Conn: upgraded}
 	defer func() { _ = conn.Close() }()
 	connectionCtx, cancelConnection := context.WithCancel(context.Background())
 	defer cancelConnection()
@@ -160,13 +162,13 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(idleTimeout))
 	})
-	startResponsesWebsocketPingLoop(connectionCtx, cancelConnection, conn, pingInterval, func() bool {
+	startResponsesWebsocketPingLoop(connectionCtx, cancelConnection, conn.Conn, pingInterval, func() bool {
 		return s.authService.IsTokenActive(tokenHashString)
 	})
 	interrupt := &responsesWebsocketInterrupt{}
 	// 读取 goroutine 可能晚于 handler 结束，不能在回调里访问会被 gin 复用的 c。
 	requestPath, tokenID, maxMessageBytes := c.Request.URL.Path, c.GetInt64("token_id"), s.bodyLimits.maxForPath("/v1/responses")
-	messages := readResponsesWebsocketMessages(connectionCtx, cancelConnection, conn, idleTimeout, interrupt, maxMessageBytes, func() {
+	messages := readResponsesWebsocketMessages(connectionCtx, cancelConnection, conn.Conn, idleTimeout, interrupt, maxMessageBytes, func() {
 		reason := fmt.Sprintf("message exceeds max_body_bytes=%d bytes (%.2f MiB)", maxMessageBytes, float64(maxMessageBytes)/(1<<20))
 		log.Printf("[WARN] closed responses websocket: path=%q token_id=%d: %s", requestPath, tokenID, reason)
 		_ = conn.WriteControl(
@@ -190,10 +192,11 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 		case message = <-messages:
 		}
 		if !s.authService.IsTokenActive(tokenHashString) {
-			_ = closeResponsesWebsocketPolicyViolation(conn, "authorization expired or revoked")
+			_ = closeResponsesWebsocketPolicyViolation(conn.Conn, "authorization expired or revoked")
 			return
 		}
 		if message.messageType != websocket.TextMessage {
+			conn.countReceived(message.payload)
 			if errWrite := writeResponsesWebsocketError(conn, "unsupported_frame", "only text websocket messages are supported"); errWrite != nil {
 				return
 			}
@@ -203,18 +206,21 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 		eventType := strings.TrimSpace(gjson.GetBytes(message.payload, "type").String())
 		switch eventType {
 		case responsesWebsocketRequestCreate, responsesWebsocketRequestAppend:
-			if executionSession == nil {
-				sessionID := responsesExecutionSessionID(c.Request.Header)
-				var errSession error
-				executionSession, releaseExecutionSession, errSession = s.responsesExecutionSessions.acquire(tokenHashString, sessionID)
-				if errSession != nil {
-					if errWrite := writeResponsesWebsocketRateLimit(conn, errSession); errWrite != nil {
-						return
-					}
-					continue
-				}
-			}
 			if shouldClose := func() bool {
+				turnTraffic, endTurnTraffic := s.beginTraffic(traffic.RequestInfo{
+					AuthTokenID: tokenID, Protocol: string(protocol.Codex), Source: model.LogSourceProxy,
+				})
+				defer endTurnTraffic()
+				conn.turn = turnTraffic
+				conn.countReceived(message.payload)
+				if executionSession == nil {
+					sessionID := responsesExecutionSessionID(c.Request.Header)
+					var errSession error
+					executionSession, releaseExecutionSession, errSession = s.responsesExecutionSessions.acquire(tokenHashString, sessionID)
+					if errSession != nil {
+						return writeResponsesWebsocketRateLimit(conn, errSession) != nil
+					}
+				}
 				if errAcquire := executionSession.acquireTurn(connectionCtx); errAcquire != nil {
 					return true
 				}
@@ -225,9 +231,9 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 					}
 					return false
 				}
-				turnCtx, cancelTurn := context.WithCancel(connectionCtx)
+				turnCtx, cancelTurn := context.WithCancel(traffic.WithRequest(connectionCtx, turnTraffic))
 				defer cancelTurn()
-				interrupt.begin(cancelTurn, executionSession.upstream)
+				interrupt.begin(cancelTurn, executionSession.upstream, turnTraffic)
 				defer interrupt.end()
 				releaseSlots, errSlots := s.acquireResponsesWebsocketTurnSlots(turnCtx, tokenHashString, c.GetInt64("token_id"))
 				if errSlots != nil {
@@ -252,7 +258,7 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 				defer releaseSlots()
 				privacyMode, active := s.authService.activeTokenPrivacyMode(tokenHashString)
 				if !active {
-					_ = closeResponsesWebsocketPolicyViolation(conn, "authorization expired or revoked")
+					_ = closeResponsesWebsocketPolicyViolation(conn.Conn, "authorization expired or revoked")
 					return true
 				}
 				c.Set(tokenPrivacyModeContextKey, privacyMode)
@@ -297,7 +303,7 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 						if errWrite := turnResult.writeError(conn, errTurn); errWrite != nil {
 							return true
 						}
-						_ = closeResponsesWebsocketForClientRetry(conn)
+						_ = closeResponsesWebsocketForClientRetry(conn.Conn)
 						return true
 					}
 					var terminalErr *responsesWebsocketTerminalError
@@ -317,6 +323,7 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 				return
 			}
 		case responsesWebsocketRequestInterrupt:
+			conn.countReceived(message.payload)
 			// 进行中的回合已由读协程直接中断；到这里说明没有可中断的回合，
 			// 对应响应的终结事件已发出。此时回错误会被客户端算到它的下一个回合上。
 			if responsesWebsocketInterruptResponseID(message.payload) == "" {
@@ -325,10 +332,29 @@ func (s *Server) HandleResponsesWebsocket(c *gin.Context) {
 				}
 			}
 		default:
+			conn.countReceived(message.payload)
 			if errWrite := writeResponsesWebsocketError(conn, "unsupported_event", "unsupported websocket request type"); errWrite != nil {
 				return
 			}
 		}
+	}
+}
+
+/**
+ * @brief 下游 Responses WebSocket 连接及其消息的流量归属。
+ */
+type responsesWebsocketDownstream struct {
+	*websocket.Conn
+	turn *traffic.Request ///< 最近回合的请求句柄，回合外的消息也归它；首个回合前为 nil。
+}
+
+/**
+ * @brief 把客户端消息计入最近回合。
+ * @param payload 客户端消息载荷。
+ */
+func (d *responsesWebsocketDownstream) countReceived(payload []byte) {
+	if d.turn != nil {
+		d.turn.AddClientIn(len(payload))
 	}
 }
 
@@ -387,14 +413,26 @@ type responsesWebsocketInterrupt struct {
 	mu         sync.Mutex
 	cancel     context.CancelFunc
 	upstream   *codexUpstreamWebsocketSession
+	turn       *traffic.Request ///< 当前回合的请求句柄，cancel 非 nil 时有效。
 	local      []byte
 	responseID string
 	native     bool
 }
 
-func (i *responsesWebsocketInterrupt) begin(cancel context.CancelFunc, upstream *codexUpstreamWebsocketSession) {
+/**
+ * @brief 开始接收当前回合的中断。
+ * @param cancel 取消当前回合。
+ * @param upstream 当前执行会话的原生上游连接。
+ * @param turn 当前回合的请求句柄，读协程直接处理的中断帧计入它。
+ * @note 调用方须在回合结束时调用 end。
+ */
+func (i *responsesWebsocketInterrupt) begin(
+	cancel context.CancelFunc,
+	upstream *codexUpstreamWebsocketSession,
+	turn *traffic.Request,
+) {
 	i.mu.Lock()
-	i.cancel, i.upstream, i.local = cancel, upstream, nil
+	i.cancel, i.upstream, i.turn, i.local = cancel, upstream, turn, nil
 	i.responseID, i.native = "", false
 	i.mu.Unlock()
 }
@@ -418,6 +456,7 @@ func (i *responsesWebsocketInterrupt) deliver(payload []byte) bool {
 	if i.cancel == nil {
 		return false
 	}
+	i.turn.AddClientIn(len(payload))
 	if i.responseID == "" || i.responseID != responsesWebsocketInterruptResponseID(payload) {
 		return true
 	}
@@ -485,7 +524,7 @@ func responsesWebsocketInterruptResponseID(payload []byte) string {
  * @return 编码或写出失败时返回错误。
  */
 func writeResponsesWebsocketLocalInterrupt(
-	conn *websocket.Conn,
+	conn *responsesWebsocketDownstream,
 	interruptPayload []byte,
 	output []byte,
 ) (responsesWebsocketTurnResult, error) {
@@ -580,7 +619,7 @@ func (r responsesWebsocketTurnResult) finishPrivacy() {
  * @param turnErr 回合执行失败；重放错误保持其状态与错误码
  * @return 编码或下游写入失败；成功返回 nil
  */
-func (r responsesWebsocketTurnResult) writeError(conn *websocket.Conn, turnErr error) error {
+func (r responsesWebsocketTurnResult) writeError(conn *responsesWebsocketDownstream, turnErr error) error {
 	defer r.finishPrivacy()
 	var payload []byte
 	if terminalErr, ok := errors.AsType[*responsesWebsocketTerminalError](turnErr); ok {
@@ -710,7 +749,7 @@ func (s *Server) acquireResponsesWebsocketTurnSlots(ctx context.Context, tokenHa
 func (s *Server) executeResponsesWebsocketTurn(
 	ctx context.Context,
 	c *gin.Context,
-	conn *websocket.Conn,
+	conn *responsesWebsocketDownstream,
 	clientPayload []byte,
 	requestBody []byte,
 	nativeRequestBody []byte,
@@ -724,6 +763,7 @@ func (s *Server) executeResponsesWebsocketTurn(
 		return responsesWebsocketTurnResult{}, errors.New("missing model in normalized websocket request")
 	}
 	clientModel := model.RoutingModelName(requestedModel)
+	conn.turn.SetModel(clientModel)
 	// 原始帧可省略 model，归一化会继承上一轮带后缀的模型名；
 	// 仅非 auto 后缀跳过判断，请求体中本轮或继承的等级都允许自动改写。
 	reasoningModel := requestedModel
@@ -1182,7 +1222,7 @@ func isResponsesWebsocketClientRetryAction(action cooldown.Action) bool {
  * @return 响应编码或写入下游失败时返回错误。
  */
 func writeResponsesWebsocketSyntheticPrewarm(
-	conn *websocket.Conn,
+	conn *responsesWebsocketDownstream,
 	request []byte,
 ) (responsesWebsocketTurnResult, error) {
 	responseID := "resp_prewarm_" + util.NewUUIDv4()
@@ -1399,9 +1439,12 @@ func responsesWebsocketUpstreamHeaders(source http.Header) http.Header {
 	return header
 }
 
+/**
+ * @brief 把一个回合的上游 SSE 转写为下游 WebSocket 消息的 ResponseWriter。
+ */
 type responsesWebsocketBridgeWriter struct {
 	interrupt              *responsesWebsocketInterrupt
-	conn                   *websocket.Conn
+	conn                   *responsesWebsocketDownstream
 	header                 http.Header
 	pending                bytes.Buffer
 	completed              bool
@@ -1416,7 +1459,13 @@ type responsesWebsocketBridgeWriter struct {
 	maxBodyBytes           int64
 }
 
-func newResponsesWebsocketBridgeWriter(conn *websocket.Conn, maxBodyBytes int64) *responsesWebsocketBridgeWriter {
+/**
+ * @brief 建立一个回合的转写器。
+ * @param conn 下游 WebSocket 连接。
+ * @param maxBodyBytes 单个事件与输出快照的字节上限。
+ * @return 转写器，仅供当前回合使用。
+ */
+func newResponsesWebsocketBridgeWriter(conn *responsesWebsocketDownstream, maxBodyBytes int64) *responsesWebsocketBridgeWriter {
 	return &responsesWebsocketBridgeWriter{
 		conn:               conn,
 		header:             make(http.Header),
@@ -1520,10 +1569,7 @@ func (w *responsesWebsocketBridgeWriter) Write(data []byte) (int, error) {
 				return 0, err
 			}
 		}
-		if err := w.conn.SetWriteDeadline(time.Now().Add(responsesWebsocketWriteTimeout)); err != nil {
-			return 0, err
-		}
-		if err := w.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		if err := writeResponsesWebsocketPayload(w.conn, payload); err != nil {
 			return 0, err
 		}
 	}
@@ -1733,13 +1779,26 @@ func sseEventData(rawEvent []byte) []byte {
 	return bytes.Join(dataLines, []byte("\n"))
 }
 
-func writeResponsesWebsocketError(conn *websocket.Conn, code string, message string) error {
+/**
+ * @brief 发送状态为 400 的请求错误。
+ * @param conn 下游 WebSocket 连接。
+ * @param code 客户端错误码。
+ * @param message 错误说明。
+ * @return 下游写入失败时返回错误。
+ */
+func writeResponsesWebsocketError(conn *responsesWebsocketDownstream, code string, message string) error {
 	return writeResponsesWebsocketErrorPayload(conn, http.StatusBadRequest, openAIProxyErrorBody{
 		Type: "invalid_request_error", Code: code, Message: message,
 	})
 }
 
-func writeResponsesWebsocketRateLimit(conn *websocket.Conn, limitErr error) error {
+/**
+ * @brief 发送状态为 429 的执行会话限额错误。
+ * @param conn 下游 WebSocket 连接。
+ * @param limitErr 限额错误；responsesExecutionLimitError 额外带出对应设置与当前值。
+ * @return 下游写入失败时返回错误。
+ */
+func writeResponsesWebsocketRateLimit(conn *responsesWebsocketDownstream, limitErr error) error {
 	body := openAIProxyErrorBody{
 		Type: "rate_limit_error", Code: "rate_limit", Message: limitErr.Error(),
 	}
@@ -1752,22 +1811,36 @@ func writeResponsesWebsocketRateLimit(conn *websocket.Conn, limitErr error) erro
 	return writeResponsesWebsocketErrorPayload(conn, http.StatusTooManyRequests, body)
 }
 
+/**
+ * @brief 发送 error 事件。
+ * @param conn 下游 WebSocket 连接。
+ * @param status 客户端可见的状态码。
+ * @param errorBody 错误内容。
+ * @return 编码或下游写入失败时返回错误。
+ */
 func writeResponsesWebsocketErrorPayload(
-	conn *websocket.Conn,
+	conn *responsesWebsocketDownstream,
 	status int,
 	errorBody openAIProxyErrorBody,
 ) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(responsesWebsocketWriteTimeout)); err != nil {
-		return err
-	}
-	return conn.WriteJSON(gin.H{
+	payload, err := json.Marshal(gin.H{
 		"type":   "error",
 		"status": status,
 		"error":  errorBody,
 	})
+	if err != nil {
+		return err
+	}
+	return writeResponsesWebsocketPayload(conn, append(payload, '\n')) // 保持 WriteJSON 末尾换行的线上字节
 }
 
-func writeResponsesWebsocketPreviousResponseNotFound(conn *websocket.Conn, sessionTTL time.Duration) error {
+/**
+ * @brief 发送上一响应不在当前执行会话中的错误，提示客户端完整重发。
+ * @param conn 下游 WebSocket 连接。
+ * @param sessionTTL 空闲会话的保留时长。
+ * @return 下游写入失败时返回错误。
+ */
+func writeResponsesWebsocketPreviousResponseNotFound(conn *responsesWebsocketDownstream, sessionTTL time.Duration) error {
 	minutes := int64(sessionTTL / time.Minute)
 	minuteLabel := "minutes"
 	if minutes == 1 {
@@ -1803,12 +1876,24 @@ func closeResponsesWebsocketForClientRetry(conn *websocket.Conn) error {
 	)
 }
 
-func writeResponsesWebsocketPayload(conn *websocket.Conn, payload []byte) error {
+/**
+ * @brief 发送一条文本消息并计入最近回合；下游数据消息都从这里写出。
+ * @param conn 下游 WebSocket 连接。
+ * @param payload 消息载荷。
+ * @return 连接为空或写入失败时返回错误。
+ */
+func writeResponsesWebsocketPayload(conn *responsesWebsocketDownstream, payload []byte) error {
 	if conn == nil {
 		return errors.New("websocket connection is nil")
 	}
 	if err := conn.SetWriteDeadline(time.Now().Add(responsesWebsocketWriteTimeout)); err != nil {
 		return err
 	}
-	return conn.WriteMessage(websocket.TextMessage, payload)
+	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		return err
+	}
+	if conn.turn != nil {
+		conn.turn.AddClientOut(len(payload))
+	}
+	return nil
 }
