@@ -588,3 +588,25 @@ test('token speed subtracts first byte only for fast streams without reasoning t
     assert.equal(calculateTokenSpeed(0, 5, 1, 0), null);
   });
 });
+
+test('traffic volumes, rates and bandwidth peaks use 1000-based units and peaks count bits', () => {
+  withUiFormatters(({ formatTrafficBytes, formatTrafficRate, formatTrafficPeak }) => {
+    assert.equal(formatTrafficBytes(0), '0 KB');
+    assert.equal(formatTrafficBytes(40), '<0.1 KB');
+    assert.equal(formatTrafficBytes(1500), '1.5 KB');
+    assert.equal(formatTrafficBytes(999999), '1.0 MB');
+    assert.equal(formatTrafficBytes(2_340_000_000), '2.34 GB');
+    assert.equal(formatTrafficBytes(5_600_000_000_000), '5.60 TB');
+
+    assert.equal(formatTrafficRate(0), '0 KB/s');
+    assert.equal(formatTrafficRate(12_300), '12.3 KB/s');
+    assert.equal(formatTrafficRate(4_500_000), '4.5 MB/s');
+    assert.equal(formatTrafficRate(2_000_000_000), '2000.0 MB/s');
+
+    // 1 MB/s = 8 Mbps
+    assert.equal(formatTrafficPeak(0), '0 Mbps');
+    assert.equal(formatTrafficPeak(100), '<0.01 Mbps');
+    assert.equal(formatTrafficPeak(1_000_000), '8.00 Mbps');
+    assert.equal(formatTrafficPeak(125_000_000), '1.00 Gbps');
+  });
+});
