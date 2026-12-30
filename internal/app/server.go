@@ -2221,9 +2221,13 @@ func (s *Server) stateCleanupLoop() {
 	}
 }
 
-// AddLogAsync 异步添加日志（委托给LogService处理）
-// 在代理请求完成后调用，记录请求日志
-func (s *Server) AddLogAsync(entry *model.LogEntry) {
+/**
+ * @brief 异步写入一条代理日志，并即时更新渠道成本缓存与 URL 结果统计
+ * @param request 日志所属请求的流量句柄，nil 表示未计量
+ * @param entry 待写入的日志，移交后不得再修改
+ * @note 有句柄时日志经 traffic.Request.Log 补齐流量后才入队，时机见该方法
+ */
+func (s *Server) AddLogAsync(request *traffic.Request, entry *model.LogEntry) {
 	if entry != nil && entry.LogSource == "" {
 		entry.LogSource = model.LogSourceProxy
 	}
@@ -2239,8 +2243,7 @@ func (s *Server) AddLogAsync(entry *model.LogEntry) {
 		s.costCache.Add(entry.ChannelID, entry.Cost*multiplier)
 	}
 
-	// 委托给 LogService 处理日志写入
-	s.logService.AddLogAsync(entry)
+	request.Log(entry, s.logService.AddLogAsync)
 	s.recordURLRequestFromLog(entry)
 }
 
@@ -2418,6 +2421,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			err = ctx.Err()
 		}
 	}
+	// 日志 Worker 早于这些请求退出，它们结束时放行的日志在此写入。
+	s.logService.drain(nil)
 	s.flushTraffic()
 
 	// 无论成功还是超时，都要关闭数据库连接

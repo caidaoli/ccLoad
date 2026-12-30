@@ -131,6 +131,8 @@ func (s *toolCallbackService) CallCustomTool(
 	}
 	defer s.runner.unregisterToolCall(callID, pending)
 
+	// 回调由 Bridge 发起，按消息的 protobuf 大小计入当前轮。
+	session.meter.AddUpstreamIn(proto.Size(message))
 	event := Event{ToolCall: &ToolCall{ID: callID, Name: name, Arguments: arguments}}
 	if !session.emit(event) {
 		return nil, connect.NewError(connect.CodeCanceled, errors.New("cursor custom tool session ended"))
@@ -147,7 +149,9 @@ func (s *toolCallbackService) CallCustomTool(
 	if result.err != nil {
 		return nil, connect.NewError(connect.CodePermissionDenied, result.err)
 	}
-	return connect.NewResponse(&sdkv1.CallCustomToolResponse{Result: result.value}), nil
+	response := &sdkv1.CallCustomToolResponse{Result: result.value}
+	session.meter.AddUpstreamOut(proto.Size(response))
+	return connect.NewResponse(response), nil
 }
 
 /**

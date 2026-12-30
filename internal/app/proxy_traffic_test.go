@@ -15,15 +15,22 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"ccLoad/internal/antigravityauth"
+	"ccLoad/internal/codebuddyauth"
 	"ccLoad/internal/codexauth"
+	"ccLoad/internal/cursorauth"
 	"ccLoad/internal/model"
+	"ccLoad/internal/protocol"
 	"ccLoad/internal/storage"
 	"ccLoad/internal/traffic"
+	"ccLoad/internal/util"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
 )
@@ -240,6 +247,181 @@ func TestProxyTrafficChannelFailover(t *testing.T) {
 }
 
 /**
+ * @brief 应答首个 SSE 事件后等待放行，再写完其余事件的上游。
+ * @param t 测试上下文。
+ * @param received 累计收到的请求体字节数。
+ * @return 监听本地端口的上游服务。
+ * @return 放行函数，可重复调用；测试结束时自动放行。
+ */
+func newGatedStreamUpstream(t *testing.T, received *atomic.Int64) (*httptest.Server, func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, trafficStreamHead)
+		w.(http.Flusher).Flush()
+		<-gate
+		_, _ = io.WriteString(w, trafficStreamTail)
+	}))
+	t.Cleanup(upstream.Close)
+	t.Cleanup(release)
+	return upstream, release
+}
+
+/**
+ * @brief OpenAI 上游分两段发送的流式应答。
+ */
+const (
+	trafficStreamHead = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n"
+	trafficStreamTail = `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}` + "\n\ndata: [DONE]\n\n"
+)
+
+/**
+ * @brief 经本地端口发起流式请求，收到响应头后返回。
+ * @param t 测试上下文。
+ * @param env 代理环境。
+ * @param body 请求体。
+ * @return 尚未读完的响应正文，测试结束时关闭。
+ */
+func openTrafficStream(t *testing.T, env *proxyTestEnv, body string) io.Reader {
+	t.Helper()
+	proxy := httptest.NewServer(env.engine)
+	t.Cleanup(proxy.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, proxy.URL+"/v1/chat/completions", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", "test-api-key")
+	resp, err := proxy.Client().Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.Body
+}
+
+/**
+ * @brief 验证两次失败后换渠道成功的流式请求：失败日志不等流结束即可查到，各日志流量之和等于汇总。
+ * @param t 测试上下文。
+ */
+func TestProxyLogTrafficAcrossFailover(t *testing.T) {
+	const failReply = `{"error":{"message":"upstream exploded","type":"server_error"}}`
+	var firstReceived, secondReceived, thirdReceived atomic.Int64
+	first := newCountingUpstream(t, http.StatusInternalServerError, failReply, &firstReceived)
+	second := newCountingUpstream(t, http.StatusInternalServerError, failReply, &secondReceived)
+	third, finishStream := newGatedStreamUpstream(t, &thirdReceived)
+	env := setupTrafficTestEnv(t, []testChannel{
+		{name: "first", models: "gpt-4o", apiKey: "sk-first"},
+		{name: "second", models: "gpt-4o", apiKey: "sk-second"},
+		{name: "third", models: "gpt-4o", apiKey: "sk-third"},
+	}, map[int]string{0: first.URL, 1: second.URL, 2: third.URL})
+
+	body := `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	stream := openTrafficStream(t, env, body)
+	for _, entry := range waitForProxyLogs(t, env, 2) {
+		if entry.StatusCode != http.StatusInternalServerError || entry.ClientIn != nil || entry.ClientOut != nil ||
+			entry.UpstreamIn == nil || *entry.UpstreamIn != int64(len(failReply)) ||
+			entry.UpstreamOut == nil || *entry.UpstreamOut != firstReceived.Load() {
+			t.Fatalf("failure log = %+v, want only the bytes of its own attempt", entry)
+		}
+	}
+
+	finishStream()
+	streamed, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	shutdownForTraffic(t, env.server)
+
+	var sum model.TrafficBytes
+	logs := waitForProxyLogs(t, env, 3)
+	for _, entry := range logs {
+		sum.UpstreamIn += *entry.UpstreamIn
+		sum.UpstreamOut += *entry.UpstreamOut
+		if entry.ClientIn == nil {
+			continue
+		}
+		if entry.StatusCode != http.StatusOK || *entry.ClientOut != int64(len(streamed)) {
+			t.Fatalf("log with client bytes = %+v, want the successful one with all %d streamed bytes", entry, len(streamed))
+		}
+		sum.ClientIn += *entry.ClientIn
+		sum.ClientOut += *entry.ClientOut
+	}
+	want := model.TrafficBytes{
+		ClientIn:    int64(len(body)),
+		ClientOut:   int64(len(streamed)),
+		UpstreamIn:  int64(2*len(failReply) + len(trafficStreamHead) + len(trafficStreamTail)),
+		UpstreamOut: firstReceived.Load() + secondReceived.Load() + thirdReceived.Load(),
+	}
+	if totals := trafficTotals(t, env.store, recentTraffic()); sum != want || totals != want {
+		t.Fatalf("logs sum = %+v, totals = %+v, want %+v", sum, totals, want)
+	}
+}
+
+/**
+ * @brief 验证关闭开始、日志 Worker 已退出后才结束的请求仍会写出日志。
+ * @param t 测试上下文。
+ */
+func TestShutdownKeepsLogOfInflightRequest(t *testing.T) {
+	var received atomic.Int64
+	upstream, finishStream := newGatedStreamUpstream(t, &received)
+	env := setupTrafficTestEnv(t, []testChannel{{name: "only", models: "gpt-4o", apiKey: "sk-only"}},
+		map[int]string{0: upstream.URL})
+	stream := openTrafficStream(t, env, `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- env.server.Shutdown(ctx) }()
+	<-env.server.shutdownCh
+	env.server.wg.Wait()
+
+	finishStream()
+	streamed, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if entry := waitForProxyLogs(t, env, 1)[0]; entry.StatusCode != http.StatusOK || entry.ClientOut == nil || *entry.ClientOut != int64(len(streamed)) {
+		t.Fatalf("log = %+v, want the completed stream with %d client bytes", entry, len(streamed))
+	}
+}
+
+/**
+ * @brief 验证检测日志在请求结束时带流量写入，即使请求上下文已先行取消。
+ * @param t 测试上下文。
+ */
+func TestDetectionLogCarriesRequestTraffic(t *testing.T) {
+	env := setupTrafficTestEnv(t, nil, nil)
+	handle, done := env.server.beginTraffic(traffic.RequestInfo{Source: model.LogSourceManualTest})
+	ctx, cancel := context.WithCancel(traffic.WithRequest(context.Background(), handle))
+	attempt := handle.Attempt(1, "alpha", "gpt-4o")
+	attempt.AddUpstreamOut(5)
+	attempt.AddUpstreamIn(7)
+	env.server.persistDetectionLog(ctx, &model.LogEntry{
+		Time: model.JSONTime{Time: time.Now()}, LogSource: model.LogSourceManualTest, ChannelID: 1, Model: "gpt-4o", StatusCode: http.StatusOK,
+	})
+	cancel()
+	done()
+
+	logs, err := env.store.ListLogs(context.Background(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{LogSource: model.LogSourceManualTest})
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("logs = %+v, error = %v, want 1", logs, err)
+	}
+	if entry := logs[0]; entry.UpstreamOut == nil || *entry.UpstreamOut != 5 || entry.UpstreamIn == nil || *entry.UpstreamIn != 7 {
+		t.Fatalf("log = %+v, want upstream out 5 in 7", entry)
+	}
+}
+
+/**
  * @brief 返回 data 的 gzip 压缩结果。
  * @param t 测试上下文。
  * @param data 原文。
@@ -433,30 +615,359 @@ func TestProxyTrafficExcludesOAuthRefresh(t *testing.T) {
 }
 
 /**
- * @brief 验证自动判档的收发量不记到触发它的客户端请求名下。
+ * @brief 验证自动判档按网关开销单独记账，不记到触发它的客户端请求名下。
  * @param t 测试上下文。
  */
-func TestProxyTrafficExcludesReasoningJudge(t *testing.T) {
-	judge := newReasoningAutoJudge(t, "low")
-	business := newReasoningAutoBusiness(t)
-	env := setupReasoningAutoTestEnv(t, judge.server.URL, []testChannel{{
+func TestProxyTrafficReasoningJudgeIsGatewayOverhead(t *testing.T) {
+	const verdict = `{"model":"judge","answers":{"effort":{"type":"choice","choice":"low"}},"usage":{"input_tokens":1,"output_tokens":1}}`
+	var judgeOut, businessOut atomic.Int64
+	serve := func(reply string, received *atomic.Int64) *testHTTPServer {
+		return newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n, _ := io.Copy(io.Discard, r.Body)
+			received.Add(n)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, reply)
+		}))
+	}
+	judge, business := serve(verdict, &judgeOut), serve(trafficOKReply, &businessOut)
+	env := setupReasoningAutoTestEnv(t, judge.URL, []testChannel{{
 		name: "business", upstreamProtocol: "openai", models: "gpt-5.6-sol",
-	}}, []string{business.server.URL})
+	}}, []string{business.URL})
 	// 判定与业务上游都是内存服务，在其传输外层套上生产同款计量传输。
 	env.server.client = &http.Client{Transport: traffic.NewTransport(env.server.client.Transport, false)}
 
 	reasoningAutoRequest(t, env, "/v1/chat/completions", reasoningAutoChatBody("What is 2+2?"), nil)
 
-	requests := business.snapshot()
-	if len(requests) != 1 || len(judge.snapshot()) != 1 {
-		t.Fatalf("business calls = %d, judge calls = %d, want 1 each", len(requests), len(judge.snapshot()))
-	}
-	var upstreamOut int64
+	got := map[model.TrafficDims]model.TrafficBytes{}
 	for _, point := range env.server.traffic.Take().Points {
-		upstreamOut += point.Bytes.UpstreamOut
+		dims := point.Dims
+		dims.ChannelID = 0
+		if point.Dims.ChannelID == 0 && (point.Bytes.UpstreamOut != 0 || point.Bytes.UpstreamIn != 0) {
+			t.Fatalf("upstream bytes without a channel: %+v", point)
+		}
+		got[dims] = got[dims].Plus(point.Bytes)
 	}
-	if upstreamOut != int64(len(requests[0])) {
-		t.Fatalf("upstream out = %d, want only the %d business bytes", upstreamOut, len(requests[0]))
+	decision := model.TrafficDims{RequestModel: "judge", ForwardModel: "judge", Protocol: string(protocol.SystemOne), Source: model.LogSourceProxy}
+	want := model.TrafficBytes{UpstreamOut: judgeOut.Load(), UpstreamIn: int64(len(verdict))}
+	if got[decision] != want {
+		t.Fatalf("judge traffic = %+v, want %+v; all = %+v", got[decision], want, got)
+	}
+	upstream := model.TrafficDims{AuthTokenID: 1, RequestModel: "gpt-5.6-sol", ForwardModel: "gpt-5.6-sol", Protocol: "openai", Source: model.LogSourceProxy}
+	want = model.TrafficBytes{UpstreamOut: businessOut.Load(), UpstreamIn: int64(len(trafficOKReply))}
+	if got[upstream] != want {
+		t.Fatalf("business traffic = %+v, want %+v; all = %+v", got[upstream], want, got)
+	}
+	for dims, bytes := range got {
+		if dims != decision && dims.RequestModel != "gpt-5.6-sol" || dims == decision && (bytes.ClientIn != 0 || bytes.ClientOut != 0) {
+			t.Fatalf("unexpected traffic %+v: %+v", dims, bytes)
+		}
+	}
+}
+
+/**
+ * @brief 验证后台检测与管理测试只计上游侧，按各自来源记在无令牌名下。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficAdminDetections(t *testing.T) {
+	const imageReply = `{"data":[{"b64_json":"aGVsbG8="}]}`
+	callAdmin := func(t *testing.T, handler gin.HandlerFunc, channelID int64, body map[string]any) {
+		t.Helper()
+		c, _ := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/test", body))
+		c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(channelID, 10)}}
+		handler(c)
+	}
+	for _, tc := range []struct {
+		name, source, model, reply string
+		run                        func(t *testing.T, srv *Server, cfg *model.Config)
+	}{
+		{name: "manual test", source: model.LogSourceManualTest, model: "gpt-4o", reply: trafficOKReply,
+			run: func(t *testing.T, srv *Server, cfg *model.Config) {
+				callAdmin(t, srv.HandleChannelTest, cfg.ID, map[string]any{"model": "gpt-4o", "client_protocol": "openai"})
+			}},
+		{name: "manual chat", source: model.LogSourceManualChat, model: "gpt-4o", reply: trafficOKReply,
+			run: func(t *testing.T, srv *Server, cfg *model.Config) {
+				callAdmin(t, srv.HandleChannelChat, cfg.ID, map[string]any{"model": "gpt-4o", "client_protocol": "openai"})
+			}},
+		{name: "image test", source: model.LogSourceManualTest, model: "gpt-image-1", reply: imageReply,
+			run: func(t *testing.T, srv *Server, cfg *model.Config) {
+				callAdmin(t, srv.HandleChannelImageGeneration, cfg.ID, map[string]any{
+					"model": "gpt-image-1", "prompt": "a cat", "generation_api": "images", "size": "1024x1024",
+				})
+			}},
+		{name: "scheduled check", source: model.LogSourceScheduledCheck, model: "gpt-4o", reply: trafficOKReply,
+			run: func(t *testing.T, srv *Server, cfg *model.Config) {
+				keys, err := srv.store.GetAPIKeys(t.Context(), cfg.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv.runScheduledChannelCheck(t.Context(), cfg, keys, "hello")
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var received atomic.Int64
+			upstream := newCountingUpstream(t, http.StatusOK, tc.reply, &received)
+			env := setupTrafficTestEnv(t, []testChannel{{name: "c", upstreamProtocol: "openai", models: tc.model}}, map[int]string{0: upstream.URL})
+			configs, err := env.store.ListConfigs(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tc.run(t, env.server, configs[0])
+			shutdownForTraffic(t, env.server)
+
+			if received.Load() == 0 {
+				t.Fatal("upstream was not called")
+			}
+			var gatewayToken int64
+			filter := recentTraffic()
+			filter.AuthTokenID, filter.ChannelID = &gatewayToken, &configs[0].ID
+			filter.Source, filter.Protocol = tc.source, "openai"
+			filter.RequestModel, filter.ForwardModel = tc.model, tc.model
+			want := model.TrafficBytes{UpstreamOut: received.Load(), UpstreamIn: int64(len(tc.reply))}
+			if got := trafficTotals(t, env.store, filter); got != want {
+				t.Fatalf("detection totals = %+v, want %+v", got, want)
+			}
+			if got := trafficTotals(t, env.store, recentTraffic()); got != want {
+				t.Fatalf("all totals = %+v, want only the upstream side %+v", got, want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证账号清理任务发出的检测请求按手动测试计量。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficOAuthCleanupDetection(t *testing.T) {
+	const reply = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}\n\n"
+	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, reply)
+	}))
+	srv := newInMemoryServer(t)
+	srv.client = &http.Client{Transport: traffic.NewTransport(upstream.Client().Transport, false)}
+	credential, err := (&codexauth.Credential{
+		Type: codexauth.ChannelType, AccessToken: "at", RefreshToken: "rt", AccountID: "account",
+		Expired: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	}).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := srv.store.CreateConfig(t.Context(), &model.Config{
+		Name: "codex", AuthType: model.AuthTypeCodexOAuth, OAuthCredential: credential, Enabled: true,
+		URLs:                  model.ChannelURLs{{URL: upstream.URL, Exact: true, Protocols: []string{util.ProtocolCodex}}},
+		ProtocolTransformMode: model.ProtocolTransformModeUpstream,
+		ModelEntries:          []model.ModelEntry{{Model: "gpt-clean"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, w := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/oauth/credentials/cleanup/jobs",
+		map[string]any{"auth_type": "codex_oauth", "model": "gpt-clean"}))
+	srv.HandleStartOAuthCredentialCleanupJob(c)
+	var started struct {
+		Data oauthCredentialCleanupJobStart `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || w.Code != http.StatusAccepted {
+		t.Fatalf("start cleanup status=%d body=%s err=%v", w.Code, w.Body.String(), err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		view, _, err := srv.oauthCredentialCleanupJobs.Get(started.Data.JobID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.Status != oauthCredentialCleanupJobRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup job did not finish")
+		}
+	}
+
+	var got model.TrafficBytes
+	for _, point := range srv.traffic.Take().Points {
+		want := model.TrafficDims{ChannelID: cfg.ID, RequestModel: "gpt-clean", ForwardModel: "gpt-clean", Protocol: util.ProtocolCodex, Source: model.LogSourceManualTest}
+		if point.Dims != want {
+			t.Fatalf("dims = %+v, want %+v", point.Dims, want)
+		}
+		got = got.Plus(point.Bytes)
+	}
+	if got.UpstreamOut == 0 || got.UpstreamIn != int64(len(reply)) {
+		t.Fatalf("cleanup detection traffic = %+v, want upstream in %d", got, len(reply))
+	}
+}
+
+/**
+ * @brief 验证 AICode 独立出口只把推理与续写请求计入渠道，授权和目录请求不计。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficAntigravityAICode(t *testing.T) {
+	const modelID = "gemini-3-flash"
+	replies := map[string]string{
+		"/token":                      `{"access_token":"scoped","expires_in":3600,"scope":"` + antigravityauth.AICodeScope + `"}`,
+		"/v1alpha:fetchLicenses":      `{"licenses":[{"userTier":"paid-tier"}]}`,
+		"/v1alpha:fetchConfig":        `{"availableExperiences":[{"name":"exp","model":{"modelId":"` + modelID + `"},"surfaceConfig":{"clientModelEnumName":"MODEL_GOOGLE_GEMINI_2_5_PRO"}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["exp"]}}}`,
+		"/v1alpha:generateContent":    `{"candidates":[{"content":{"role":"model","parts":[{"text":"one"}]},"finish_reason":"CONTINUATION","continuation_token":"next"}]}`,
+		"/v1internal:generateContent": `{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"two"}]},"finishReason":"STOP"}]}}`,
+	}
+	env := setupProxyTestEnv(t, []testChannel{{name: "aicode", upstreamProtocol: "gemini", models: modelID,
+		authType: model.AuthTypeAntigravityOAuth, oauthCredential: antigravityProxyTestCredential(t, "broad-grant")}},
+		map[int]string{0: antigravityauth.AICodeAPIBaseURL})
+	var sent, received int64
+	env.server.antigravityClient = &http.Client{Transport: traffic.NewTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		reply, ok := replies[req.URL.Path]
+		if !ok {
+			t.Errorf("unexpected provider request %s", req.URL.Path)
+		}
+		var body []byte
+		if req.Body != nil {
+			body, _ = io.ReadAll(req.Body)
+		}
+		if strings.HasSuffix(req.URL.Path, ":generateContent") {
+			sent += int64(len(body))
+			received += int64(len(reply))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(reply)), Request: req}, nil
+	}), false)}
+	env.server.antigravityService = antigravityauth.NewService(env.server.antigravityClient)
+	env.server.antigravityService.ClientID, env.server.antigravityService.ClientSecret = "authorized-client", "test-secret"
+
+	response := doProxyRequest(t, env.engine, "/v1beta/models/"+modelID+":generateContent", map[string]any{
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hello"}}}},
+	}, nil)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "two") {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+
+	var got model.TrafficBytes
+	for _, point := range env.server.traffic.Take().Points {
+		got.UpstreamOut += point.Bytes.UpstreamOut
+		got.UpstreamIn += point.Bytes.UpstreamIn
+	}
+	if want := (model.TrafficBytes{UpstreamOut: sent, UpstreamIn: received}); got != want {
+		t.Fatalf("aicode upstream traffic = %+v, want %+v", got, want)
+	}
+}
+
+/**
+ * @brief 验证 Accio、Qoder、CodeBuddy 的推理请求计入渠道，目录请求不计。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficNativeProviders(t *testing.T) {
+	codeBuddy, err := (&codebuddyauth.Credential{AccessToken: "access"}).JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		channel testChannel ///< 经原生出口访问的渠道。
+		url     string      ///< 渠道上游地址。
+		catalog string      ///< 目录端点；空表示该出口不取目录。
+		listing string      ///< 目录应答。
+		reply   string      ///< 推理应答。
+	}{
+		{
+			channel: testChannel{name: "accio", authType: model.AuthTypeAccioOAuth, oauthCredential: accioTestCredential(t, "global", "access"), models: "accio-test", upstreamProtocol: "openai"},
+			url:     "https://phoenix-gw.alibaba.com/v1/chat/completions",
+			catalog: "/api/llm/config", listing: accioTestCatalog, reply: accioTestCompletion,
+		},
+		{
+			channel: testChannel{name: "qoder", authType: model.AuthTypeQoderOAuth, oauthCredential: qoderIntegrationJSON(t, qoderIntegrationCredential(t, "cn", "dt-access")), models: "QwenTest", upstreamProtocol: "openai"},
+			url:     "https://gateway.qoder.com.cn/v1/chat/completions",
+			catalog: "/algo/api/v2/model/list", listing: `{"chat":[{"key":"native-key","display_name":"Qwen Test","enable":true}]}`,
+			reply: qoderIntegrationEvent(map[string]any{"id": "chat", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "hello"}, "finish_reason": "stop"}}}) +
+				"data: {\"statusCodeValue\":200,\"body\":\"[DONE]\"}\n\n",
+		},
+		{
+			channel: testChannel{name: "codebuddy", authType: model.AuthTypeCodeBuddyOAuth, oauthCredential: codeBuddy, models: "hy3", upstreamProtocol: "openai"},
+			url:     "https://codebuddy.example.invalid/v2/chat/completions#",
+			reply:   "data: {\"id\":\"chat\",\"model\":\"hy3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+		},
+	} {
+		t.Run(tc.channel.name, func(t *testing.T) {
+			env := setupProxyTestEnv(t, []testChannel{tc.channel}, map[int]string{0: tc.url})
+			var sent, received int64
+			var listed bool
+			env.server.client = &http.Client{Transport: traffic.NewTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				var body []byte
+				if req.Body != nil {
+					body, _ = io.ReadAll(req.Body)
+				}
+				reply, contentType := tc.listing, "application/json"
+				if req.URL.Path == tc.catalog {
+					listed = true
+				} else {
+					reply, contentType = tc.reply, "text/event-stream"
+					sent += int64(len(body))
+					received += int64(len(reply))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}},
+					Body: io.NopCloser(strings.NewReader(reply)), Request: req}, nil
+			}), false)}
+			env.server.accioService.Client = env.server.client
+			env.server.qoderService.Client = env.server.client
+
+			response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+				"model": tc.channel.models, "messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			}, nil)
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "hello") || sent == 0 {
+				t.Fatalf("status=%d sent=%d body=%s", response.Code, sent, response.Body)
+			}
+
+			if listed != (tc.catalog != "") {
+				t.Fatalf("catalog requested = %t", listed)
+			}
+			var got model.TrafficBytes
+			for _, point := range env.server.traffic.Take().Points {
+				got.UpstreamOut += point.Bytes.UpstreamOut
+				got.UpstreamIn += point.Bytes.UpstreamIn
+			}
+			if want := (model.TrafficBytes{UpstreamOut: sent, UpstreamIn: received}); got != want {
+				t.Fatalf("%s upstream traffic = %+v, want %+v", tc.channel.name, got, want)
+			}
+		})
+	}
+}
+
+/**
+ * @brief 验证代理与手动测试都把当轮尝试交给 Cursor 执行器，Bridge 载荷计入渠道与转发模型。
+ * @param t 测试上下文。
+ */
+func TestProxyTrafficCursorBridge(t *testing.T) {
+	env := setupTrafficTestEnv(t, []testChannel{{name: "cursor", upstreamProtocol: "openai", models: "grok-4.6",
+		authType: model.AuthTypeCursorOAuth, oauthCredential: `{"access_token":"test-session","api_key":"cursor-key"}`}},
+		map[int]string{0: "https://unused.invalid"})
+	env.server.cursorRunner = cursorRunnerFunc(func(ctx context.Context, credential *cursorauth.Credential, request cursorauth.Request) (<-chan cursorauth.Event, error) {
+		if attempt := cursorauth.TrafficAttemptFrom(ctx); attempt != nil {
+			attempt.AddUpstreamOut(11)
+			attempt.AddUpstreamIn(22)
+		}
+		return cursorUsageEventsRunner{{Done: true, Text: "ok"}}.Run(ctx, credential, request)
+	})
+	configs, err := env.store.ListConfigs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response := doProxyRequest(t, env.engine, "/v1/chat/completions", map[string]any{
+		"model": "grok-4.6", "messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+	c, _ := newTestContext(t, newJSONRequest(t, http.MethodPost, "/admin/channels/test", map[string]any{"model": "grok-4.6", "client_protocol": "openai"}))
+	c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(configs[0].ID, 10)}}
+	env.server.HandleChannelTest(c)
+	shutdownForTraffic(t, env.server)
+
+	for _, source := range []string{model.LogSourceProxy, model.LogSourceManualTest} {
+		filter := recentTraffic()
+		filter.ChannelID, filter.ForwardModel, filter.Source = &configs[0].ID, "grok-4.6", source
+		if got, want := trafficTotals(t, env.store, filter), (model.TrafficBytes{UpstreamOut: 11, UpstreamIn: 22}); got != want {
+			t.Fatalf("%s cursor totals = %+v, want %+v", source, got, want)
+		}
 	}
 }
 
@@ -583,6 +1094,15 @@ func TestProxyTrafficNativeWebsocketTurns(t *testing.T) {
 	proxied.Protocol, proxied.Source = "codex", model.LogSourceProxy
 	if got := trafficTotals(t, env.store, proxied); got != total {
 		t.Errorf("proxy/codex totals = %+v, want %+v", got, total)
+	}
+	for _, entry := range waitForProxyLogs(t, env, 2) {
+		if entry.ClientIn == nil || entry.ClientOut == nil || entry.UpstreamIn == nil || entry.UpstreamOut == nil {
+			t.Fatalf("log of %s lacks traffic: %+v", entry.Model, entry)
+		}
+		got := model.TrafficBytes{ClientIn: *entry.ClientIn, ClientOut: *entry.ClientOut, UpstreamIn: *entry.UpstreamIn, UpstreamOut: *entry.UpstreamOut}
+		if got != want[entry.Model] {
+			t.Errorf("log of %s = %+v, want %+v", entry.Model, got, want[entry.Model])
+		}
 	}
 }
 

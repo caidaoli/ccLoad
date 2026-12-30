@@ -177,6 +177,8 @@ func (s *Server) runScheduledChannelCheck(ctx context.Context, cfg *model.Config
 		Stream:         false,
 	}
 	logModel, logThinking := channelTestLogIdentity(req.Model, req.ThinkingEffort)
+	ctx, trafficDone := s.meterDetection(ctx, runtimeCfg, req.ClientProtocol, model.LogSourceScheduledCheck, logModel)
+	defer trafficDone()
 	result := s.executeChannelTestWithCooldown(ctx, runtimeCfg, keySelection.keyIndex, keySelection.requestCredential, req, keySelection.updatePersistedCooldown)
 	s.persistDetectionLog(ctx, detectionLogFromResult(cfg, model.LogSourceScheduledCheck, logModel, channelTestActualModel(result, req.Model), keySelection, "", logThinking, result))
 	logScheduledChannelCheckResult(cfg, keySelection.keyIndex, req.Model, result)

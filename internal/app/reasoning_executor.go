@@ -20,6 +20,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/tidwall/gjson"
@@ -267,6 +268,11 @@ func (s *Server) executeReasoningDecision(parent context.Context, transcript rea
  */
 func (s *Server) runReasoningDecision(ctx context.Context, start time.Time, cfg *model.ReasoningAutoConfig, transcript reasoningProjection, levels []string) (result reasoningCallResult, err error) {
 	result.reason = "decision_unavailable"
+	// 判档是网关自身开销：用无令牌的独立句柄顶替触发它的客户端请求句柄；来源与判档日志一致。
+	handle, done := s.beginTraffic(traffic.RequestInfo{Protocol: string(protocol.SystemOne), Source: model.LogSourceProxy})
+	defer done()
+	handle.SetModel(cfg.DecisionModel)
+	ctx = traffic.WithRequest(ctx, handle)
 	defer func() {
 		result.duration = time.Since(start)
 		if err != nil && ctx.Err() != nil {
@@ -363,7 +369,7 @@ func (s *Server) attemptReasoningDecision(ctx context.Context, channel *model.Co
 					current.costUnknown = s.reasoningCostUnknown(row, current)
 					current.duration = time.Since(start)
 					multiplier := apiKeyCostMultiplierAt(channel, keys, keyIndex)
-					s.logReasoningDecisionAttempt(channel.ID, cfg.DecisionModel, apiKey, multiplier, row, start, current, callErr)
+					s.logReasoningDecisionAttempt(ctx, channel.ID, cfg.DecisionModel, apiKey, multiplier, row, start, current, callErr)
 				}
 				if current.attemptedUpstream() || !result.attemptedUpstream() || action == cooldown.ActionReturnClient {
 					result, lastErr = current, callErr
@@ -473,6 +479,7 @@ func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Conf
 
 /**
  * @brief 独立记录当前判定 Key 的请求、用量与失败原因。
+ * @param ctx 判定请求的上下文，提供其流量句柄。
  * @param channelID 实际渠道。
  * @param modelName 请求的逻辑模型名。
  * @param apiKey 本次使用的凭据。
@@ -483,7 +490,7 @@ func (s *Server) routeAfterReasoningAttempt(ctx context.Context, cfg *model.Conf
  * @param err 本次尝试的错误；成功时为 nil。
  * @note 日志异步写入，不归属业务令牌。
  */
-func (s *Server) logReasoningDecisionAttempt(channelID int64, modelName, apiKey string, multiplier float64, row modelRoutingSelection, start time.Time, result reasoningCallResult, err error) {
+func (s *Server) logReasoningDecisionAttempt(ctx context.Context, channelID int64, modelName, apiKey string, multiplier float64, row modelRoutingSelection, start time.Time, result reasoningCallResult, err error) {
 	billingModel := util.ResolveBillingModel(result.actualModel, modelName)
 	params := logEntryParams{
 		RequestModel: modelName, ActualModel: result.actualModel, RequestPath: "/v1/systemone",
@@ -530,7 +537,7 @@ func (s *Server) logReasoningDecisionAttempt(channelID int64, modelName, apiKey 
 		entry.PrivacyMasked = &result.privacyMasked
 	}
 	entry.PrivacyMaskNS = result.privacyMaskNS
-	s.AddLogAsync(entry)
+	s.AddLogAsync(traffic.RequestFrom(ctx), entry)
 }
 
 func systemOneChoice(answer gjson.Result, question string, levels []string) (string, *float64, error) {

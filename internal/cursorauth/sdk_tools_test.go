@@ -21,6 +21,8 @@ import (
 
 	sdkv1 "ccLoad/internal/cursorauth/sdkgen/sdk/v1"
 	"ccLoad/internal/cursorauth/sdkgen/sdk/v1/sdkv1connect"
+	"ccLoad/internal/model"
+	"ccLoad/internal/traffic"
 )
 
 /**
@@ -284,7 +286,7 @@ func mustStruct(values map[string]any) *structpb.Struct {
 	return value
 }
 
-func newNativeToolTestRunner(t *testing.T) (*SDKRunner, *nativeToolAgentHandler) {
+func newNativeToolTestRunner(t *testing.T, middleware ...func(http.Handler) http.Handler) (*SDKRunner, *nativeToolAgentHandler) {
 	t.Helper()
 	control := &nativeToolControlHandler{}
 	agent := &nativeToolAgentHandler{
@@ -297,7 +299,11 @@ func newNativeToolTestRunner(t *testing.T) (*SDKRunner, *nativeToolAgentHandler)
 	mux.Handle(agentPath, agentHTTP)
 	mux.Handle(controlPath, controlHTTP)
 	mux.Handle(sdkv1connect.NewSdkCursorServiceHandler(&testCursorHandler{}))
-	server := httptest.NewServer(mux)
+	var root http.Handler = mux
+	for _, wrap := range middleware {
+		root = wrap(root)
+	}
+	server := httptest.NewServer(root)
 	t.Cleanup(server.Close)
 	client := newBridgeClient(server.URL, "bridge-token")
 	client.workdir = t.TempDir()
@@ -2207,5 +2213,121 @@ func TestSDKRunnerResumeCarriesQueuedToolUsage(t *testing.T) {
 		if !event.Replayed || event.Usage != nil {
 			t.Fatalf("replayed terminal = %+v", event)
 		}
+	}
+}
+
+/**
+ * @brief 记录 Bridge 端写出字节数的响应写入器。
+ */
+type countingBridgeWriter struct {
+	http.ResponseWriter               ///< 原响应写入器。
+	written             *atomic.Int64 ///< 累计写出的正文字节数。
+}
+
+/**
+ * @brief 写出并计数。
+ * @param p 正文片段。
+ * @return 已写字节数。
+ * @return 底层写入错误。
+ */
+func (w countingBridgeWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.written.Add(int64(n))
+	return n, err
+}
+
+/**
+ * @brief 透传刷新，保持流式响应。
+ */
+func (w countingBridgeWriter) Flush() { w.ResponseWriter.(http.Flusher).Flush() }
+
+/**
+ * @brief 取走记账器自上次调用以来的全部流量。
+ * @param recorder 只服务于一个已确定模型的请求的记账器。
+ * @return 各分钟增量之和。
+ */
+func takeTraffic(recorder *traffic.Recorder) model.TrafficBytes {
+	var total model.TrafficBytes
+	for _, point := range recorder.Take().Points {
+		total = total.Plus(point.Bytes)
+	}
+	return total
+}
+
+/**
+ * @brief 只有创建 Agent 与发送消息的本地载荷计入当前尝试，管理类调用不计。
+ * @param t 测试上下文。
+ */
+func TestSDKRunnerCountsInferenceBridgeTraffic(t *testing.T) {
+	t.Parallel()
+	var received, written atomic.Int64
+	runner, _ := newNativeToolTestRunner(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/CreateAgent") || strings.HasSuffix(r.URL.Path, "/Send") {
+				r.Body = traffic.CountReads(r.Body, func(n int) { received.Add(int64(n)) })
+				w = countingBridgeWriter{ResponseWriter: w, written: &written}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	recorder := traffic.NewRecorder(time.Now)
+	handle := recorder.NewRequest(traffic.RequestInfo{})
+	handle.SetModel("model-1")
+	ctx := WithTrafficAttempt(context.Background(), handle.Attempt(1, "cursor", "model-1"))
+	events, err := runner.Run(ctx, &Credential{APIKey: "key"}, Request{Model: "model-1", Prompt: "hello"})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	drainRun(t, events)
+
+	var got model.TrafficBytes
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got = got.Plus(takeTraffic(recorder))
+		want := model.TrafficBytes{UpstreamOut: received.Load(), UpstreamIn: written.Load()}
+		if got == want && want.UpstreamIn > 0 && want.UpstreamOut > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("bridge traffic = %+v, want %+v", got, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+/**
+ * @brief 停放中的 Run 跨请求续用时，每轮字节记到当轮请求的尝试上。
+ * @param t 测试上下文。
+ */
+func TestSDKRunnerCountsResumedToolTurnOnItsOwnAttempt(t *testing.T) {
+	t.Parallel()
+	runner, _ := newNativeToolTestRunner(t)
+	first, second := traffic.NewRecorder(time.Now), traffic.NewRecorder(time.Now)
+	credential := &Credential{APIKey: "key"}
+	scope := testCursorSessionScope
+	scope.SessionID = "traffic"
+	run := func(recorder *traffic.Recorder, request Request) <-chan Event {
+		t.Helper()
+		handle := recorder.NewRequest(traffic.RequestInfo{})
+		handle.SetModel("model-1")
+		events, err := runner.Run(WithTrafficAttempt(context.Background(), handle.Attempt(1, "cursor", "model-1")), credential, request)
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		return events
+	}
+
+	call := readNativeToolCall(t, run(first, Request{
+		Model: "model-1", Prompt: "look", ToolChoice: "auto", SessionScope: scope,
+		Tools: []Tool{{Name: "lookup", Parameters: []byte(`{"type":"object"}`)}},
+	}))
+	if got := takeTraffic(first); got.UpstreamOut == 0 || got.UpstreamIn == 0 {
+		t.Fatalf("first turn traffic = %+v", got)
+	}
+
+	output := strings.Repeat("r", 4096)
+	drainRun(t, run(second, Request{SessionScope: scope, ToolResults: []ToolResult{{CallID: call.ID, Output: output}}}))
+	if got := takeTraffic(second); got.UpstreamOut < int64(len(output)) || got.UpstreamIn == 0 {
+		t.Fatalf("resumed turn traffic = %+v, want the tool result and the remaining stream", got)
 	}
 }

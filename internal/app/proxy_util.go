@@ -19,6 +19,7 @@ import (
 	"ccLoad/internal/model"
 	"ccLoad/internal/privacy"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/bytedance/sonic"
@@ -560,6 +561,7 @@ type proxyRequestContext struct {
 	privacyMasked           privacy.Counts         // 当前尝试实际外发的脱敏占位符计数
 	privacySession          *privacy.Session       ///< HTTP 请求或 WS 回合共用的脱敏会话。
 	privacyLoggedNS         int64                  ///< 已分配给本次请求先前代理日志的脱敏耗时（纳秒）。
+	trafficRequest          *traffic.Request       ///< HTTP 请求或 WS 回合的流量句柄，代理日志经它写出；nil 表示未计量。
 	skipProxyLog            bool                   // 管理测试等外层会统一持久化日志的调用路径
 	deferCursorCooldown     bool                   ///< 渠道测试由外层统一决定是否持久化 SDK 限流。
 	requireFastFallback     bool                   ///< 当前请求经历过 Fast 积分拒绝，备用请求必须保留 Fast。

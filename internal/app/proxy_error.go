@@ -424,13 +424,13 @@ func (reqCtx *proxyRequestContext) takePrivacyMaskNS() int64 {
 }
 
 /**
- * @brief 将本次尚未记录的脱敏耗时随代理日志异步写入。
+ * @brief 将本次尚未记录的脱敏耗时与流量随代理日志异步写入。
  * @param reqCtx 当前代理请求或 WS 回合上下文。
  * @param entry 已确定写入的尝试或汇总日志。
  */
 func (s *Server) addProxyLog(reqCtx *proxyRequestContext, entry *model.LogEntry) {
 	entry.PrivacyMaskNS = reqCtx.takePrivacyMaskNS()
-	s.AddLogAsync(entry)
+	s.AddLogAsync(reqCtx.trafficRequest, entry)
 }
 
 // logCountTokensUpstreamFailure 在服务日志中标出回退本地估算的上游失败；

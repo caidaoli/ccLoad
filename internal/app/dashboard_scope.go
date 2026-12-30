@@ -56,6 +56,10 @@ type tokenLogEntry struct {
 	Cost                     float64                     `json:"cost"`
 	EffectiveCost            float64                     `json:"effective_cost"`
 	CostBreakdown            *util.StandardCostBreakdown `json:"cost_breakdown,omitempty"`
+	ClientIn                 *int64                      `json:"client_in,omitempty"`    ///< 四向流量字节数，写入规则见 model.LogEntry。
+	ClientOut                *int64                      `json:"client_out,omitempty"`   ///< ccLoad → 客户端。
+	UpstreamIn               *int64                      `json:"upstream_in,omitempty"`  ///< 上游 → ccLoad。
+	UpstreamOut              *int64                      `json:"upstream_out,omitempty"` ///< ccLoad → 上游。
 }
 
 type dashboardLogEntry struct {
@@ -249,6 +253,10 @@ func projectTokenLogs(logs []*model.LogEntry, channels map[int64]tokenLogChannel
 			Cost:                     entry.Cost,
 			EffectiveCost:            entry.Cost * multiplier,
 			CostBreakdown:            buildLogCostBreakdown(entry, modelPrice),
+			ClientIn:                 entry.ClientIn,
+			ClientOut:                entry.ClientOut,
+			UpstreamIn:               entry.UpstreamIn,
+			UpstreamOut:              entry.UpstreamOut,
 		})
 	}
 	return projected

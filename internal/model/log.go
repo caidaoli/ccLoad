@@ -114,6 +114,12 @@ type LogEntry struct {
 
 	UsageEstimate *TokenUsageEstimate `json:"usage_estimate,omitempty"` ///< 仅供展示的估算用量，nil 表示没有估算
 
+	// 流量字节数，nil 表示未采集；计入口径见 TrafficBytes。
+	ClientIn    *int64 `json:"client_in,omitempty"`    ///< 客户端 → ccLoad，由请求共享，只写在请求的最后一条日志上。
+	ClientOut   *int64 `json:"client_out,omitempty"`   ///< ccLoad → 客户端，写入规则同 ClientIn。
+	UpstreamIn  *int64 `json:"upstream_in,omitempty"`  ///< 上游 → ccLoad，自同一请求上一条日志以来各次发送之和。
+	UpstreamOut *int64 `json:"upstream_out,omitempty"` ///< ccLoad → 上游，累计范围同 UpstreamIn。
+
 	// Token统计（2025-11新增，支持Claude API usage字段）
 	InputTokens              int     `json:"input_tokens"`
 	OutputTokens             int     `json:"output_tokens"`

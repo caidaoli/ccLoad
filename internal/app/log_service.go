@@ -109,23 +109,8 @@ func (s *LogService) logWorker() {
 		select {
 		case <-s.shutdownCh:
 			// shutdown时尽量flush掉已排队的日志，避免“退出即丢日志”
-			for {
-				select {
-				case entry, ok := <-s.logChan:
-					if !ok {
-						s.flushIfNeeded(batch)
-						return
-					}
-					batch = append(batch, entry)
-					if len(batch) >= config.LogBatchSize {
-						s.flushLogs(batch)
-						batch = batch[:0]
-					}
-				default:
-					s.flushIfNeeded(batch)
-					return
-				}
-			}
+			s.drain(batch)
+			return
 
 		case entry, ok := <-s.logChan:
 			if !ok {
@@ -149,6 +134,27 @@ func (s *LogService) logWorker() {
 			// - shutdown信号在select中优先级最高，保证快速响应
 			s.flushIfNeeded(batch)
 			batch = batch[:0]
+		}
+	}
+}
+
+/**
+ * @brief 写入 batch 与当前已排队的全部日志，队列为空时返回
+ * @param batch 已取出但尚未写入的日志，可为 nil
+ * @note 可与日志 Worker 并发调用；Worker 退出后由 Server.Shutdown 调用，收取之后才结束的请求的日志
+ */
+func (s *LogService) drain(batch []*model.LogEntry) {
+	for {
+		select {
+		case entry := <-s.logChan:
+			batch = append(batch, entry)
+			if len(batch) >= config.LogBatchSize {
+				s.flushLogs(batch)
+				batch = batch[:0]
+			}
+		default:
+			s.flushIfNeeded(batch)
+			return
 		}
 	}
 }
@@ -224,13 +230,12 @@ func (s *LogService) flushIfNeeded(batch []*model.LogEntry) {
 // 日志记录方法
 // ============================================================================
 
-// AddLogAsync 异步添加日志
+/**
+ * @brief 把日志放入写库队列
+ * @param entry 待写入的日志，移交后不得再修改
+ * @note 并发安全；队列满时丢弃并计数。关闭开始后仍可入队，由 Server.Shutdown 最后一次 drain 写入
+ */
 func (s *LogService) AddLogAsync(entry *model.LogEntry) {
-	// shutdown时不再写入日志
-	if s.isShuttingDown.Load() {
-		return
-	}
-
 	select {
 	case s.logChan <- entry:
 		// 成功放入队列

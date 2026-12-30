@@ -1226,7 +1226,8 @@ func TestHybridStoreDecisionMetadataReplicated(t *testing.T) {
 	estimate := &model.TokenUsageEstimate{InputTokens: 200, OutputTokens: 30}
 	breakdown := &util.StandardCostBreakdown{Input: util.CostComponent{Quantity: 20, PricePerMillion: 5000, Cost: 0.1}, Total: 0.1}
 	entry := &model.LogEntry{Time: model.JSONTime{Time: time.Now()}, ClientProtocol: "system_one", ReasoningDecision: metadata,
-		PrivacyMasked: masked, PrivacyMaskNS: 12345, UsageEstimate: estimate, Model: "jev-latest", StatusCode: 200, Cost: 0.1, InputTokens: 20, CostBreakdown: breakdown}
+		PrivacyMasked: masked, PrivacyMaskNS: 12345, UsageEstimate: estimate, Model: "jev-latest", StatusCode: 200, Cost: 0.1, InputTokens: 20, CostBreakdown: breakdown,
+		ClientIn: new(int64(1)), ClientOut: new(int64(2)), UpstreamIn: new(int64(3)), UpstreamOut: new(int64(4))}
 	if err := hybrid.AddLog(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
@@ -1234,7 +1235,9 @@ func TestHybridStoreDecisionMetadataReplicated(t *testing.T) {
 		return len(logs) == 1 && logs[0].ReasoningDecision != nil && *logs[0].ReasoningDecision == *metadata &&
 			logs[0].PrivacyMasked != nil && *logs[0].PrivacyMasked == *masked && logs[0].PrivacyMaskNS == entry.PrivacyMaskNS &&
 			logs[0].UsageEstimate != nil && *logs[0].UsageEstimate == *estimate &&
-			logs[0].CostBreakdown != nil && *logs[0].CostBreakdown == *breakdown && logs[0].InputTokens == 20 && logs[0].Cost == 0.1
+			logs[0].CostBreakdown != nil && *logs[0].CostBreakdown == *breakdown && logs[0].InputTokens == 20 && logs[0].Cost == 0.1 &&
+			logs[0].ClientIn != nil && *logs[0].ClientIn == 1 && logs[0].ClientOut != nil && *logs[0].ClientOut == 2 &&
+			logs[0].UpstreamIn != nil && *logs[0].UpstreamIn == 3 && logs[0].UpstreamOut != nil && *logs[0].UpstreamOut == 4
 	}
 	filter := &model.LogFilter{ClientProtocol: "system_one"}
 	logs, err := hybrid.ListLogs(ctx, time.Time{}, 10, 0, filter)

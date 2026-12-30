@@ -22,6 +22,7 @@ import (
 	"ccLoad/internal/cooldown"
 	"ccLoad/internal/model"
 	"ccLoad/internal/protocol"
+	"ccLoad/internal/traffic"
 	"ccLoad/internal/util"
 
 	"github.com/bytedance/sonic"
@@ -488,7 +489,7 @@ func (s *Server) handleLocalCountTokens(c *gin.Context, body []byte, entry *mode
 			RespBody:    respBody,
 		}
 	}
-	s.AddLogAsync(entry)
+	s.AddLogAsync(traffic.RequestFrom(c.Request.Context()), entry)
 }
 
 // ============================================================================
@@ -629,6 +630,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		tokenID:        tokenIDInt64,
 		clientIP:       c.ClientIP(),
 		startTime:      startTime,
+		trafficRequest: trafficRequest,
 	}
 	localCountTokensLog := func(reason string) *model.LogEntry {
 		return &model.LogEntry{
@@ -907,6 +909,7 @@ func (s *Server) HandleProxyRequest(c *gin.Context) {
 		startTime:      startTime,
 		thinkingEffort: thinkingEffort,
 		privacySession: privacySession,
+		trafficRequest: trafficRequest,
 
 		sessionAffinityKey: sessionAffinityKey,
 		sessionAffinity:    sessionAffinity,
