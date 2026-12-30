@@ -89,6 +89,7 @@ type Server struct {
 	protocolCapabilities          protocolCapabilityCache
 	skipTLSVerify                 bool                  // 透传给渠道级 Transport
 	activeRequests                *activeRequestManager // 进行中请求（内存状态，不持久化）
+	traffic                       *traffic.Recorder     ///< 代理流量内存记账器。
 	httpRuntime                   httpProxyRuntimeMetrics
 	restartMu                     sync.RWMutex
 	restartFunc                   func()
@@ -221,8 +222,7 @@ type Server struct {
 	oauthCredentialCleanupJobs   *oauthCredentialCleanupJobManager
 	oauthCredentialRefreshes     *oauthCredentialRefreshTracker
 
-	traffic         *traffic.Recorder ///< 代理流量内存累计，周期写库
-	trafficInflight sync.WaitGroup    ///< 尚未结束的流量计量请求，关闭时等其排空后做最后一次写库
+	trafficInflight sync.WaitGroup ///< 尚未结束的流量计量请求，关闭时等其排空后做最后一次写库
 }
 
 // NewServer 创建并初始化一个新的 Server 实例
@@ -375,7 +375,6 @@ func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig
 		store:                  store,
 		configService:          configService,
 		reasoningDecisionSlots: make(chan struct{}, 16),
-		traffic:                traffic.NewRecorder(time.Now),
 
 		// 运行时配置（启动时加载，修改后重启生效）
 		maxKeyRetries:            runtimeCfg.MaxKeyRetries,
@@ -417,6 +416,7 @@ func newProxyServer(configService *ConfigService, runtimeCfg serverRuntimeConfig
 		anthropicPassiveUsageCh: make(chan anthropicPassiveUsageTask, anthropicPassiveUsageQueueSize),
 
 		activeRequests: newActiveRequestManager(),
+		traffic:        traffic.NewRecorder(time.Now),
 		responsesExecutionSessions: newResponsesExecutionSessionStore(
 			configService,
 			bodyLimits.maxForPath("/v1/responses"),
@@ -2137,6 +2137,10 @@ func (s *Server) setupWebRoutes(r *gin.Engine) {
 	reports := dashboard.Group("", s.authService.withAdminAPIKey(s.authService.RequireWebAuth()))
 	reports.GET("/logs", s.HandleErrors)
 	reports.GET("/stats", s.HandleStats)
+	reports.GET("/traffic/realtime", s.HandleTrafficRealtime)
+	reports.GET("/traffic/history", s.HandleTrafficHistory)
+	reports.GET("/traffic/ranking", s.HandleTrafficRanking)
+	reports.GET("/traffic/filter-options", s.HandleTrafficFilterOptions)
 	dashboard.Use(s.authService.RequireWebAuth())
 	{
 		dashboard.GET("/session", s.authService.HandleWebSession)

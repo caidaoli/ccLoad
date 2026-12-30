@@ -18,11 +18,10 @@ import (
  * @brief 代理流量写库、清理与计量的固定参数
  */
 const (
-	trafficFlushInterval      = 10 * time.Second    ///< 批量写库周期
-	trafficCleanupInterval    = time.Hour           ///< 分钟汇总清理周期
-	trafficMinuteRetention    = 90 * 24 * time.Hour ///< 分钟汇总保留时长
-	trafficStoreTimeout       = 10 * time.Second    ///< 单次流量写库或清理的超时
-	trafficResponseWriteChunk = 32 * 1024           ///< 客户端响应分块计量的单块字节数
+	trafficFlushInterval      = 10 * time.Second ///< 批量写库周期
+	trafficCleanupInterval    = time.Hour        ///< 分钟汇总清理周期
+	trafficStoreTimeout       = 10 * time.Second ///< 单次流量写库或清理的超时
+	trafficResponseWriteChunk = 32 * 1024        ///< 客户端响应分块计量的单块字节数
 )
 
 /**
