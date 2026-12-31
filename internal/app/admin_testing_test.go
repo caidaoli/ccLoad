@@ -7903,6 +7903,20 @@ func TestChannelTestThinkingOffOnWire(t *testing.T) {
 		upstream, target, path, want string
 	}{
 		{"openai", "gpt-5.6-sol", "reasoning_effort", "none"},
+		{"openai", "Qwen/Qwen3.6-Plus", "enable_thinking", "false"},
+		{"openai", "deepseek-ai/DeepSeek-V4-Pro", "thinking.type", "disabled"},
+		{"openai", "glm-5.2", "thinking.type", "disabled"},
+		{"openai", "kimi-k2.6", "thinking.type", "disabled"},
+		{"openai", "doubao-seed-2-0-pro-260215", "thinking.type", "disabled"},
+		{"openai", "MiniMax-M3", "thinking.type", "disabled"},
+		{"openai", "mimo-v2.6-pro", "thinking.type", "disabled"},
+		{"openai", "hy4-flash", "thinking.type", "disabled"},
+		{"openai", "glm-5.3-flash", "reasoning_effort", "low"},
+		{"openai", "kimi-k3", "reasoning_effort", "low"},
+		{"openai", "MiniMax-M4", "reasoning_effort", "low"},
+		{"openai", "qwen30-custom", "reasoning_effort", "none"},
+		{"openai", "qwen3-235b-a22b-thinking-2507", "reasoning_effort", "none"},
+		{"codex", "qwen3.6-plus", "reasoning.effort", "none"},
 		{"codex", "gpt-5.6-sol", "reasoning.effort", "none"},
 		{"anthropic", "claude-opus-5", "thinking.type", "disabled"},
 		{"anthropic", "claude-haiku-5-5", "thinking.type", "disabled"},
@@ -7930,6 +7944,14 @@ func TestChannelTestThinkingOffOnWire(t *testing.T) {
 				if got := wire.Get(tc.path); got.String() != tc.want {
 					t.Fatalf("%s=%s, want %s: %s", tc.path, got.Raw, tc.want, body)
 				}
+				if tc.upstream == "openai" {
+					if wire.Get("reasoning_effort").Exists() != (tc.path == "reasoning_effort") ||
+						wire.Get("thinking").Exists() != (tc.path == "thinking.type") ||
+						wire.Get("enable_thinking").Exists() != (tc.path == "enable_thinking") ||
+						tc.path == "enable_thinking" && wire.Get(tc.path).Type != gjson.False {
+						t.Fatalf("unexpected Chat thinking parameters: %s", body)
+					}
+				}
 				if tc.upstream == "gemini" {
 					level, budget := wire.Get(geminiThinkingLevelPath), wire.Get(geminiThinkingBudgetPath)
 					if level.Exists() == budget.Exists() || budget.Exists() && budget.Type != gjson.Number ||
@@ -7939,6 +7961,69 @@ func TestChannelTestThinkingOffOnWire(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+/**
+ * @brief 验证模型重定向、服务商开关、显式后缀及渠道改写的优先级。
+ * @param t 测试上下文。
+ */
+func TestChannelTestChatThinkingOverrides(t *testing.T) {
+	srv := newTestServer(&Server{})
+	for _, tc := range []struct {
+		host, target, requested, effort string
+		rules                           []model.CustomBodyRule
+		want                            map[string]any
+	}{
+		{"dashscope.aliyuncs.com", "deepseek-v4-pro", "alias", "none", nil, map[string]any{"enable_thinking": false}},
+		{"ws.cn-beijing.maas.aliyuncs.com", "glm-5.2", "alias", "none", nil, map[string]any{"enable_thinking": false}},
+		{"dashscope-intl.aliyuncs.com", "kimi-k3.1-pro", "alias", "none", nil, map[string]any{"enable_thinking": false}},
+		{"dashscope.aliyuncs.com", "kimi-k3", "alias", "none", nil, map[string]any{"enable_thinking": false}},
+		{"dashscope.aliyuncs.com", "kimi/kimi-k3", "alias", "none", nil, map[string]any{"reasoning_effort": "low"}},
+		{"dashscope.aliyuncs.com", "kimi/kimi-k3.1-pro", "alias", "none", nil, map[string]any{"reasoning_effort": "low"}},
+		{"dashscope.aliyuncs.com", "qwen3.7-max-preview", "alias", "none", nil, map[string]any{}},
+		{"dashscope.aliyuncs.com", "qwen3.8-2.4t-a95b", "alias", "none", nil, map[string]any{}},
+		{"api.moonshot.cn", "kimi-k3.1-pro", "alias", "none", nil, map[string]any{"reasoning_effort": "low"}},
+		{"api.siliconflow.cn", "Pro/deepseek-ai/DeepSeek-V4-Flash", "alias", "none", nil, map[string]any{"enable_thinking": false}},
+		{"openrouter.ai", "qwen/qwen3.6-plus", "alias", "none", nil, map[string]any{"reasoning": map[string]any{"effort": "none"}}},
+		{"openrouter.ai", "moonshotai/kimi-k3", "alias", "none", nil, map[string]any{"reasoning": map[string]any{"effort": "low"}}},
+		{"example.com", "qwen-plus", "alias(high)", "none", nil, map[string]any{"reasoning_effort": "high"}},
+		{"example.com", "qwen-plus", "alias(none)", "high", nil, map[string]any{"enable_thinking": false}},
+		{"example.com", "deepseek-flash", "alias(0)", "high", nil, map[string]any{"thinking": map[string]any{"type": "disabled"}}},
+		{"example.com", "kimi-k2.7-code", "alias", "none", nil, map[string]any{}},
+		{"example.com", "qwen-plus", "alias", "", nil, map[string]any{}},
+		{"example.com", "qwen-plus", "alias", "none", []model.CustomBodyRule{
+			{Action: model.RuleActionRemove, Path: "enable_thinking"},
+			{Action: model.RuleActionOverride, Path: "chat_template_kwargs.enable_thinking", Value: json.RawMessage("false")},
+		}, map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}}},
+	} {
+		t.Run(tc.host+"/"+tc.target+"/"+tc.requested, func(t *testing.T) {
+			cfg := &model.Config{AuthType: model.AuthTypeAPIKey, CustomRequestRules: &model.CustomRequestRules{Body: tc.rules}}
+			testReq := &testutil.TestChannelRequest{Model: tc.target, Content: "hello", ThinkingEffort: tc.effort}
+			req, plan, cancel, err := srv.buildTestUpstreamRequestForProtocol(t.Context(), cfg, "sk-test",
+				testReq, tc.requested, "openai", "openai", "https://"+tc.host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cancel()
+			defer func() { _ = req.Body.Close() }()
+			var payload map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]any{}
+			for _, key := range []string{"reasoning_effort", "reasoning", "thinking", "enable_thinking", "chat_template_kwargs"} {
+				if value, ok := payload[key]; ok {
+					got[key] = value
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("thinking fields = %v, want %v", got, tc.want)
+			}
+			if tc.effort == "high" && testRequestThinkingEffort(testReq, plan) != "none" {
+				t.Fatal("explicit off suffix lost from test result")
+			}
+		})
 	}
 }
 

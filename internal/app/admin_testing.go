@@ -513,6 +513,62 @@ func markTestFirstStreamContent(requestPlan *channelTestRequestPlan, result map[
 	requestPlan.timeout.markFirstStreamContent()
 }
 
+/**
+ * @brief 识别强制思考且没有可选档位的 Chat 模型。
+ * @param name 不含提供商前缀的小写模型名。
+ * @return 是否只能使用模型内置的思考模式。
+ */
+func chatTestHasFixedThinking(name string) bool {
+	return anthropicModelMatchesFamily(name, "kimi-k2.7-code") || name == "qwen3.8-2.4t-a95b" ||
+		name == "qwen3.7-max-preview" || name == "qwen3.7-max-2026-05-17"
+}
+
+/**
+ * @brief 将管理测试的 Chat 关闭指令转换为实际模型和服务商接受的参数。
+ * @param body 已完成协议转换及模型后缀处理的 Chat 正文。
+ * @param targetModel 重定向和渠道规则指定的最终模型。
+ * @param host 实际请求主机名，不包含端口。
+ * @return 供渠道规则继续改写的正文，未知模型保留标准 effort。
+ */
+func adaptChatTestThinkingOff(body []byte, targetModel, host string) []byte {
+	if gjson.GetBytes(body, "reasoning_effort").Str != "none" {
+		return body
+	}
+	host = strings.ToLower(host)
+	name := anthropicCanonicalModelName(targetModel)
+	dashScope := strings.HasSuffix(host, ".maas.aliyuncs.com") || host == "dashscope.aliyuncs.com" ||
+		host == "dashscope-intl.aliyuncs.com" || host == "dashscope-us.aliyuncs.com"
+	if chatTestHasFixedThinking(name) {
+		return deleteJSONPath(body, "reasoning_effort")
+	}
+	// 百炼上带 kimi/ 前缀的是月之暗面直供，只有百炼自己部署的这两款能关闭思考。
+	dashScopeKimi := dashScope && (strings.EqualFold(targetModel, "kimi-k3") || strings.EqualFold(targetModel, "kimi-k3.1-pro"))
+	mandatory := !dashScopeKimi && anthropicModelMatchesFamily(name, "glm-5.3", "glm-5.4", "kimi-k3",
+		"kimi-k3.1-pro", "kimi-k3.2-flash", "minimax-m4", "minimax-m3.1-flash")
+	if host == "openrouter.ai" {
+		effort := "none"
+		if mandatory {
+			effort = "low"
+		}
+		return setJSONValue(deleteJSONPath(body, "reasoning_effort"), "reasoning.effort", effort)
+	}
+	if mandatory {
+		return setJSONValue(body, "reasoning_effort", "low")
+	}
+	qwen := anthropicModelMatchesFamily(name, "qwen3", "qwen3.5", "qwen3.6", "qwen3.7", "qwen3.8", "qwen4", "qwen-plus", "qwen-flash") &&
+		!strings.Contains(name, "-thinking") && !strings.Contains(name, "-instruct") && !strings.HasPrefix(name, "qwen3-coder")
+	sharedModels := anthropicModelMatchesFamily(name, "deepseek-flash", "deepseek-v3.1", "deepseek-v3.2", "deepseek-v4", "deepseek-v4.1",
+		"glm-4.5", "glm-4.6", "glm-4.6v", "glm-4.7", "glm-5", "glm-5v-turbo", "glm-5.1", "glm-5.2", "kimi-k2.5", "kimi-k2.6")
+	if qwen || dashScopeKimi || sharedModels && (dashScope || host == "api.siliconflow.cn" || host == "api.siliconflow.com") {
+		return setJSONValue(deleteJSONPath(body, "reasoning_effort"), "enable_thinking", false)
+	}
+	if sharedModels || anthropicModelMatchesFamily(name, "doubao-seed-2-0", "doubao-seed-2-1", "doubao-seed-2-2-turbo", "doubao-seed-evolving",
+		"doubao-seed-character", "mimo-v2.6-flash", "mimo-v2.6-pro", "minimax-m3", "hy3", "hy4") {
+		return setJSONValue(deleteJSONPath(body, "reasoning_effort"), "thinking.type", "disabled")
+	}
+	return body
+}
+
 // patchUpstreamTestFields 将上游测试器拥有的顶层字段覆盖到协议转换结果。
 // upstreamBody 已应用 TestChannelRequest，因此显式请求选项必须优先于转换器默认值。
 func patchUpstreamTestFields(translatedBody, upstreamBody []byte, upstreamProtocol string) []byte {
@@ -2672,6 +2728,10 @@ func (s *Server) buildTestUpstreamRequestPlan(
 	if requestPlan.anthropicThinkingLevel != "" {
 		generatedThinkingBudget = gjson.GetBytes(requestPlan.requestBody, "thinking.budget_tokens").Int()
 	}
+	if upstreamProtocolValue == protocol.OpenAI && cfgForBuild.GetAuthType() == model.AuthTypeAPIKey &&
+		!isOpenCodeAPIKeyEndpoint(cfgForBuild, selectedURL) {
+		requestPlan.requestBody = adaptChatTestThinkingOff(requestPlan.requestBody, requestPlan.actualModel, parsedTestURL.Hostname())
+	}
 	requestPlan.requestBody, _, err = s.prepareTranslatedUpstreamBody(
 		cfgForBuild, upstreamProtocolValue, requestPath, requestPlan.actualModel, requestPlan.requestBody, callerBody,
 		requestPlan.apiKey, requestPlan.headers, false, parsedTestURL,
@@ -3454,10 +3514,26 @@ func channelTestCostFromUsage(testReq *testutil.TestChannelRequest, actualModel,
 	return cost, breakdown, true
 }
 
+/**
+ * @brief 优先记录渠道改写后的实际思考参数。
+ * @param testReq 测试选项，可为空。
+ * @param requestPlan 已构建的上游请求，可为空。
+ * @return 实际档位，只有开关时返回 none 或 enabled，无法识别时取测试选项，均未指定时为空。
+ */
 func testRequestThinkingEffort(testReq *testutil.TestChannelRequest, requestPlan *channelTestRequestPlan) string {
 	if requestPlan != nil {
 		if effort := extractThinkingEffortFromJSON(requestPlan.requestBody); effort != "" {
 			return effort
+		}
+		if requestPlan.upstreamProtocol == util.ProtocolOpenAI {
+			enabled := gjson.GetBytes(requestPlan.requestBody, "enable_thinking").Type
+			mode := gjson.GetBytes(requestPlan.requestBody, "thinking.type").Str
+			if enabled == gjson.False || mode == "disabled" {
+				return "none"
+			}
+			if enabled == gjson.True || mode == "enabled" || chatTestHasFixedThinking(anthropicCanonicalModelName(requestPlan.actualModel)) {
+				return "enabled"
+			}
 		}
 	}
 	if testReq == nil {

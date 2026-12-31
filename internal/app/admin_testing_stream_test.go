@@ -831,6 +831,62 @@ func TestHandleChannelChatLogsThinkingEffortFromUpstreamRequestBody(t *testing.T
 	}
 }
 
+/**
+ * @brief 验证请求改写指定强制思考模型时，流式聊天日志反映实际发送的模式。
+ * @param t 测试上下文。
+ */
+func TestHandleChannelChatThinkingOffWithModelOverride(t *testing.T) {
+	for _, tc := range []struct{ target, effort, logged string }{
+		{"kimi-k3", "low", "low"},
+		{"kimi-k2.7-code", "", "enabled"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := readTestUpstreamRequestBody(r)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				wire := gjson.ParseBytes(body)
+				if wire.Get("model").Str != tc.target || wire.Get("reasoning_effort").Str != tc.effort ||
+					wire.Get("enable_thinking").Exists() || wire.Get("thinking").Exists() {
+					t.Errorf("unexpected Chat request: %s", body)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"ok"}}]}`+"\n\ndata: [DONE]\n\n")
+			}))
+			srv := newInMemoryServer(t)
+			srv.client = upstream.Client()
+			created, err := srv.store.CreateConfig(t.Context(), &model.Config{
+				Name: "chat-thinking", URLs: model.ChannelURLs{{URL: upstream.URL}}, Enabled: true,
+				ModelEntries: []model.ModelEntry{{Model: "qwen-plus(none)"}},
+				CustomRequestRules: &model.CustomRequestRules{Body: []model.CustomBodyRule{
+					{Action: model.RuleActionOverride, Path: "model", Value: json.RawMessage(strconv.Quote(tc.target))},
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.store.CreateAPIKeysBatch(t.Context(), []*model.APIKey{{ChannelID: created.ID, APIKey: "sk-test"}}); err != nil {
+				t.Fatal(err)
+			}
+			channelID := strconv.FormatInt(created.ID, 10)
+			req := newJSONRequest(t, http.MethodPost, "/admin/channels/"+channelID+"/chat", map[string]any{
+				"model": "qwen-plus(none)", "client_protocol": "openai", "stream": true, "thinking_effort": "high",
+				"messages": []map[string]string{{"role": "user", "content": "hi"}},
+			})
+			c, response := newTestContext(t, req)
+			c.Params = gin.Params{{Key: "id", Value: channelID}}
+			srv.HandleChannelChat(c)
+			logs, err := srv.store.ListLogsRange(t.Context(), time.Now().Add(-time.Minute), time.Now().Add(time.Second), 10, 0,
+				&model.LogFilter{LogSource: model.LogSourceDetection})
+			if err != nil || len(logs) != 1 || logs[0].ThinkingEffort != tc.logged {
+				t.Fatalf("want logged effort %s, logs=%+v err=%v response=%s", tc.logged, logs, err, response.Body)
+			}
+		})
+	}
+}
+
 func TestHandleChannelChatStreamsUpstreamDeltaThroughZstdMiddleware(t *testing.T) {
 	releaseSecond := make(chan struct{})
 	var releaseOnce sync.Once
