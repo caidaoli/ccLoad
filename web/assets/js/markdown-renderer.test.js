@@ -37,7 +37,10 @@ function loadRenderer() {
   const stripTags = (value) => String(value || '').replace(/<[^>]+>/g, '');
 
   const element = (tag = 'div') => {
+    const events = new EventTarget();
     const el = {
+      addEventListener: events.addEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
       tagName: tag.toUpperCase(),
       children: [],
       parentNode: null,
@@ -147,6 +150,7 @@ function loadRenderer() {
   };
   global.document = {
     createElement: (tag) => tag === 'template' ? templateElement() : element(tag),
+    createTextNode: text => ({ textContent: text }),
     addEventListener: () => {}
   };
   global.navigator = {};
@@ -156,11 +160,56 @@ function loadRenderer() {
   return { renderer: global.window.MarkdownRenderer, element };
 }
 
-test('Debug 合并响应保留 condensed_payload 的头文件、转义符和复制原文', () => {
+/**
+ * @brief 使用日志页的合并视图入口及实际高亮库。
+ * @return 空的日志显示容器
+ */
+function loadDebugView() {
   const { element } = loadRenderer();
+  window.hljs = require('./highlight.min.js');
   delete require.cache[require.resolve('./merged-request-view.js')];
   require('./merged-request-view.js');
-  const target = element();
+  return element();
+}
+
+test('Debug 合并请求折叠客户端提示和 IRC，保留用户正文、发送方与复制原文', () => {
+  const target = loadDebugView();
+  const input = [
+    '开始', '<system-reminder>提醒</system-reminder>',
+    '<system-injection>\n恢复编辑\n第二行\n</system-injection>',
+    '<irc from="parent" agent="review">\n检查 <script>\n</irc>', '继续',
+    '<irc>未闭合'
+  ].join('\n');
+  window.MergedRequestView.render(target, JSON.stringify({ input }));
+  const notes = target.querySelectorAll('details');
+  assert.deepEqual(notes.map(row => row.querySelector('summary').textContent),
+    ['system-reminder提醒', 'system-injection恢复编辑', 'irc from="parent" agent="review"检查 <script>']);
+  assert.deepEqual(notes.map(row => row.querySelector('pre').textContent), ['提醒', '恢复编辑\n第二行', '检查 <script>']);
+  assert.deepEqual(target.querySelectorAll('.chat-message-content').map(node => node.textContent), ['开始', '继续\n<irc>未闭合']);
+  assert.equal(target._rawText, '[user]\n' + input);
+});
+
+test('Debug 工具展开后还原多行脚本，保留额外参数、跨文件检索结果和复制文本', () => {
+  const target = loadDebugView();
+  const code = 'const html = "<script>";\nconsole.log(html);';
+  const output = '# src/\n## main.go#76E2\n*12:func run() {}\n[web/app.js#31CF]\n2|const x = "<img>";';
+  const input = [
+    { type: 'function_call', name: 'eval', arguments: JSON.stringify({ language: 'js', code, timeout: 30 }), call_id: '1' },
+    { type: 'function_call_output', call_id: '2', output }
+  ];
+  window.MergedRequestView.render(target, JSON.stringify({ input }));
+  const copy = target._rawText;
+  for (const row of target.querySelectorAll('details')) row.dispatchEvent(new Event('toggle'));
+  const [script, options, result] = target.querySelectorAll('pre');
+  assert.equal(script.textContent, code);
+  assert.deepEqual(JSON.parse(options.textContent), { language: 'js', timeout: 30 });
+  assert.equal(result.textContent, output);
+  assert.equal(target._rawText, copy);
+  assert.ok(copy.endsWith(output));
+});
+
+test('Debug 合并响应保留 condensed_payload 的头文件、转义符和复制原文', () => {
+  const target = loadDebugView();
   const payload = { stdout: 'a.cpp\n#include <chrono> <fstream> <thread> <folly/ScopeGuard.h> "a.h"', stderr: '' };
   const content = `<condensed_payload>${JSON.stringify(payload)}</condensed_payload>`;
   window.MergedRequestView.renderResponse(target, { content });

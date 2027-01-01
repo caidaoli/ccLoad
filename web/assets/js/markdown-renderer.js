@@ -43,7 +43,10 @@
     yml: { icon: 'YAML', name: 'YAML' }
   };
 
-  const PATCH_LANGUAGE_BY_EXTENSION = {
+  /**
+   * @brief 补丁和工具输出共用的文件扩展名映射。
+   */
+  const LANGUAGE_BY_EXTENSION = {
     '.bash': 'bash',
     '.c': 'c',
     '.cc': 'cpp',
@@ -483,10 +486,15 @@
     return codeLanguageFromFilePath(match[1]);
   }
 
+  /**
+   * @brief 推断文件对应的高亮语言。
+   * @param filePath 不含行号的文件路径
+   * @return 未识别时返回空串
+   */
   function codeLanguageFromFilePath(filePath) {
     const value = String(filePath || '').trim().replace(/^["']|["']$/g, '').toLowerCase();
     const match = value.match(/(\.[a-z0-9]+)$/);
-    return match ? PATCH_LANGUAGE_BY_EXTENSION[match[1]] || '' : '';
+    return match ? LANGUAGE_BY_EXTENSION[match[1]] || '' : '';
   }
 
   function appendPatchDiffLine(codeEl, line, language) {
@@ -507,7 +515,7 @@
 
   function appendPatchCodeTokens(parent, text, language = '') {
     const source = String(text || '');
-    if (appendHighlightedPatchCode(parent, source, language)) return;
+    if (appendHighlightedCode(parent, source, language)) return;
 
     const pattern = /(`[^`]*`|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|\/\/.*|\b(?:break|case|const|continue|default|defer|else|fallthrough|for|func|go|goto|if|import|interface|map|package|range|return|select|struct|switch|type|var|string|int|int64|bool|error|any)\b|\b[A-Z][A-Za-z0-9_]*\b|\b\d+(?:\.\d+)?\b)/g;
     let offset = 0;
@@ -522,7 +530,14 @@
     if (offset < source.length) parent.appendChild(document.createTextNode(source.slice(offset)));
   }
 
-  function appendHighlightedPatchCode(parent, source, language) {
+  /**
+   * @brief 向补丁或工具记录追加一段经过 highlight.js 转义和着色的源码。
+   * @param parent 目标节点
+   * @param source 源码文本
+   * @param language 高亮语言
+   * @return 无可用语言或高亮失败时返回 false，调用方负责显示原文
+   */
+  function appendHighlightedCode(parent, source, language) {
     const highlighter = window.hljs;
     if (!language || !highlighter || typeof highlighter.highlight !== 'function') return false;
     if (typeof highlighter.getLanguage === 'function' && !highlighter.getLanguage(language)) return false;
@@ -534,8 +549,8 @@
       });
       if (!highlighted || typeof highlighted.value !== 'string') return false;
       const codeSpan = document.createElement('span');
-      codeSpan.className = 'chat-patch-code';
       codeSpan.innerHTML = highlighted.value;
+      if (language === 'bash') enhanceShellCode(codeSpan);
       parent.appendChild(codeSpan);
       return true;
     } catch (_) {
@@ -663,6 +678,6 @@
     });
   }
 
-  window.MarkdownRenderer = { render, renderResponse };
+  window.MarkdownRenderer = { render, renderResponse, codeLanguageFromFilePath, appendHighlightedCode };
   bindCopyHandler();
 })();

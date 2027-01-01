@@ -157,6 +157,38 @@ test('图片：仅位图 base64 data URL 转为可渲染图片并折叠 Codex �
   assert.equal(claude.messages[0].parts[0].src, 'data:image/jpeg;base64,AAAA');
 });
 
+test('OMP 图片标记随相邻图片展示，复制只保留图片摘要和正文', () => {
+  const png = 'data:image/png;base64,AAAA';
+  const conversation = parseRequestConversation(JSON.stringify({
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: '<IMG id="1" size="1568x793" path="/tmp/foo.png"/> 正文' },
+      { type: 'image_url', image_url: { url: png } }
+    ] }]
+  }));
+
+  assert.deepEqual(summarize(conversation), [
+    { role: 'user', parts: [['image', '[Image #1]', '[Image #1] [image: image/png 3 B]'], ['text', '正文']] }
+  ]);
+  const image = conversation.messages[0].parts[0];
+  assert.equal(image.src, png);
+  assert.equal(image.dimensions, '1568x793');
+  assert.equal(requestTranscript(conversation), '[user]\n[Image #1] [image: image/png 3 B]\n正文');
+});
+
+test('OMP 图片标记缺少相邻位图时保留原文', () => {
+  const text = '<IMG id="1" size="1568x793" path="/tmp/foo.png"/> 正文';
+  const conversation = parseRequestConversation(JSON.stringify({
+    messages: [{ role: 'user', content: [
+      { type: 'text', text },
+      { type: 'image_url', image_url: { url: 'https://example.com/a.png' } }
+    ] }]
+  }));
+
+  assert.deepEqual(summarize(conversation), [
+    { role: 'user', parts: [['text', text], ['media', '[image: https://example.com/a.png]']] }
+  ]);
+});
+
 test('Codex additional_tools 条目并入工具定义，namespace 工具展开为 namespace.name', () => {
   const conversation = parseRequestConversation(JSON.stringify({
     tools: [{ type: 'function', name: 'exec' }],

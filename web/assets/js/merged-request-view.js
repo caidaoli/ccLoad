@@ -19,7 +19,14 @@
   const CONVERSATION_KEYS = new Set(['input', 'messages', 'contents']);
   const INLINE_IMAGE_URL = /^data:image\/(png|jpeg|gif|webp);base64,/;
   const CODEX_IMAGE_OPEN = /^<image name=(.+?)(?: path="([^"]*)")?>$/;
-  const SYSTEM_REMINDER = /^<system-reminder>\s*([\s\S]*?)\s*<\/system-reminder>[ \t]*$/gm;
+  /**
+   * @brief OMP 把图片元信息放在用户正文开头，实际图片紧跟该文本块。
+   */
+  const OMP_IMAGE = /^<IMG id="(\d+)"(?: size="(\d+x\d+)")?(?: path="([^"]*)")?\s*\/>[ \t]*/;
+  /**
+   * @brief 客户端注入的独立消息块，IRC 发送方属性随折叠标题显示。
+   */
+  const CLIENT_NOTE = /^<(system-reminder|system-injection|irc)([ \t]+[^>\r\n]*)?>([\s\S]*?)<\/\1>[ \t]*$/gm;
   const NOTE_MAX_LENGTH = 300;
   const PREVIEW_MAX_LENGTH = 300;
   const CLAMP_MIN_LINES = 15;
@@ -36,19 +43,28 @@
   }
 
   /**
+   * @brief 解析参数或压缩载荷，保留非安全整数的数字原文
+   * @param text 可能是 JSON 的文本
+   * @return 解析结果，非 JSON 返回 undefined
+   */
+  function parseArgs(text) {
+    try {
+      return JSON.parse(text, (_, item, context) =>
+        typeof item === 'number' && !Number.isSafeInteger(item) ? JSON.rawJSON(context.source) : item);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * @brief 格式化工具参数或压缩载荷，保留 JSON 中超出安全整数范围的数字原文
    * @param value 工具调用参数（对象或 JSON 字符串）
    * @return 可读的参数文本
    */
   function formatArgs(value) {
     if (typeof value !== 'string') return stringify(value);
-    try {
-      const parsed = JSON.parse(value, (_, item, context) =>
-        typeof item === 'number' && !Number.isSafeInteger(item) ? JSON.rawJSON(context.source) : item);
-      return JSON.stringify(parsed, null, 2);
-    } catch {
-      return value;
-    }
+    const parsed = parseArgs(value);
+    return parsed === undefined ? value : JSON.stringify(parsed, null, 2);
   }
 
   /**
@@ -135,22 +151,35 @@
   }
 
   /**
-   * @brief 折叠 Codex 包在图片两侧的 <image name=… path=…> / </image> 文本
+   * @brief 将 Codex 图片包装和 OMP 正文前的图片标记合并到相邻图片
    * @param parts 消息片段
    * @return 新片段列表；包装的名称写入图片片段 name，本地路径写入 path
-   * @details 这两行是给模型看的标记，原样展示会像残缺的 HTML 并带出很长的本地路径。
    */
-  function foldCodexImageWrappers(parts) {
+  function foldImageWrappers(parts) {
     const folded = [];
     for (let i = 0; i < parts.length; i++) {
-      const open = parts[i].kind === 'text' && CODEX_IMAGE_OPEN.exec(parts[i].text);
+      const part = parts[i];
       const image = parts[i + 1];
-      if (open && (image?.kind === 'image' || image?.kind === 'media') && parts[i + 2]?.text === '</image>') {
+      if (part.kind !== 'text' || (image?.kind !== 'image' && image?.kind !== 'media')) {
+        folded.push(part);
+        continue;
+      }
+      const open = CODEX_IMAGE_OPEN.exec(part.text);
+      if (open && parts[i + 2]?.text === '</image>') {
         folded.push({ ...image, name: open[1], path: open[2], text: `${open[1]} ${image.text}` });
         i += 2;
-      } else {
-        folded.push(parts[i]);
+        continue;
       }
+      const marker = image.kind === 'image' && OMP_IMAGE.exec(part.text);
+      if (!marker) {
+        folded.push(part);
+        continue;
+      }
+      const name = `[Image #${marker[1]}]`;
+      folded.push({ ...image, name, dimensions: marker[2], path: marker[3], text: `${name} ${image.text}` });
+      const text = part.text.slice(marker[0].length);
+      if (text) folded.push({ kind: 'text', text });
+      i++;
     }
     return folded;
   }
@@ -169,7 +198,7 @@
     const reasoning = message.reasoning_content ?? message.reasoning;
     if (typeof reasoning === 'string' && reasoning) parts.push({ kind: 'thinking', text: reasoning });
     if (Array.isArray(message.content)) {
-      parts.push(...foldCodexImageWrappers(message.content.map(blockPart)));
+      parts.push(...foldImageWrappers(message.content.map(blockPart)));
     } else if (message.content !== undefined && message.content !== null) {
       parts.push({ kind: 'text', text: stringify(message.content) });
     }
@@ -483,47 +512,106 @@
   }
 
   /**
-   * @brief 提取工具参数或输出的单行摘要，显示在折叠标题上
-   * @param text 参数或输出文本
-   * @return 首个非空行；JSON 对象参数取第一个字符串字段（通常是命令或路径）
+   * @brief 渲染工具源码，未识别语言时仍以纯文本显示。
+   * @param node 目标元素
+   * @param text 原始文本
+   * @param language 高亮语言
    */
-  function previewLine(text) {
-    let value = text;
-    if (text.startsWith('{')) {
-      try {
-        value = Object.values(JSON.parse(text)).find(v => typeof v === 'string') ?? text;
-      } catch {
-        // 非 JSON 文本直接取首行
-      }
+  function appendSource(node, text, language) {
+    if (!window.MarkdownRenderer.appendHighlightedCode(node, text, language)) node.append(document.createTextNode(text));
+  }
+
+  /**
+   * @brief 按 read 路径或检索结果中的分段文件名高亮，保留行号和命中标记。
+   * @param text 工具输出，增量请求中可能只有输出没有调用
+   * @param path 工具参数中的路径，可带行号范围
+   * @return 保留原文的代码块
+   */
+  function toolOutput(text, path) {
+    const pre = createElement('pre', 'debug-request-code');
+    const languageFor = window.MarkdownRenderer.codeLanguageFromFilePath;
+    let language = languageFor(path?.replace(/:[\d,:-]+$/, ''));
+    let start = 0;
+    for (const match of text.matchAll(/^(?:#+ ([^\r\n]+)|\[([^\]\r\n]+)\])\r?\n(?=[ *]*\d+(?:-\d+)?[:|])/gm)) {
+      if (match.index > start) appendSource(pre, text.slice(start, match.index), language);
+      pre.append(createElement('span', 'hljs-section', match[0]));
+      language = languageFor((match[1] || match[2]).replace(/#[\da-f]+$/i, ''));
+      start = match.index + match[0].length;
     }
-    const line = value.split('\n').find(l => l.trim()) ?? '';
-    return line.trim().slice(0, PREVIEW_MAX_LENGTH);
+    appendSource(pre, text.slice(start), language);
+    return pre;
+  }
+
+  /**
+   * @brief 展开脚本与编辑内容，其他参数继续按 JSON 展示。
+   * @param body 折叠行正文
+   * @param name 工具名
+   * @param text 格式化参数原文
+   * @param args 当前折叠行解析出的参数，已单独展示的脚本字段会移除
+   * @param result 配对的工具结果，可能缺失
+   */
+  function renderToolCall(body, name, text, args, result) {
+    const path = typeof args?.path === 'string' ? args.path : undefined;
+    const language = window.MarkdownRenderer.codeLanguageFromFilePath(path);
+    const languages = { command: 'bash', cmd: 'bash', code: args?.language, old_string: language, new_string: language };
+    let extracted = false;
+    for (const [key, lang] of Object.entries(languages)) {
+      if (typeof args?.[key] !== 'string' || typeof lang !== 'string' || !lang) continue;
+      const pre = createElement('pre', 'debug-request-code');
+      appendSource(pre, args[key], lang);
+      body.append(createElement('div', 'debug-request-section', key), pre);
+      delete args[key];
+      extracted = true;
+    }
+    if (extracted) text = Object.keys(args).length ? JSON.stringify(args, null, 2) : '';
+    if (text) {
+      const pre = createElement('pre', 'debug-request-code');
+      appendSource(pre, text, args ? 'json' : name === 'apply_patch' ? 'diff' : '');
+      body.append(pre);
+    }
+    if (result) {
+      body.append(createElement('div', 'debug-request-section', label('logs.debugToolResult', '工具结果')),
+        toolOutput(result.text, path));
+    }
   }
 
   /**
    * @brief 创建默认折叠的单行条目：标题显示名称与单行摘要，展开后显示全文
    * @param name 工具名或条目名称
    * @param text 参数、结果或正文文本
-   * @param options.tool 是否为工具条目，名称用等宽字体
+   * @param options.kind 工具调用与结果仅在首次展开时高亮
    * @param options.result 已配对的工具结果 {text, error}，可为空
    * @param options.error 条目自身是否为错误结果
    * @return details 元素
    */
-  function foldRow(name, text, { tool = false, result, error = false } = {}) {
+  function foldRow(name, text, { kind, result, error = false } = {}) {
+    const tool = kind === 'tool_call';
     const summary = createElement('summary', 'debug-request-row__summary');
     summary.append(createElement('span', `debug-request-row__name${tool ? ' debug-request-row__name--tool' : ''}`, name));
     if (error || result?.error) summary.append(createElement('span', 'debug-request-row__error', 'error'));
-    const preview = previewLine(text);
-    if (preview) summary.append(createElement('span', 'debug-request-row__preview', preview));
+    const args = text.startsWith('{') ? parseArgs(text) : undefined;
+    const command = tool && [args?.command, args?.cmd].find(v => typeof v === 'string');
+    const value = command || Object.values(args || {}).find(v => typeof v === 'string') || text;
+    const preview = (value.split('\n').find(l => l.trim()) || '').trim().slice(0, PREVIEW_MAX_LENGTH);
+    if (preview) {
+      const snippet = createElement('span', 'debug-request-row__preview');
+      if (command) appendSource(snippet, preview, 'bash');
+      else snippet.textContent = preview;
+      summary.append(snippet);
+    }
     const body = createElement('div', 'debug-request-row__body');
     body.append(createElement('pre', 'debug-request-code', text));
-    if (result) {
-      body.append(
-        createElement('div', 'debug-request-section', label('logs.debugToolResult', '工具结果')),
-        createElement('pre', 'debug-request-code', result.text)
-      );
-    }
+    if (result) body.append(createElement('pre', 'debug-request-code', result.text));
     const details = createElement('details', 'debug-request-row');
+    if (tool || kind === 'tool_result') {
+      // 折叠时保留可搜索的原文，避免一次高亮整份日志中的所有文件。
+      details.addEventListener('toggle', () => {
+        body.replaceChildren();
+        if (tool) renderToolCall(body, name, text, args, result);
+        else body.append(toolOutput(text));
+        window.highlightPrivacyPlaceholders?.(body);
+      }, { once: true });
+    }
     details.append(summary, body);
     return details;
   }
@@ -543,15 +631,16 @@
   }
 
   /**
-   * @brief 把用户文本中客户端注入的 <system-reminder> 块拆成独立片段，突出用户真正输入的内容
+   * @brief 将用户文本中的客户端提示和 IRC 消息分开折叠，保留前后正文
    * @param part 用户消息的文本片段
-   * @return 按原顺序排列的 text 与 reminder 片段，已剔除空白文本
+   * @return 按原顺序排列的 text 与 note 片段，已剔除空白文本
    */
-  function splitReminders(part) {
+  function splitClientNotes(part) {
     const parts = [];
     let last = 0;
-    for (const match of part.text.matchAll(SYSTEM_REMINDER)) {
-      parts.push({ kind: 'text', text: part.text.slice(last, match.index).trim() }, { kind: 'reminder', text: match[1] });
+    for (const match of part.text.matchAll(CLIENT_NOTE)) {
+      parts.push({ kind: 'text', text: part.text.slice(last, match.index).trim() },
+        { kind: 'note', name: match[1] + (match[2] || ''), text: match[3].trim() });
       last = match.index + match[0].length;
     }
     if (last === 0) return [part];
@@ -574,7 +663,7 @@
     if (part.path) img.title = part.path;
     img.src = part.src;
     img.addEventListener('click', () => img.classList.toggle('is-expanded'));
-    figure.append(img, createElement('figcaption', '', [part.name, part.format, part.size].filter(Boolean).join(' · ')));
+    figure.append(img, createElement('figcaption', '', [part.name, part.dimensions, part.format, part.size].filter(Boolean).join(' · ')));
     return figure;
   }
 
@@ -589,7 +678,7 @@
     const nodes = [];
     const isSystem = role === 'system' || role === 'developer';
     let content = null;
-    for (const part of role === 'user' ? parts.flatMap(p => (p.kind === 'text' ? splitReminders(p) : [p])) : parts) {
+    for (const part of role === 'user' ? parts.flatMap(p => (p.kind === 'text' ? splitClientNotes(p) : [p])) : parts) {
       const inline = part.kind === 'image' || part.kind === 'media' ||
         (part.kind === 'text' && !(isSystem && part.text.length > NOTE_MAX_LENGTH));
       if (inline) {
@@ -610,19 +699,19 @@
 
   /**
    * @brief 渲染需要折叠的片段
-   * @param part 工具调用、孤立工具结果、思考、system-reminder 或较长的系统提示词
+   * @param part 工具调用、孤立工具结果、思考、客户端提示或较长的系统提示词
    * @return details 元素
    */
   function rowElement(part) {
     switch (part.kind) {
       case 'tool_call':
-        return foldRow(part.name, part.text, { tool: true, result: part.result });
+        return foldRow(part.name, part.text, part);
       case 'tool_result':
-        return foldRow(label('logs.debugToolResult', '工具结果'), part.text, { error: part.error });
+        return foldRow(label('logs.debugToolResult', '工具结果'), part.text, part);
       case 'thinking':
         return foldRow(label('modelTest.chat.thinking', '思考'), part.text);
-      case 'reminder':
-        return foldRow('system-reminder', part.text);
+      case 'note':
+        return foldRow(part.name, part.text);
       default:
         return foldRow(label('logs.debugSystemPrompt', '系统提示词'), part.text);
     }
