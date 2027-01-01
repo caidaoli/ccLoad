@@ -62,7 +62,8 @@ test('OAuth 额度刷新失败时格式化结构化错误并转义内容', () =>
   }
 });
 
-test('Claude 重置次数中的上游字段不能注入 HTML', () => {
+test('Claude 重置次数中的上游字段不能注入 HTML', t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-31T00:00:00Z'));
   const previousWindow = global.window;
   const previousResetState = global.getAnthropicResetCreditsState;
   const previousUsageState = global.getOAuthUsageState;
