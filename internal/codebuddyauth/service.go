@@ -20,14 +20,16 @@ import (
 	"ccLoad/internal/util"
 )
 
-// Service implements the wire contract from lovingfish/workbuddy-cliproxy,
-// commit 7efb280563b8cf2bf62e4295340708bac4ec3d6a.
-// Auth/control plane and transport lifecycle are owned by ccLoad.
+/**
+ * @brief CodeBuddy OAuth, catalog, and billing requests using ccLoad-owned transport.
+ * @details Authentication is based on lovingfish/workbuddy-cliproxy commit 7efb280563b8cf2bf62e4295340708bac4ec3d6a.
+ */
 type Service struct {
-	Client         *http.Client
-	BaseURL        string
-	BillingBaseURL string
-	Now            func() time.Time
+	Client                   *http.Client
+	BaseURL                  string
+	BillingBaseURL           string
+	Now                      func() time.Time
+	BeforeInternationalClaim func(context.Context) error ///< Optional per-call hook to record a pending claim; a non-nil error prevents submission.
 }
 
 // NewService creates a service using the supplied transport.
@@ -72,26 +74,6 @@ func (e *APIError) RetryAfter() time.Time { return e.retryAfter }
 
 // ErrCannotRefresh requires reauthorization because no refresh token is available.
 var ErrCannotRefresh = errors.New("CodeBuddy credential has no refresh token; authorize again")
-
-// dailyCheckinBusinessCode is the provider's generic business rejection code.
-// The daily check-in endpoint returns it for every non-success outcome, so
-// callers must inspect APIError.Message to tell the cases apart.
-const dailyCheckinBusinessCode = 10001
-
-// dailyCheckinAlreadyDoneMarker is the only wording the provider uses for the
-// idempotent "already checked in today" outcome. Verified against the live
-// upstream on 2026-09-12: 10001 is overloaded, and its siblings ("签到活动未开启
-// 或已过期", "企业账号不支持该操作") mean the check-in did not happen.
-const dailyCheckinAlreadyDoneMarker = "已签到"
-
-// IsAlreadyCheckedIn reports the provider's idempotent "today already
-// checked in" business response.
-func IsAlreadyCheckedIn(err error) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) &&
-		apiErr.Code == dailyCheckinBusinessCode &&
-		strings.Contains(apiErr.Message, dailyCheckinAlreadyDoneMarker)
-}
 
 // ApplySourceHeadersForBaseURL supplies the CLI request fingerprint for the
 // selected public CodeBuddy edition.
@@ -373,22 +355,6 @@ func (s *Service) FetchModels(ctx context.Context, credential *Credential) ([]st
 		return nil, errors.New("CodeBuddy model catalog contains no enabled models; check account authorization")
 	}
 	return names, nil
-}
-
-// DailyCheckin performs the CodeBuddy daily check-in.
-func (s *Service) DailyCheckin(ctx context.Context, credential *Credential) error {
-	if !credential.SupportsDailyCheckin() {
-		return ErrDailyCheckinUnsupported
-	}
-	// Enterprise allowances are managed centrally and the upstream explicitly
-	// rejects the personal daily-check-in operation for them.
-	if credential.EnterpriseID != "" {
-		return nil
-	}
-	h := make(http.Header)
-	ApplyBillingHeaders(h, credential)
-	_, err := s.requestAt(ctx, s.Client, s.billingBaseURLForCredential(credential), http.MethodPost, "/v2/billing/meter/daily-checkin", h, []byte("{}"))
-	return err
 }
 
 // ResourceUsage is a safe credit snapshot. Total and Used are absent when the

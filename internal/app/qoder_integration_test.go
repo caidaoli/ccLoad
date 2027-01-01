@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ccLoad/internal/model"
@@ -226,7 +227,9 @@ func TestQoderRefreshConcurrentReauthorizationWins(t *testing.T) {
 func TestQoderScheduledCheckinChecksOncePerWindow(t *testing.T) {
 	s := newInMemoryServer(t)
 	credential := qoderIntegrationCredential(t, "cn", "dt-scheduled-checkin")
-	cfg, err := s.store.CreateConfig(context.Background(), newQoderChannel("scheduled-checkin", qoderIntegrationJSON(t, credential)))
+	scheduled := newQoderChannel("scheduled-checkin", qoderIntegrationJSON(t, credential))
+	scheduled.ScheduledCheckEnabled = true
+	cfg, err := s.store.CreateConfig(context.Background(), scheduled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,16 +250,22 @@ func TestQoderScheduledCheckinChecksOncePerWindow(t *testing.T) {
 		}
 		return qoderIntegrationResponse(r, 404, `{}`), nil
 	})
-	s.runDueQoderCheckins(context.Background())
+	s.runScheduledProviderCheckin(t.Context(), cfg, qoderauth.CheckinWindow(time.Now()).Add(-5*time.Minute))
+	if listings.Load() != 0 || claims.Load() != 0 {
+		t.Fatalf("before 10:00 Beijing window: listings=%d claims=%d, want none", listings.Load(), claims.Load())
+	}
+	at := qoderauth.CheckinWindow(time.Now()).Add(30 * time.Minute)
+	s.runScheduledProviderCheckin(t.Context(), cfg, at)
 	dailyAvailable = true
-	s.runDueQoderCheckins(context.Background())
+	s.runScheduledProviderCheckin(t.Context(), cfg, at.Add(time.Hour))
+	s.runScheduledProviderCheckin(t.Context(), cfg, at)
 	if listings.Load() != 1 || claims.Load() != 0 {
 		t.Fatalf("after unavailable: listings=%d claims=%d, want the window settled", listings.Load(), claims.Load())
 	}
 	if _, err := s.checkInQoder(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	s.runDueQoderCheckins(context.Background())
+	s.runScheduledProviderCheckin(t.Context(), cfg, at)
 	if claims.Load() != 1 {
 		t.Fatalf("claims=%d, want one per window", claims.Load())
 	}
@@ -267,6 +276,109 @@ func TestQoderScheduledCheckinChecksOncePerWindow(t *testing.T) {
 	persisted, err := qoderauth.ParseCredential([]byte(stored.OAuthCredential))
 	if err != nil || persisted.LastCheckinCampaign != "daily" || persisted.LastCheckinAt < qoderauth.CheckinWindow(time.Now()).Unix() {
 		t.Fatalf("scheduled check-in not persisted: %+v %v", persisted, err)
+	}
+}
+
+/**
+ * @brief 国际签到随定时检测在北京时间 10:00 窗口开启后触发，重启不重复查询，已知 Free 次日跳过。
+ * @param t 测试上下文。
+ */
+func TestQoderInternationalDailyCheckin(t *testing.T) {
+	for _, plan := range []string{"Teams", "Free", "Pro"} {
+		t.Run(plan, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(119 * time.Minute)
+				ctx := context.Background()
+				// 虚拟时钟跨过连接寿命后，内存库会随最后一条连接关闭而丢失。
+				store, err := storage.CreateSQLiteStore(t.TempDir() + "/qoder-checkin.db")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				s := newTestServer(&Server{store: store})
+				credential := qoderIntegrationCredential(t, "global", "dt-international")
+				credential.ExpiresAt = time.Now().Add(48 * time.Hour).Unix()
+				scheduled := newQoderChannel("international", qoderIntegrationJSON(t, credential))
+				scheduled.ScheduledCheckEnabled = true
+				cfg, err := s.store.CreateConfig(ctx, scheduled)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.qoderService.RiskHeaders = func(context.Context, *qoderauth.Credential) (http.Header, error) {
+					h := make(http.Header)
+					for _, key := range []string{"Cosy-MachineToken", "Cosy-MachineCode", "Cosy-MachineType"} {
+						h.Set(key, "test-device")
+					}
+					return h, nil
+				}
+				var listings, claims int
+				qoderIntegrationClient(s, func(r *http.Request) (*http.Response, error) {
+					switch r.URL.Path {
+					case "/sash/api/v1/me/campaigns":
+						if r.Header.Get("Cosy-MachineToken") != "" {
+							listings++
+						}
+						if plan == "Teams" && listings >= 2 {
+							start := qoderauth.CheckinWindow(time.Now()).Format(time.RFC3339)
+							return qoderIntegrationResponse(r, 200, `{"uid":"user","campaigns":[{"campaignId":"daily","startAt":"`+start+`","actionType":"CLAIM_BENEFIT","claimStatus":"CLAIMABLE","title":"Daily Credits","benefit":{"kind":"CREDITS"}}]}`), nil
+						}
+						return qoderIntegrationResponse(r, 200, `{"uid":"user","campaigns":[]}`), nil
+					case "/sash/api/v1/me/campaigns/daily/claim":
+						claims++
+						return qoderIntegrationResponse(r, 200, `{"status":"CLAIMED","benefit":{"amount":5}}`), nil
+					case "/api/v2/quota/usage":
+						return qoderIntegrationResponse(r, 200, `{"userQuota":{"total":100,"remaining":60,"unit":"credits"}}`), nil
+					case "/api/v2/user/plan":
+						return qoderIntegrationResponse(r, 200, `{"plan_tier_name":"`+plan+`"}`), nil
+					default:
+						t.Errorf("unexpected request: %s", r.URL.Path)
+						return qoderIntegrationResponse(r, 404, `{}`), nil
+					}
+				})
+				before, err := s.checkInQoder(ctx, cfg)
+				if err != nil || before.Status != "unavailable" || listings != 0 {
+					t.Fatalf("before opening: result=%+v err=%v listings=%d", before, err, listings)
+				}
+				for _, delta := range []time.Duration{time.Minute, 29 * time.Minute, time.Minute, 10 * time.Minute, 20 * time.Minute} {
+					time.Sleep(delta)
+					now := time.Now()
+					s.runScheduledProviderCheckin(ctx, cfg, now)
+					want := 0
+					if now.In(providerCheckinLocation).Hour() >= 10 {
+						want = 1
+					}
+					if listings != want || claims != 0 {
+						t.Fatalf("at %s: listings=%d claims=%d", now, listings, claims)
+					}
+				}
+				restarted := newTestServer(&Server{store: store})
+				restarted.qoderService = s.qoderService
+				restarted.client = s.client
+				restarted.runScheduledProviderCheckin(ctx, cfg, time.Now())
+				if listings != 1 {
+					t.Fatal("restart repeated check-in")
+				}
+				switch plan {
+				case "Free":
+					c, w := newTestContext(t, newRequest(http.MethodPost, "/checkin", nil))
+					c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(cfg.ID)}}
+					s.HandleQoderCheckin(c)
+					if w.Code != http.StatusConflict {
+						t.Fatalf("known international Free status = %d", w.Code)
+					}
+					time.Sleep(23*time.Hour + 30*time.Minute)
+					restarted.runScheduledProviderCheckin(ctx, cfg, time.Now())
+				case "Teams":
+					if result, err := s.checkInQoder(ctx, cfg); err != nil || result.Status != "claimed" {
+						t.Fatalf("manual after delayed offering: %v %v", result, err)
+					}
+				}
+				want := map[string][2]int{"Teams": {2, 1}, "Free": {1, 0}, "Pro": {1, 0}}
+				if got := [2]int{listings, claims}; got != want[plan] {
+					t.Fatalf("listings and claims = %v, want %v", got, want[plan])
+				}
+			})
+		})
 	}
 }
 

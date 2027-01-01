@@ -785,6 +785,7 @@ type ChannelWithCooldown struct {
 	AnthropicPlanType             string                   `json:"anthropic_plan_type,omitempty"`
 	OAuthUsage                    *oauthUsageSummary       `json:"oauth_usage,omitempty"`
 	LoomyLastCheckinDay           string                   `json:"loomy_last_checkin_day,omitempty"` ///< 最近确认的北京时间签到日，空值表示尚未确认。
+	QoderInternational            bool                     `json:"qoder_international,omitempty"`    ///< 国际版 Free 不参加每日积分签到。
 	AntigravityPaidTier           string                   `json:"antigravity_paid_tier,omitempty"`
 	XAIEmail                      string                   `json:"xai_email,omitempty"`
 	XAISubscriptionTier           string                   `json:"xai_subscription_tier,omitempty"`

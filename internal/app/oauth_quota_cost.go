@@ -100,6 +100,7 @@ func parseOAuthUsageCredentialState(cfg *model.Config) (*oauthUsageCredentialSta
 		// persist the safe snapshot without standard-cost reconciliation.
 		return &oauthUsageCredentialState{
 			provider: codebuddyauth.ChannelType, authType: model.AuthTypeCodeBuddyOAuth,
+			accountID:  codeBuddyBillingIdentity(credential),
 			oauthUsage: json.RawMessage(credential.OAuthUsage),
 			encode: func(usage json.RawMessage, _ *oauthcost.Usage) (string, error) {
 				credential.OAuthUsage = string(usage)

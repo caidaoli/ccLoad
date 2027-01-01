@@ -675,6 +675,15 @@ function formatLogTraffic(bytes) {
   return bytes === undefined ? '' : window.formatTrafficBytes(bytes);
 }
 
+function formatLogCheckinMessage(message) {
+  let data;
+  try { data = JSON.parse(message); } catch { return message; }
+  if (!data || typeof data.status !== 'string') return message;
+  const view = typeof module !== 'undefined' && module.exports ? require('./provider-checkin.js') : window.ProviderCheckin;
+  const text = view.formatProviderCheckin(data.profile, data, window.t);
+  return text && data.profile === 'qoder' ? `Qoder · ${text}` : text || message;
+}
+
 /**
  * @brief 生成日志消息及详情入口，传递本条日志的脱敏耗时。
  * @param entry 日志 API 条目。
@@ -684,7 +693,8 @@ function buildLogMessageContent(entry) {
   const badgeHtml = renderLogSourceBadge(entry.log_source || 'proxy') + renderLogPrivacyBadge(entry.privacy_masked);
   const badges = badgeHtml ? `<span class="log-badges">${badgeHtml}</span>` : '';
   const decisionText = reasoningDecisionDescription(entry);
-  const messageText = escapeHtml([entry.message, decisionText].filter(Boolean).join(' · '));
+  const message = entry.log_source === 'checkin' && entry.message ? formatLogCheckinMessage(entry.message) : entry.message;
+  const messageText = escapeHtml([message, decisionText].filter(Boolean).join(' · '));
   if (!badges && !messageText) {
     return '';
   }

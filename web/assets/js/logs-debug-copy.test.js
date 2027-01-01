@@ -306,6 +306,18 @@ test('checkin log filter is sent unchanged in the dashboard request', async () =
   });
 });
 
+test('provider check-in audit rows show localized outcomes, numeric details and escaped reasons', async () => {
+  const entries = [
+    { profile: 'codebuddy', status: 'success', reward: 0, streak: 5, balance: { remaining: 17, unit: 'credits' }, message: 'Usage refresh <delayed>' },
+    { profile: 'qoder', status: 'unavailable', reward: 4, unit: 'credits', message: 'Campaign <inactive>' }
+  ].map(outcome => ({ log_source: 'checkin', message: JSON.stringify(outcome), time: Date.now(), status_code: 200 }));
+  await withLoadedLogsPage({ logSource: 'checkin', locale: 'en', entries }, ({ tbody }) => {
+    assert.match(tbody.innerHTML, /CodeBuddy check-in succeeded · Reward 0 · Check-in streak: 5 days · Balance 17 credits · Usage refresh &lt;delayed&gt;/);
+    assert.match(tbody.innerHTML, /Qoder · No claimable check-in campaign is available for this account\. · Reward 4 credits · Campaign &lt;inactive&gt;/);
+    assert.doesNotMatch(tbody.innerHTML, /<delayed>|<inactive>/);
+  });
+});
+
 test('model filter options contain request models but not redirected models', async () => {
   await withLoadedLogsPage({
     entries: [{

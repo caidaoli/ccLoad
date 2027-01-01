@@ -917,6 +917,10 @@ func codeBuddyModelCatalogTestClient() *http.Client {
 	})}
 }
 
+/**
+ * @brief 验证凭证导入使用实时目录且不接受外部签到记录。
+ * @param t 测试上下文。
+ */
 func TestCodeBuddyCredentialImportUsesLiveModels(t *testing.T) {
 	t.Parallel()
 	for _, edition := range []struct {
@@ -942,7 +946,7 @@ func TestCodeBuddyCredentialImportUsesLiveModels(t *testing.T) {
 					}
 					return catalog.Transport.RoundTrip(r)
 				})}
-				raw := fmt.Sprintf(`{"base_url":%q,"auth":{"accessToken":"access"},"account":{"uid":"uid"}}`, edition.storedBaseURL)
+				raw := fmt.Sprintf(`{"base_url":%q,"auth":{"accessToken":"access"},"account":{"uid":"uid"},"pending_claim_day":"2027-01-01"}`, edition.storedBaseURL)
 				c, w := newTestContext(t, httptest.NewRequest(http.MethodPost, "/import", strings.NewReader(raw)))
 				if edition.international {
 					srv.HandleImportCodeBuddyInternationalCredential(c)
@@ -967,7 +971,7 @@ func TestCodeBuddyCredentialImportUsesLiveModels(t *testing.T) {
 				if edition.storedBaseURL != "" {
 					wantEndpoint = edition.storedBaseURL
 				}
-				if err != nil || credential.Endpoint() != wantEndpoint {
+				if err != nil || credential.Endpoint() != wantEndpoint || credential.PendingClaimDay != "" {
 					t.Fatalf("saved credential endpoint: %+v, error=%v", credential, err)
 				}
 				if len(configs[0].URLs) != 1 || !configs[0].URLs[0].Exact || configs[0].URLs[0].URL != edition.baseURL+"/v2/chat/completions" {
@@ -985,6 +989,10 @@ func TestCodeBuddyCredentialImportUsesLiveModels(t *testing.T) {
 	}
 }
 
+/**
+ * @brief 批量识别 WorkBuddy 凭证时不得从文件导入签到记录。
+ * @param t 测试上下文。
+ */
 func TestCodeBuddyBatchImportWorkbuddyJSON(t *testing.T) {
 	t.Parallel()
 	srv := newInMemoryServer(t)
@@ -995,7 +1003,7 @@ func TestCodeBuddyBatchImportWorkbuddyJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(part, `{"auth":{"accessToken":"import-access","refreshToken":"import-refresh"},"account":{"uid":"uid"}}`); err != nil {
+	if _, err := io.WriteString(part, `{"auth":{"accessToken":"import-access","refreshToken":"import-refresh"},"account":{"uid":"uid"},"checkin_day":"2027-01-01"}`); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.WriteField("provider", "auto"); err != nil {
@@ -1020,6 +1028,10 @@ func TestCodeBuddyBatchImportWorkbuddyJSON(t *testing.T) {
 	}
 	if !configs[0].UsesCodeBuddyOAuth() || !configs[0].URLs[0].Exact || configs[0].URLs[0].URL != codebuddyauth.CompletionsURL {
 		t.Fatal("invalid imported provider endpoint")
+	}
+	credential, err := codebuddyauth.ParseCredential([]byte(configs[0].OAuthCredential))
+	if err != nil || credential.CheckinDay != "" {
+		t.Fatal("batch import accepted external check-in state")
 	}
 	if got := configs[0].ModelEntries; len(got) != 1 || got[0].Model != "live-model" {
 		t.Fatalf("imported models = %+v", got)

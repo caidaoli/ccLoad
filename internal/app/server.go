@@ -124,7 +124,6 @@ type Server struct {
 	qoderUMID                     *qoderumid.Manager
 	qoderModels                   sync.Map
 	qoderCheckins                 sync.Map
-	qoderUnavailableWindows       sync.Map ///< 渠道 ID → 上游确认无每日活动的签到窗口起点（Unix 秒），调度器同窗口不再复查。
 	codeBuddyService              *codebuddyauth.Service
 	loomyService                  *loomyauth.Service ///< 共享 Loomy 协议端点配置；渠道请求复制后应用自己的 HTTP 客户端。
 	loomyState                    loomyRuntimeState  ///< 服务实例内的挑战、限流、账号锁及自动尝试保护。
@@ -1110,7 +1109,7 @@ func (s *Server) startProxyWorkers() {
  * @brief 启动定时维护与签到任务。
  * @param channels 启动时已加载的只读渠道快照，供两个签到循环首次补偿。
  * @note 仅在服务初始化完成后调用一次；Shutdown 通过服务上下文与关闭信号终止任务，并等待全部任务退出。
- * @details Loomy 签到使用独立循环，慢批次不会占用管理账户和 CodeBuddy 的调度循环。
+ * @details Loomy 签到使用独立循环，慢批次不会占用管理账户的调度循环；Qoder 与 CodeBuddy 签到随每日定时检测执行。
  */
 func (s *Server) startBackgroundWorkers(channels []*model.Config) {
 	// 启动后台清理协程（Token 认证）

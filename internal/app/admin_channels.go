@@ -507,7 +507,6 @@ func channelCostMultiplierRange(cfg *model.Config, apiKeys []*model.APIKey) (flo
 
 func (ectx *channelEnrichmentContext) enrichChannel(cfg *model.Config, metadata channelOAuthMetadata) ChannelWithCooldown {
 	oc := metadata.channelView(cfg)
-	oc.CodeBuddyEnterprise = metadata.codeBuddyEnterprise
 	oc.CodeBuddyInternational = metadata.codeBuddyInternational
 
 	modelCooldowns := ectx.modelCooldownsMap[cfg.ID]
@@ -593,6 +592,7 @@ type channelOAuthMetadata struct {
 	xaiEmail                string
 	xaiSubscriptionTier     string
 	xaiEntitlementStatus    string
+	qoderInternational      bool ///< 国际版按额度快照中的套餐判断签到资格。
 	codeBuddyEnterprise     bool
 	codeBuddyInternational  bool
 	tracksQuotaCost         bool
@@ -603,7 +603,6 @@ type channelOAuthMetadata struct {
  * @brief 将公开的 OAuth 元数据投影为列表与详情共有的渠道视图。
  * @param cfg 本次操作使用的渠道配置及私有凭证快照。
  * @return 返回包含原渠道配置引用和公开元数据的视图。
- * @note CodeBuddy 的列表专属标志仍由列表流程补充。
  */
 func (metadata channelOAuthMetadata) channelView(cfg *model.Config) ChannelWithCooldown {
 	return ChannelWithCooldown{
@@ -613,6 +612,8 @@ func (metadata channelOAuthMetadata) channelView(cfg *model.Config) ChannelWithC
 		AnthropicPlanType:            metadata.anthropicPlanType,
 		OAuthUsage:                   metadata.oauthUsage,
 		LoomyLastCheckinDay:          metadata.loomyLastCheckinDay,
+		QoderInternational:           metadata.qoderInternational,
+		CodeBuddyEnterprise:          metadata.codeBuddyEnterprise,
 		AntigravityPaidTier:          metadata.antigravityPaidTier,
 		XAIEmail:                     metadata.xaiEmail,
 		XAISubscriptionTier:          metadata.xaiSubscriptionTier,
@@ -747,7 +748,7 @@ func channelOAuthMetadataFromCredential(cfg *model.Config) channelOAuthMetadata 
 			return channelOAuthMetadata{}
 		}
 		usage, _, _ := persistedOAuthUsage([]byte(credential.OAuthUsage), qoderauth.ChannelType)
-		return channelOAuthMetadata{oauthUsage: usage}
+		return channelOAuthMetadata{oauthUsage: usage, qoderInternational: credential.Region == "global"}
 	}
 	if cfg.UsesCodeBuddyOAuth() {
 		credential, err := codebuddyauth.ParseCredential([]byte(cfg.OAuthCredential))

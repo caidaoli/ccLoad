@@ -747,27 +747,122 @@ func TestLoomyCheckinSchedule(t *testing.T) {
 	}
 }
 
-func TestCodeBuddyCheckinSlot(t *testing.T) {
-	loc := time.FixedZone("server", 8*60*60)
-	cases := []struct {
-		name string
-		now  time.Time
-		want string
-	}{
-		{name: "before morning", now: time.Date(2026, 9, 11, 8, 59, 0, 0, loc), want: ""},
-		{name: "morning", now: time.Date(2026, 9, 11, 9, 0, 0, 0, loc), want: "2026-09-11-09"},
-		{name: "before evening", now: time.Date(2026, 9, 11, 20, 59, 0, 0, loc), want: "2026-09-11-09"},
-		{name: "evening", now: time.Date(2026, 9, 11, 21, 0, 0, 0, loc), want: "2026-09-11-21"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := codeBuddyCheckinSlot(tc.now); got != tc.want {
-				t.Fatalf("slot=%q, want %q", got, tc.want)
+/**
+ * @brief 自动签到随定时检测触发：仅可领取时提交，确认后当天不再查询，次日恢复；结果不明不重复提交。
+ * @param t 测试上下文。
+ */
+func TestCodeBuddyDailyCheckinSchedule(t *testing.T) {
+	t.Run("claims only when available", func(t *testing.T) {
+		s := newInMemoryServer(t)
+		var online atomic.Bool
+		var statusReads, claims atomic.Int32
+		cfg := seedCodeBuddyCheckin(t, s, codebuddyauth.Credential{AccessToken: "test", UID: "user"}, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v2/billing/meter/checkin-activity-status":
+				statusReads.Add(1)
+				if online.Load() {
+					return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"activity_online_status":1,"checked_in":false}}`), nil
+				}
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"activity_online_status":0,"checked_in":false}}`), nil
+			case "/v2/billing/meter/daily-checkin":
+				claims.Add(1)
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"daily_points":5}}`), nil
+			case "/v2/billing/meter/get-user-resource":
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"Response":{"Data":{"Accounts":[]}}}}`), nil
+			default:
+				t.Errorf("unexpected request: %s", r.URL.Path)
+				return qoderIntegrationResponse(r, 404, `{}`), nil
 			}
 		})
-	}
+		run := func(at time.Time) {
+			t.Helper()
+			s.runScheduledProviderCheckin(t.Context(), cfg, at)
+		}
+		// 08:15 北京时间触发，验证不再绑定固定 10:30。
+		at := time.Date(2027, 1, 1, 0, 15, 0, 0, time.UTC)
+		run(at)
+		run(at.Add(5 * time.Minute))
+		if claims.Load() != 0 || statusReads.Load() != 2 {
+			t.Fatalf("inactive campaign: claims=%d statusReads=%d, want 0 claims and 2 status checks", claims.Load(), statusReads.Load())
+		}
+		online.Store(true)
+		run(at.Add(10 * time.Minute))
+		readsAfterClaim := statusReads.Load()
+		run(at.Add(time.Hour))
+		if claims.Load() != 1 || statusReads.Load() != readsAfterClaim {
+			t.Fatalf("after claim: claims=%d statusReads=%d, want 1 claim and %d status reads", claims.Load(), statusReads.Load(), readsAfterClaim)
+		}
+		stored, err := s.store.GetConfig(t.Context(), cfg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred, err := codebuddyauth.ParseCredential([]byte(stored.OAuthCredential))
+		if err != nil || cred.CheckinDay != "2027-01-01" {
+			t.Fatalf("CheckinDay=%q err=%v, want 2027-01-01", cred.CheckinDay, err)
+		}
+		run(at.AddDate(0, 0, 1))
+		if claims.Load() != 2 {
+			t.Fatalf("next Beijing day claims=%d, want 2", claims.Load())
+		}
+	})
+
+	t.Run("already checked settles day without claiming", func(t *testing.T) {
+		s := newInMemoryServer(t)
+		var statusReads, claims atomic.Int32
+		cfg := seedCodeBuddyCheckin(t, s, codebuddyauth.Credential{AccessToken: "test", UID: "user"}, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v2/billing/meter/checkin-activity-status":
+				statusReads.Add(1)
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"activity_online_status":1,"checked_in":true}}`), nil
+			case "/v2/billing/meter/daily-checkin":
+				claims.Add(1)
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{}}`), nil
+			default:
+				t.Errorf("unexpected request: %s", r.URL.Path)
+				return qoderIntegrationResponse(r, 404, `{}`), nil
+			}
+		})
+		at := time.Date(2027, 1, 1, 1, 20, 0, 0, time.UTC)
+		s.runScheduledProviderCheckin(t.Context(), cfg, at)
+		s.runScheduledProviderCheckin(t.Context(), cfg, at.Add(time.Minute))
+		if claims.Load() != 0 || statusReads.Load() != 1 {
+			t.Fatalf("already checked: claims=%d statusReads=%d, want 0 claims and 1 status check", claims.Load(), statusReads.Load())
+		}
+	})
+
+	t.Run("uncertain international claim is not resubmitted", func(t *testing.T) {
+		s := newInMemoryServer(t)
+		var claims atomic.Int32
+		cfg := seedCodeBuddyCheckin(t, s, codebuddyauth.Credential{
+			AccessToken: "test", UID: "user", BaseURL: codebuddyauth.InternationalBaseURL,
+		}, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v2/billing/meter/checkin-activity-status":
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"active":true,"today_checked_in":false}}`), nil
+			case "/v2/billing/meter/daily-checkin":
+				claims.Add(1)
+				return nil, errors.New("connection reset")
+			case "/v2/billing/meter/get-user-resource":
+				return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"Response":{"Data":{"Accounts":[]}}}}`), nil
+			default:
+				t.Errorf("unexpected request: %s", r.URL.Path)
+				return qoderIntegrationResponse(r, 404, `{}`), nil
+			}
+		})
+		at := time.Date(2027, 1, 1, 3, 0, 0, 0, time.UTC)
+		s.runScheduledProviderCheckin(t.Context(), cfg, at)
+		s.runScheduledProviderCheckin(t.Context(), cfg, at.Add(time.Minute))
+		s.runScheduledProviderCheckin(t.Context(), cfg, at.Add(2*time.Minute))
+		if claims.Load() != 1 {
+			t.Fatalf("uncertain international claim submitted %d times, want 1", claims.Load())
+		}
+	})
 }
 
+/**
+ * @brief 企业仍可独立刷新余额，手动和定时签到均不可用，不产生签到日志。
+ * @param t 测试上下文。
+ */
 func TestCodeBuddyUsageRefreshAndScheduledCheckin(t *testing.T) {
 	var checkins, resources atomic.Int32
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -792,7 +887,7 @@ func TestCodeBuddyUsageRefreshAndScheduledCheckin(t *testing.T) {
 		t.Fatal(err)
 	}
 	scheduled := newCodeBuddyChannel("scheduled-codebuddy", raw)
-	scheduled.CostMultiplier = 1.5
+	scheduled.ScheduledCheckEnabled = true
 	cfg, err := srv.store.CreateConfig(context.Background(), scheduled)
 	if err != nil {
 		t.Fatal(err)
@@ -825,9 +920,15 @@ func TestCodeBuddyUsageRefreshAndScheduledCheckin(t *testing.T) {
 		t.Fatalf("persisted summary missing: %+v", persisted)
 	}
 
-	srv.runDueCodeBuddyCheckins(context.Background())
-	if checkins.Load() != 0 || resources.Load() != 2 {
-		t.Fatalf("checkins=%d resources=%d, want 0 and 2", checkins.Load(), resources.Load())
+	srv.runScheduledProviderCheckin(t.Context(), cfg, time.Now())
+	c, w := newTestContext(t, newRequest(http.MethodPost, "/", nil))
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(cfg.ID)}}
+	srv.HandleCodeBuddyCheckin(c)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("enterprise check-in returned %d", w.Code)
+	}
+	if checkins.Load() != 0 || resources.Load() != 1 {
+		t.Fatalf("checkins=%d resources=%d, want only one explicit balance read", checkins.Load(), resources.Load())
 	}
 	logs, err := srv.store.ListLogs(context.Background(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{
 		LogSource: model.LogSourceCheckin,
@@ -836,27 +937,26 @@ func TestCodeBuddyUsageRefreshAndScheduledCheckin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 1 {
-		t.Fatalf("CodeBuddy check-in audit count=%d, want 1", len(logs))
-	}
-	// 签到日志按渠道级倍率快照，零值会被日志页渲染成免费渠道。
-	if logs[0].ChannelID != cfg.ID || logs[0].LogSource != model.LogSourceCheckin || logs[0].CostMultiplier != 1.5 {
-		t.Fatalf("unexpected CodeBuddy audit entry: %#v", logs[0])
-	}
-	var audit channelCheckinAuditMessage
-	if err := json.Unmarshal([]byte(logs[0].Message), &audit); err != nil {
-		t.Fatalf("invalid CodeBuddy audit message: %v", err)
-	}
-	if audit.Profile != codebuddyauth.ChannelType || audit.Status != "success" ||
-		audit.Balance == nil || audit.Balance.Remaining != 1895.65 {
-		t.Fatalf("unexpected CodeBuddy audit message: %#v", audit)
+	if len(logs) != 0 {
+		t.Fatalf("unexpected enterprise check-in audits: %d", len(logs))
 	}
 }
 
-func TestCodeBuddyScheduledCheckinAuditsFailure(t *testing.T) {
+/**
+ * @brief 活动未开启时保留真实结果和余额，手动尝试后仍能随定时检测领取。
+ * @param t 测试上下文。
+ */
+func TestCodeBuddyScheduledCheckinAuditsInactive(t *testing.T) {
+	var claims atomic.Int32
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v2/billing/meter/checkin-activity-status":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"activity_online_status":1,"checked_in":false}}`))
 		case "/v2/billing/meter/daily-checkin":
+			if claims.Add(1) == 3 {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"daily_points":5}}`))
+				return
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"code":10001,"msg":"签到活动未开启或已过期"}`))
 		case "/v2/billing/meter/get-user-resource":
@@ -871,12 +971,15 @@ func TestCodeBuddyScheduledCheckinAuditsFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := srv.store.CreateConfig(context.Background(), newCodeBuddyChannel("scheduled-codebuddy-failure", raw))
+	scheduled := newCodeBuddyChannel("scheduled-codebuddy-failure", raw)
+	scheduled.ScheduledCheckEnabled = true
+	scheduled.CostMultiplier = 1.5
+	cfg, err := srv.store.CreateConfig(context.Background(), scheduled)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	srv.runDueCodeBuddyCheckins(context.Background())
+	srv.runScheduledProviderCheckin(t.Context(), cfg, time.Now())
 	logs, err := srv.store.ListLogs(context.Background(), time.Now().Add(-time.Minute), 10, 0, &model.LogFilter{
 		LogSource: model.LogSourceCheckin,
 		ChannelID: &cfg.ID,
@@ -887,28 +990,46 @@ func TestCodeBuddyScheduledCheckinAuditsFailure(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("CodeBuddy failed check-in audit count=%d, want 1", len(logs))
 	}
-	if logs[0].StatusCode != http.StatusBadGateway {
-		t.Fatalf("CodeBuddy failed check-in status code=%d, want %d", logs[0].StatusCode, http.StatusBadGateway)
+	if logs[0].StatusCode != http.StatusOK || logs[0].CostMultiplier != 1.5 {
+		t.Fatalf("inactive check-in status=%d multiplier=%v", logs[0].StatusCode, logs[0].CostMultiplier)
 	}
 	var audit channelCheckinAuditMessage
 	if err := json.Unmarshal([]byte(logs[0].Message), &audit); err != nil {
 		t.Fatalf("invalid CodeBuddy failure audit message: %v", err)
 	}
-	if audit.Profile != codebuddyauth.ChannelType || audit.Status != "failed" ||
+	if audit.Profile != codebuddyauth.ChannelType || audit.Status != "inactive" ||
 		audit.Balance == nil || audit.Balance.Remaining != 720 {
 		t.Fatalf("unexpected CodeBuddy failure audit message: %#v", audit)
 	}
+	c, w := newTestContext(t, newRequest(http.MethodPost, "/checkin", nil))
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(cfg.ID)}}
+	srv.HandleCodeBuddyCheckin(c)
+	if w.Code != http.StatusOK || mustParseAPIResponse[codeBuddyCheckinResult](t, w.Body.Bytes()).Data.Status != "inactive" {
+		t.Fatalf("manual check-in: %d %s", w.Code, w.Body.String())
+	}
+	srv.runScheduledProviderCheckin(t.Context(), cfg, time.Now())
+	srv.runScheduledProviderCheckin(t.Context(), cfg, time.Now())
+	if claims.Load() != 3 {
+		t.Fatalf("expected one claim after campaign opened, total attempts=%d", claims.Load())
+	}
 }
 
+/**
+ * @brief 手动签到返回明确的奖励、天数和余额；上游拒绝不泄露凭证和原文。
+ * @param t 测试上下文。
+ */
 func TestHandleCodeBuddyCheckin(t *testing.T) {
-	var mode, checkins, resources atomic.Int32
+	var mode, checkins, resources, statusReads atomic.Int32
 	upstream := newTestHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v2/billing/meter/checkin-activity-status":
+			statusReads.Add(1)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"activity_online_status":1,"checked_in":false}}`))
 		case "/v2/billing/meter/daily-checkin":
 			checkins.Add(1)
 			switch mode.Load() {
 			case 0:
-				_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+				_, _ = w.Write([]byte(`{"code":0,"data":{"points":12,"continuous_days":7}}`))
 			case 1:
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":10001,"msg":"今天已签到，请明天再来"}`))
@@ -928,7 +1049,9 @@ func TestHandleCodeBuddyCheckin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	channel, err := server.store.CreateConfig(context.Background(), newCodeBuddyChannel("manual-codebuddy", raw))
+	scheduled := newCodeBuddyChannel("manual-codebuddy", raw)
+	scheduled.ScheduledCheckEnabled = true
+	channel, err := server.store.CreateConfig(context.Background(), scheduled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -945,8 +1068,13 @@ func TestHandleCodeBuddyCheckin(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("check-in status=%d body=%s", status, body)
 	}
+	server.runScheduledProviderCheckin(t.Context(), channel, time.Now())
+	if checkins.Load() != 1 || statusReads.Load() != 0 {
+		t.Fatalf("automatic check repeated a manual check-in: claims=%d statusReads=%d", checkins.Load(), statusReads.Load())
+	}
 	response := mustParseAPIResponse[codeBuddyCheckinResult](t, body)
-	if response.Data.Status != "success" || response.Data.Usage == nil ||
+	if response.Data.Status != "success" || response.Data.Reward == nil || *response.Data.Reward != 12 ||
+		response.Data.Streak == nil || *response.Data.Streak != 7 || response.Data.Usage == nil ||
 		response.Data.Usage.CodeBuddyCredits == nil || response.Data.Usage.CodeBuddyCredits.Remain != 720 {
 		t.Fatalf("check-in response=%+v", response.Data)
 	}
@@ -977,25 +1105,6 @@ func TestHandleCodeBuddyCheckin(t *testing.T) {
 	}
 	if checkins.Load() != 3 || resources.Load() != 3 {
 		t.Fatalf("checkins=%d resources=%d, want 3 and 3", checkins.Load(), resources.Load())
-	}
-
-	internationalRaw, err := (&codebuddyauth.Credential{
-		AccessToken: "international-secret",
-		BaseURL:     codebuddyauth.InternationalBaseURL,
-	}).JSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	international, err := server.store.CreateConfig(context.Background(), newCodeBuddyChannel("international-codebuddy", internationalRaw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, _ = call(international.ID)
-	if status != http.StatusConflict {
-		t.Fatalf("international check-in status=%d, want %d", status, http.StatusConflict)
-	}
-	if checkins.Load() != 3 || resources.Load() != 3 {
-		t.Fatalf("international check-in made upstream requests: checkins=%d resources=%d", checkins.Load(), resources.Load())
 	}
 
 	unsupported, err := server.store.CreateConfig(context.Background(), &model.Config{
@@ -1574,5 +1683,86 @@ func TestManagementCheckinSchedulerCancellationAfterPostRecoversWithoutReplay(t 
 	}
 	if posts.Load() != 1 || envelope.State.LastCheckinStatus != newAPICheckinAlreadyChecked || envelope.State.LastScheduledDay != now.Format("2006-01-02") {
 		t.Fatalf("recovery posts=%d status=%s scheduled_day=%s", posts.Load(), envelope.State.LastCheckinStatus, envelope.State.LastScheduledDay)
+	}
+}
+
+/**
+ * @brief 定时检测开启且到点时才签到，每轮只探测配置的模型，探测失败不影响签到。
+ * @param t 测试上下文。
+ */
+func TestScheduledChannelChecksTriggerCodeBuddyCheckin(t *testing.T) {
+	s := newInMemoryServer(t)
+	var statusReads, claims, probes atomic.Int32
+	s.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/v2/billing/meter/checkin-activity-status":
+			statusReads.Add(1)
+			return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"activity_online_status":1,"checked_in":false}}`), nil
+		case "/v2/billing/meter/daily-checkin":
+			claims.Add(1)
+			return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"daily_points":5}}`), nil
+		case "/v2/billing/meter/get-user-resource":
+			return qoderIntegrationResponse(r, 200, `{"code":0,"data":{"Response":{"Data":{"Accounts":[]}}}}`), nil
+		case "/v2/chat/completions":
+			body, err := readTestUpstreamRequestBody(r)
+			if err != nil {
+				return nil, err
+			}
+			var req struct{ Model string }
+			if err := json.Unmarshal(body, &req); err != nil || req.Model != "probe-model" {
+				t.Errorf("unexpected model %q, err=%v", req.Model, err)
+			}
+			probes.Add(1)
+			return qoderIntegrationResponse(r, 503, `{"error":{"message":"probe down"}}`), nil
+		default:
+			t.Errorf("unexpected upstream request: %s", r.URL.Path)
+			return qoderIntegrationResponse(r, 404, `{}`), nil
+		}
+	})}
+
+	raw := `{"access_token":"test-token","uid":"user","activity_model":"old-model"}`
+	cfgA := newCodeBuddyChannel("scheduled-personal", raw)
+	cfgA.ModelEntries = []model.ModelEntry{{Model: "probe-model"}, {Model: "old-model"}}
+	cfgA.ScheduledCheckEnabled = true
+	cfgA.ScheduledCheckModel = "probe-model"
+	cfgA.ScheduledCheckIntervalMinutes = 30
+	now := time.Now().AddDate(0, 0, 1)
+	now = time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location())
+	cfgA.ScheduledCheckStartTime = now.Format("15:04")
+	createScheduledCheckChannel(t, s, cfgA)
+
+	runChecks := func(at time.Time) {
+		t.Helper()
+		if err := s.runScheduledChannelChecks(context.Background(), at); err != nil {
+			t.Fatalf("runScheduledChannelChecks at %s: %v", at, err)
+		}
+	}
+	// 非到点分钟不触发签到。
+	runChecks(now.Add(7 * time.Minute))
+	if claims.Load() != 0 || statusReads.Load() != 0 {
+		t.Fatalf("non-due minute triggered checkin: claims=%d statusReads=%d", claims.Load(), statusReads.Load())
+	}
+
+	runChecks(now)
+	readsAfterFirst := statusReads.Load()
+	if claims.Load() != 1 || probes.Load() != 1 || readsAfterFirst != 1 {
+		t.Fatalf("first due tick: claims=%d probes=%d statusReads=%d", claims.Load(), probes.Load(), readsAfterFirst)
+	}
+
+	runChecks(now.Add(30 * time.Minute))
+	if claims.Load() != 1 || statusReads.Load() != readsAfterFirst {
+		t.Fatalf("repeat due tick: claims=%d statusReads=%d", claims.Load(), statusReads.Load())
+	}
+
+	cfgB := newCodeBuddyChannel("manual-only-personal", raw)
+	cfgB.ModelEntries = []model.ModelEntry{{Model: "probe-model"}}
+	cfgB.ScheduledCheckModel = "probe-model"
+	cfgB.ScheduledCheckEnabled = false
+	cfgB.ScheduledCheckIntervalMinutes = 30
+	cfgB.ScheduledCheckStartTime = now.Format("15:04")
+	createScheduledCheckChannel(t, s, cfgB)
+	runChecks(now.Add(time.Hour))
+	if claims.Load() != 1 || statusReads.Load() != readsAfterFirst {
+		t.Fatalf("scheduled_check_enabled=false channel participated: claims=%d statusReads=%d", claims.Load(), statusReads.Load())
 	}
 }

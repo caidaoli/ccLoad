@@ -50,7 +50,16 @@ func qoderIdentityMatches(a, b *qoderauth.Credential) bool {
 	return a.Region == b.Region && a.UserID == b.UserID
 }
 
+/**
+ * @brief 新建或重新授权 Qoder 渠道，同账号保留当前签到窗口和余额。
+ * @param ctx 读取渠道、查询模型与保存凭证的上下文。
+ * @param credential 待保存凭证，原地合并本地状态。
+ * @return 已保存的渠道，失败时为 nil。
+ * @return 新建渠道时为 true。
+ * @return 认证、模型读取、保存或并发修改失败时返回错误。
+ */
 func (s *Server) commitQoderCredential(ctx context.Context, credential *qoderauth.Credential) (*model.Config, bool, error) {
+	credential.UnavailableWindow = 0
 	payload, err := credential.JSON()
 	if err != nil {
 		return nil, false, err
@@ -72,6 +81,7 @@ func (s *Server) commitQoderCredential(ctx context.Context, credential *qoderaut
 		}
 		credential.LastCheckinAt = stored.LastCheckinAt
 		credential.LastCheckinCampaign = stored.LastCheckinCampaign
+		credential.UnavailableWindow = stored.UnavailableWindow
 		credential.OAuthUsage = stored.OAuthUsage
 		payload, err = credential.JSON()
 		if err != nil {

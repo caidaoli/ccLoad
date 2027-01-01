@@ -129,7 +129,7 @@ function setupLoomyActions() {
  */
 async function checkInLoomy(channelID, fetcher = fetchDataWithAuth, options = {}) {
   return checkInOAuthChannel(channelID, {
-    provider: 'loomy', label: 'Loomy', usageOptional: true, notice: loomyCheckinMessage
+    provider: 'loomy', label: 'Loomy', notice: loomyCheckinMessage
   }, fetcher, options);
 }
 

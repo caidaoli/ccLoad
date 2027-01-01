@@ -59,25 +59,38 @@ func (s *Server) prepareCodeBuddyChannel(ctx context.Context, name, credential, 
 	return cfg, nil
 }
 
+/**
+ * @brief 校验重新授权和签到记录写入属于同一站点、租户和账号。
+ * @param a 原凭证。
+ * @param b 当前凭证。
+ * @return 有 UID 时比较账号，否则仅认可相同的访问令牌。
+ */
 func codeBuddyIdentityMatches(a, b *codebuddyauth.Credential) bool {
-	if !codebuddyauth.SameProductSite(a.Endpoint(), b.Endpoint()) {
+	if a.EnterpriseID != b.EnterpriseID || a.IsInternational() != b.IsInternational() || !codebuddyauth.SameProductSite(a.Endpoint(), b.Endpoint()) {
 		return false
 	}
 	if a.UID != "" && b.UID != "" {
-		return a.UID == b.UID && a.EnterpriseID == b.EnterpriseID
+		return a.UID == b.UID
 	}
 	return a.AccessToken == b.AccessToken
 }
 
+/**
+ * @brief 保存扫码登录或导入的 CodeBuddy 账号，同账号重新授权保留本地签到记录。
+ * @param ctx 管理请求或登录任务上下文。
+ * @param credential 待保存凭证，不接受外部文件内的领奖记录。
+ * @param proxyURL 新建或恢复渠道使用的代理。
+ * @return 成功保存的渠道，失败时为 nil。
+ * @return 新建渠道时为 true。
+ * @return 凭证编码、模型查询、并发更新或存储失败时返回错误。
+ * @note 写入并失效渠道缓存，就地更新凭证内的调度信息。
+ */
 func (s *Server) commitCodeBuddyCredential(
 	ctx context.Context,
 	credential *codebuddyauth.Credential,
 	proxyURL string,
 ) (*model.Config, bool, error) {
-	payload, err := credential.JSON()
-	if err != nil {
-		return nil, false, err
-	}
+	copyCodeBuddySchedule(credential, &codebuddyauth.Credential{})
 	codeBuddyChannelCreateMu.Lock()
 	defer codeBuddyChannelCreateMu.Unlock()
 	configs, err := s.store.ListConfigs(ctx)
@@ -92,6 +105,11 @@ func (s *Server) commitCodeBuddyCredential(
 		stored, parseErr := codebuddyauth.ParseCredential([]byte(existing.OAuthCredential))
 		if parseErr != nil || !codeBuddyIdentityMatches(stored, credential) {
 			continue
+		}
+		copyCodeBuddySchedule(credential, stored)
+		payload, err := credential.JSON()
+		if err != nil {
+			return nil, false, err
 		}
 		updated, updateErr := s.store.CompareAndSwapOAuthCredential(ctx, existing.ID, model.AuthTypeCodeBuddyOAuth, existing.OAuthCredential, payload)
 		if updateErr != nil {
@@ -108,6 +126,10 @@ func (s *Server) commitCodeBuddyCredential(
 	}
 	created := cfg == nil
 	if created {
+		payload, err := credential.JSON()
+		if err != nil {
+			return nil, false, err
+		}
 		name := codeBuddyChannelBaseName(credential)
 		cfg, err = s.prepareCodeBuddyChannel(ctx, uniqueChannelName(configs, name), payload, proxyURL)
 		if err != nil {
@@ -194,8 +216,26 @@ func (s *Server) HandleRefreshCodeBuddyCredential(c *gin.Context) {
 	RespondJSON(c, http.StatusOK, gin.H{"oauth_credential": credential})
 }
 
-// HandleCodeBuddyCheckin checks in one CodeBuddy channel and persists the
-// balance returned by the follow-up resource query.
+/**
+ * @brief 仅为支持签到的 CodeBuddy 个人渠道返回凭证。
+ * @param cfg 管理接口或调度器读取的渠道。
+ * @return 两个地区的个人凭证；其他渠道或无效凭证返回 nil。
+ */
+func codeBuddyCheckinCredential(cfg *model.Config) *codebuddyauth.Credential {
+	if !cfg.UsesCodeBuddyOAuth() {
+		return nil
+	}
+	cred, err := codebuddyauth.ParseCredential([]byte(cfg.OAuthCredential))
+	if err != nil || cred.EnterpriseID != "" {
+		return nil
+	}
+	return cred
+}
+
+/**
+ * @brief 只为个人渠道开放手动签到，拒绝时不刷新余额、不写签到日志。
+ * @param c 包含渠道 ID 的管理请求。
+ */
 func (s *Server) HandleCodeBuddyCheckin(c *gin.Context) {
 	id, err := ParseInt64Param(c, "id")
 	if err != nil {
@@ -207,18 +247,14 @@ func (s *Server) HandleCodeBuddyCheckin(c *gin.Context) {
 		RespondError(c, http.StatusNotFound, errOAuthUsageChannelNotFound)
 		return
 	}
-	if !cfg.UsesCodeBuddyOAuth() {
-		RespondError(c, http.StatusConflict, errOAuthUsageUnsupported)
+	if codeBuddyCheckinCredential(cfg) == nil {
+		RespondErrorMsg(c, http.StatusConflict, "unsupported")
 		return
 	}
-	credential, parseErr := codebuddyauth.ParseCredential([]byte(cfg.OAuthCredential))
-	if parseErr == nil && credential.IsInternational() {
-		RespondError(c, http.StatusConflict, errOAuthUsageUnsupported)
-		return
-	}
-	result, err := s.checkInCodeBuddy(c.Request.Context(), cfg)
+	day := time.Now().In(providerCheckinLocation).Format(time.DateOnly)
+	result, err := s.checkInCodeBuddy(c.Request.Context(), cfg, day)
 	if err != nil {
-		RespondError(c, oauthUsageHTTPStatus(err), err)
+		RespondErrorMsg(c, oauthUsageHTTPStatus(err), codeBuddyFailure(err))
 		return
 	}
 	RespondJSON(c, http.StatusOK, result)

@@ -5365,6 +5365,10 @@
       transition-timing-function: ease-out;
     }
 
+    .channel-batch-action[hidden] {
+      display: none;
+    }
+
     .channel-batch-action__icon {
       display: inline-flex;
       align-items: center;

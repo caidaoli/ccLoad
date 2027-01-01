@@ -33,6 +33,7 @@
   <script defer src="/web/assets/js/channels-state.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-zai.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/oauth-plan-badge.js?v=__VERSION__"></script>
+  <script defer src="/web/assets/js/provider-checkin.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-render.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-filters.js?v=__VERSION__"></script>
   <script defer src="/web/assets/js/channels-data.js?v=__VERSION__"></script>
@@ -975,6 +976,8 @@
                 </span>
                 <span id="batchRefreshOAuthUsageLabel" data-i18n="channels.oauth.usageRefresh">刷新额度</span>
               </button>
+              <button id="batchCheckInCodeBuddyBtn" type="button" class="btn btn-sm channel-batch-action"
+                data-action="batch-checkin-codebuddy" data-i18n="channels.codebuddy.batchCheckin" hidden disabled>CodeBuddy 签到</button>
               <details id="batchAdvancedOptions" class="channel-batch-advanced">
                 <summary class="btn btn-sm channel-batch-action channel-batch-action--advanced">
                   <span data-i18n="channels.batchAdvanced">高级</span>
@@ -1747,6 +1750,8 @@
               </div>
             </div>
             <p id="channelScheduledCheckScheduleHint" class="advanced-settings-inline-help" data-i18n="channels.scheduledCheckScheduleHint">按服务端时间，每天从开始时间按间隔执行至当天结束；错过的检测不补跑。</p>
+            <p id="channelQoderScheduledCheckinHint" class="advanced-settings-inline-help" data-i18n="channels.qoder.scheduledCheckinHint" hidden>Qoder 每日积分领取时段为北京时间 10:00 至次日 10:00 前。每日 10:00 前的定时检测会跳过自动签到。</p>
+            <p id="channelCodeBuddyScheduledCheckinHint" class="advanced-settings-inline-help" data-i18n="channels.codebuddy.scheduledCheckinHint" hidden>每日定时检测会为符合条件的个人 CodeBuddy / WorkBuddy 渠道自动签到。</p>
             <div id="channelReachabilityGroup" class="advanced-settings-scheduled-row" hidden>
               <label class="form-label channel-editor-checkbox-label">
                 <input type="checkbox" id="channelReachabilityEnabled" aria-describedby="channelReachabilityHelp">

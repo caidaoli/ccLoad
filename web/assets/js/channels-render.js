@@ -1084,8 +1084,23 @@ function buildCheckinSummaryHtml(text) {
   return text ? `<div class="ch-oauth-usage__credits-summary" role="status">${escapeChannelRefreshText(text)}</div>` : '';
 }
 
+function supportsManualCodeBuddyCheckin(channel) {
+  return channel?.auth_type === 'codebuddy_oauth' && !channel.codebuddy_enterprise;
+}
+
+function formatChannelProviderCheckin(profile, result) {
+  const view = typeof module !== 'undefined' && module.exports ? require('./provider-checkin.js') : window.ProviderCheckin;
+  return view.formatProviderCheckin(profile, result, window.t);
+}
+
+function buildOAuthCheckinFeedback(message, error) {
+  if (!message) return '';
+  const safe = escapeChannelRefreshText(message);
+  return `<div class="ch-oauth-usage__${error ? 'error' : 'notice'}" role="status" title="${safe}">${safe}</div>`;
+}
+
 /**
- * @brief 统一生成 Qoder、国内 CodeBuddy 与 Loomy 签到状态和操作入口。
+ * @brief 统一生成 Qoder、CodeBuddy 与 Loomy 签到状态和操作入口。
  * @param channel 包含认证类型及持久签到日的渠道快照。
  * @param state 本地请求状态及本次操作确认的签到日。
  * @return 返回签到区域 HTML；不支持签到的类型返回空字符串。
@@ -1093,33 +1108,33 @@ function buildCheckinSummaryHtml(text) {
  */
 function buildOAuthUsageCheckinHtml(channel, state = {}) {
   if (channel?.auth_type === 'qoder_oauth') {
+    const plan = state.data?.plan_type || channel.oauth_usage?.plan_type;
+    if (channel.qoder_international && plan?.toLowerCase() === 'free') return '';
     const loading = state.checkin_status === 'loading';
     const manual = buildQuotaActionButton('checkin-qoder', channel.id, 'checkin', window.t('channels.qoder.checkin'), { busy: loading, disabled: loading });
-    const message = state.checkin_status === 'error' ? state.checkin_error : state.checkin_message;
-    const notice = message ? `<div role="status">${escapeChannelRefreshText(message)}</div>` : '';
+    const message = state.checkin_status === 'error' ? state.checkin_error :
+      state.checkin_status === 'ready' ? formatChannelProviderCheckin('qoder', state.checkin_data) : '';
+    const notice = buildOAuthCheckinFeedback(message, state.checkin_status === 'error');
     const install = state.checkin_result === 'missing_component' ? `<button type="button" class="ch-oauth-usage__trigger channel-action-btn" data-action="install-qoder-umid" data-channel-id="${channel.id}">${escapeChannelRefreshText(window.t('channels.qoder.install'))}</button>` : '';
     return `${manual}${notice}${install}`;
   }
 
-  const isLoomy = channel?.auth_type === 'loomy_session';
-  if (!isLoomy && (channel?.auth_type !== 'codebuddy_oauth' || channel?.codebuddy_enterprise || channel?.codebuddy_international)) {
-    return '';
+  if (channel?.auth_type === 'codebuddy_oauth') {
+    if (!supportsManualCodeBuddyCheckin(channel)) return '';
+    const error = state.checkin_status === 'error' || state.checkin_result === 'failed';
+    const message = state.checkin_status === 'ready' ? formatChannelProviderCheckin('codebuddy', state.checkin_data) :
+      state.checkin_status === 'error' ? state.checkin_error : '';
+    return `${buildOAuthCheckinFeedback(message, error)}${buildOAuthCheckinButton('checkin-codebuddy', channel.id, state)}`;
   }
+
+  if (channel?.auth_type !== 'loomy_session') return '';
   const today = loomyBusinessDay();
-  // 持久状态不依赖余额是否可用；旧手动请求不能覆盖自动签到后读到的当日日期。
-  const checkedIn = isLoomy ? state.checkin_day === today || channel.loomy_last_checkin_day === today : undefined;
-  const status = isLoomy ? window.t(checkedIn ? 'channels.oauth.checkedIn' : 'channels.oauth.notCheckedIn') : '';
-  const notice = state.checkin_status === 'ready'
-    ? isLoomy
-      ? (state.checkin_day === today ? String(state.checkin_notice || '') : '')
-      : window.t(state.checkin_result === 'already_checked' ? 'channels.codebuddy.alreadyCheckedIn' : 'channels.codebuddy.checkinSuccess')
-    : '';
-  const error = state.checkin_status === 'error' ? String(state.checkin_error || '').trim() : '';
-  // 签到反馈放进统一入口，余额缺省、加载或报错时也能显示；已签到仍可补任务。
-  return `${buildCheckinSummaryHtml(status)}
-    ${notice ? `<div class="ch-oauth-usage__notice" role="status">${escapeChannelRefreshText(notice)}</div>` : ''}
-    ${error ? `<div class="ch-oauth-usage__error" role="status" title="${escapeChannelRefreshText(error)}">${escapeChannelRefreshText(error)}</div>` : ''}
-    ${buildOAuthCheckinButton(isLoomy ? 'checkin-loomy' : 'checkin-codebuddy', channel.id, state, checkedIn)}`;
+  const checkedIn = state.checkin_day === today || channel.loomy_last_checkin_day === today;
+  const status = window.t(checkedIn ? 'channels.oauth.checkedIn' : 'channels.oauth.notCheckedIn');
+  const error = state.checkin_status === 'error';
+  const message = error ? String(state.checkin_error || '').trim() :
+    state.checkin_status === 'ready' && state.checkin_day === today ? state.checkin_notice : '';
+  return `${buildCheckinSummaryHtml(status)}${buildOAuthCheckinFeedback(message, error)}${buildOAuthCheckinButton('checkin-loomy', channel.id, state, checkedIn)}`;
 }
 
 /**
@@ -1834,15 +1849,15 @@ function buildManagementAccountStatusHtml(channel) {
 
   // 额度与签到各自读取独立状态:一个 loading 或失败不会禁用另一个。
   const balanceState = typeof getManagementBalanceState === 'function' ? getManagementBalanceState(channel.id) : null;
-  const checkinState = typeof getManagementCheckinState === 'function' ? getManagementCheckinState(channel.id) : null;
   const supportsCheckin = (
     typeof managementSupportsCheckin === 'function' &&
     managementSupportsCheckin(profile)
   );
+  const checkinState = supportsCheckin && typeof getManagementCheckinState === 'function' ? getManagementCheckinState(channel.id) : null;
 
   // 本次签到结果优先;没有进行中的签到时回落到持久化的最近一次结果。
   const liveStatus = checkinState?.status === 'ready' ? String(checkinState.data?.status || '').trim() : '';
-  const savedStatus = String(account?.last_checkin_status || '').trim();
+  const savedStatus = supportsCheckin ? String(account.last_checkin_status || '').trim() : '';
   const checkinStatus = liveStatus || savedStatus;
   const statusText = formatManagementCheckinStatus(checkinStatus);
   const isCompletedCheckin = checkinStatus === 'success' || checkinStatus === 'already_checked';
@@ -2265,23 +2280,20 @@ function initChannelEventDelegation() {
         break;
       case 'checkin-qoder':
         checkInQoder(channelId).then(result => {
-          if (['claimed', 'already_claimed'].includes(result?.status) && window.showSuccess) window.showSuccess(window.t(`channels.qoder.${result.status}`));
+          if (['claimed', 'already_claimed'].includes(result?.status)) window.showSuccess?.(formatChannelProviderCheckin('qoder', result));
         }).catch(error => { if (window.showError) window.showError(error?.message || window.t('channels.qoder.checkinFailed')); });
         break;
       case 'install-qoder-umid':
         installQoderUMID().catch(error => { if (window.showError) window.showError(error?.message || window.t('channels.qoder.componentFailed')); });
         break;
       case 'checkin-codebuddy':
-        if (typeof checkInCodeBuddy === 'function') {
-          checkInCodeBuddy(channelId).then(result => {
-            const key = result?.status === 'already_checked'
-              ? 'channels.codebuddy.alreadyCheckedIn'
-              : 'channels.codebuddy.checkinSuccess';
-            if (window.showSuccess) window.showSuccess(window.t(key));
-          }).catch(error => {
-            if (window.showError) window.showError(error?.message || window.t('channels.codebuddy.checkinFailed'));
-          });
-        }
+        checkInCodeBuddy(channelId).then(result => {
+          const view = typeof module !== 'undefined' && module.exports ? require('./provider-checkin.js') : window.ProviderCheckin;
+          const message = view.formatProviderCheckin('codebuddy', result, window.t);
+          if (view.codeBuddyCheckinCompleted(result.status)) window.showSuccess?.(message);
+          else if (result.status === 'failed') window.showError?.(message);
+          else window.showWarning?.(message);
+        }).catch(error => window.showError?.(error?.response?.error || window.t('channels.codebuddy.checkinFailed')));
         break;
       case 'checkin-loomy':
         if (typeof checkInLoomy === 'function') {
@@ -2449,6 +2461,7 @@ if (typeof module !== 'undefined' && module.exports) {
     isOpenCodeChannel,
     channelAvatarType,
     channelShowsOAuthUsage,
+    supportsManualCodeBuddyCheckin,
     saveInlineChannelValue
   };
 }

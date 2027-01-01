@@ -162,7 +162,7 @@ test('Codex 额度重置保留操作绑定、禁用状态和错误转义', () =>
   }
 });
 
-test('CodeBuddy 额度工具栏提供独立的手动签到状态', () => {
+test('CodeBuddy personal editions offer manual check-in in the channel list', () => {
   const previousWindow = global.window;
   const previousGetUsageState = global.getOAuthUsageState;
   const previousReadOnly = global.isTokenChannelsReadOnly;
@@ -171,7 +171,7 @@ test('CodeBuddy 额度工具栏提供独立的手动签到状态', () => {
     data: { provider: 'codebuddy', windows: [], codebuddy_credits: { remain: 720 } },
     checkin_status: 'loading'
   };
-  global.window = { t: key => key };
+  global.window = { t: (key, params = {}) => [key, ...Object.values(params)].join(' ') };
   global.getOAuthUsageState = () => state;
   global.isTokenChannelsReadOnly = () => false;
   try {
@@ -180,7 +180,21 @@ test('CodeBuddy 额度工具栏提供独立的手动签到状态', () => {
     assert.match(html, /data-action="refresh-oauth-usage"[^>]*disabled/);
 
     html = buildOAuthUsageStatusHtml({ id: 73, auth_type: 'codebuddy_oauth', codebuddy_international: true });
-    assert.doesNotMatch(html, /data-action="checkin-codebuddy"/);
+    assert.match(html, /data-action="checkin-codebuddy"/);
+
+    html = buildOAuthUsageStatusHtml({ id: 73, auth_type: 'codebuddy_oauth', codebuddy_enterprise: true });
+    assert.doesNotMatch(html, /checkin/i);
+    assert.match(html, /data-action="refresh-oauth-usage"/);
+
+    state.checkin_status = 'ready';
+    state.checkin_data = { status: 'inactive', message: 'Campaign <closed>' };
+    html = buildOAuthUsageStatusHtml({ id: 73, auth_type: 'codebuddy_oauth', codebuddy_international: true });
+    assert.match(html, /checkinInactive · Campaign &lt;closed&gt;/);
+    assert.doesNotMatch(html, /checkinSuccess|<closed>/);
+
+    state.checkin_data = { status: 'success', reward: 0, streak: 3, message: 'Balance refresh unavailable' };
+    html = buildOAuthUsageStatusHtml({ id: 73, auth_type: 'codebuddy_oauth', codebuddy_international: true });
+    assert.match(html, /checkinSuccess · channels\.management\.reward 0 · channels\.codebuddy\.checkinStreak 3 · Balance refresh unavailable/);
   } finally {
     global.window = previousWindow;
     global.getOAuthUsageState = previousGetUsageState;
@@ -370,10 +384,10 @@ test('管理账户只对已配置凭据的 API Key 渠道渲染动作，签到�
     const standard = buildManagementAccountStatusHtml({
       id: 5,
       auth_type: 'api_key',
-      management_account: { profile: 'sub2api', credential_configured: true }
+      management_account: { profile: 'sub2api', credential_configured: true, last_checkin_status: 'unsupported' }
     });
     assert.match(standard, /data-action="refresh-management-balance"/);
-    assert.doesNotMatch(standard, /data-action="run-management-checkin"/);
+    assert.doesNotMatch(standard, /checkin|unsupported/i);
   } finally {
     restore();
   }
@@ -953,6 +967,11 @@ test('Qoder quota keeps accessible progress and escapes plan and bucket data', (
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
     assert.doesNotMatch(html, /<img|<script/);
+    global.getOAuthUsageState = () => ({ status: 'ready', data: { provider: 'qoder', plan_type: 'Free' }, checkin_result: 'missing_component' });
+    const free = buildOAuthUsageStatusHtml({ ...channel, qoder_international: true });
+    assert.doesNotMatch(free, /checkin-qoder|install-qoder-umid/);
+    assert.match(free, /refresh-oauth-usage/);
+    assert.match(buildOAuthUsageStatusHtml(channel), /checkin-qoder/);
     global.isTokenChannelsReadOnly = () => true;
     assert.equal(buildOAuthUsageStatusHtml(channel), '');
   } finally { global.window = previousWindow; global.getOAuthUsageState = previousUsage; global.isTokenChannelsReadOnly = previousReadOnly; }

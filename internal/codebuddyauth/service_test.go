@@ -141,6 +141,10 @@ func TestFetchModelsUsesCLIAgent(t *testing.T) {
 	}
 }
 
+/**
+ * @brief Verify a personal check-in succeeds and its subsequent balance remains on the billing endpoint.
+ * @param t Test context.
+ */
 func TestBillingCheckinAndUserResource(t *testing.T) {
 	t.Parallel()
 	var checkins atomic.Int32
@@ -177,8 +181,8 @@ func TestBillingCheckinAndUserResource(t *testing.T) {
 	service.BaseURL = upstream.URL
 	service.Now = func() time.Time { return time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC) }
 	credential := &Credential{AccessToken: "access", RefreshToken: "refresh", UID: "uid", Domain: "team"}
-	if err := service.DailyCheckin(context.Background(), credential); err != nil {
-		t.Fatalf("DailyCheckin: %v", err)
+	if result, err := service.DailyCheckin(context.Background(), credential); err != nil || result.Status != "success" {
+		t.Fatalf("DailyCheckin: %+v, %v", result, err)
 	}
 	usage, err := service.UserResource(context.Background(), credential)
 	if err != nil {
@@ -362,33 +366,6 @@ func TestEnterpriseUserResource(t *testing.T) {
 	}
 }
 
-func TestEnterpriseDailyCheckinIsSkipped(t *testing.T) {
-	t.Parallel()
-	service := NewService(nil)
-	if err := service.DailyCheckin(context.Background(), &Credential{AccessToken: "access", EnterpriseID: "enterprise"}); err != nil {
-		t.Fatalf("enterprise DailyCheckin() = %v", err)
-	}
-}
-
-func TestInternationalDailyCheckinIsUnsupportedWithoutUpstreamRequest(t *testing.T) {
-	t.Parallel()
-	var requests atomic.Int32
-	service := NewService(&http.Client{Transport: codeBuddyRoundTripper(func(*http.Request) (*http.Response, error) {
-		requests.Add(1)
-		return nil, errors.New("unexpected international check-in request")
-	})})
-	err := service.DailyCheckin(context.Background(), &Credential{
-		AccessToken: "access",
-		BaseURL:     InternationalBaseURL,
-	})
-	if !errors.Is(err, ErrDailyCheckinUnsupported) {
-		t.Fatalf("international DailyCheckin() = %v, want ErrDailyCheckinUnsupported", err)
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("international check-in requests=%d, want 0", requests.Load())
-	}
-}
-
 func TestInternationalOAuthUsesInternationalEndpoint(t *testing.T) {
 	t.Parallel()
 	var requests []string
@@ -440,78 +417,10 @@ func TestInternationalOAuthUsesInternationalEndpoint(t *testing.T) {
 	}
 }
 
-func TestBillingHTTPErrorRetainsBusinessCode(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = fmt.Fprint(w, `{"code":10001,"msg":"今日已签到"}`)
-	}))
-	defer server.Close()
-	service := NewService(server.Client())
-	service.BaseURL = server.URL
-	err := service.DailyCheckin(context.Background(), &Credential{AccessToken: "access"})
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != 10001 {
-		t.Fatalf("error=%v, want business code 10001", err)
-	}
-}
-
-// The daily check-in endpoint reports every non-success outcome as business
-// code 10001, so only the message separates the idempotent replay from real
-// failures. Messages below are the live upstream wordings observed on
-// 2026-09-12 for the domestic personal, international, and enterprise editions.
-func TestDailyCheckinOutcomeClassification(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		code int
-		msg  string
-		want bool
-	}{
-		{name: "domestic already checked in today", code: 10001, msg: "今天已签到，请明天再来", want: true},
-		{name: "domestic already checked in (legacy wording)", code: 10001, msg: "今日已签到", want: true},
-		{name: "international campaign closed", code: 10001, msg: "签到活动未开启或已过期", want: false},
-		{name: "enterprise unsupported", code: 10001, msg: "企业账号不支持该操作", want: false},
-		{name: "unrelated business code", code: 14001, msg: "今天已签到，请明天再来", want: false},
-		{name: "code without message", code: 10001, msg: "", want: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			body, err := json.Marshal(map[string]any{"code": tc.code, "msg": tc.msg})
-			if err != nil {
-				t.Fatalf("marshal response: %v", err)
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write(body)
-			}))
-			defer server.Close()
-			service := NewService(server.Client())
-			service.BaseURL = server.URL
-
-			checkinErr := service.DailyCheckin(context.Background(), &Credential{AccessToken: "access"})
-			if checkinErr == nil {
-				t.Fatal("upstream rejection returned no error")
-			}
-			if got := IsAlreadyCheckedIn(checkinErr); got != tc.want {
-				t.Fatalf("IsAlreadyCheckedIn(%v)=%v, want %v", checkinErr, got, tc.want)
-			}
-		})
-	}
-}
-
-// A transport-level failure must never be mistaken for the idempotent replay.
-func TestIsAlreadyCheckedInRejectsNonAPIErrors(t *testing.T) {
-	t.Parallel()
-	for _, err := range []error{nil, errors.New("今天已签到，请明天再来")} {
-		if IsAlreadyCheckedIn(err) {
-			t.Fatalf("IsAlreadyCheckedIn(%v)=true, want false", err)
-		}
-	}
-}
-
-// This new provider package has no existing test file; exercise its public
-// authentication and persistence contracts through a simulated control plane.
+/**
+ * @brief Verify isolated login sessions and preservation of account state across token rotation and storage.
+ * @param t Test context.
+ */
 func TestLoginRefreshAndCredentialRoundTrip(t *testing.T) {
 	t.Parallel()
 	var states atomic.Int32
@@ -578,12 +487,17 @@ func TestLoginRefreshAndCredentialRoundTrip(t *testing.T) {
 		if c.UID != "u1" || c.EnterpriseID != "e1" || c.ExpiresAt != 4600 {
 			t.Fatalf("unexpected credential: %+v", c)
 		}
+		c.CheckinDay = "2026-09-11"
+		c.PendingClaimDay = "2026-09-12"
 		fresh, err := s.Refresh(context.Background(), c)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if fresh.AccessToken != "new-access" || fresh.RefreshToken != "rotated" || fresh.Domain != "team" || fresh.UID != "u1" {
 			t.Fatal("refresh lost fields")
+		}
+		if fresh.CheckinDay != c.CheckinDay || fresh.PendingClaimDay != c.PendingClaimDay {
+			t.Fatal("refresh lost check-in metadata")
 		}
 		if fresh.ExpiresAt != 8200 {
 			t.Fatalf("refreshed expiry = %d, want 8200", fresh.ExpiresAt)

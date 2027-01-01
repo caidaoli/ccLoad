@@ -25,6 +25,7 @@ const {
   refreshOAuthUsage,
   refreshOAuthUsageBatch,
   checkInCodeBuddy,
+  batchCheckInSelectedCodeBuddy,
   resetActiveChannelUsageAutoRefreshState,
   resetCodexQuota,
   batchRefreshSelectedOAuthUsage,
@@ -402,12 +403,7 @@ test('manual CodeBuddy check-in uses the saved channel and publishes refreshed c
       };
     }, { reload: false });
     assert.equal(result.status, 'already_checked');
-    assert.deepEqual(getOAuthUsageState(73), {
-      status: 'ready',
-      data: result.usage,
-      checkin_status: 'ready',
-      checkin_result: 'already_checked'
-    });
+    assert.deepEqual(getOAuthUsageState(73).data, result.usage);
     await assert.rejects(
       () => checkInCodeBuddy(0, async () => assert.fail('unexpected request')),
       /saved CodeBuddy channel/
@@ -415,6 +411,52 @@ test('manual CodeBuddy check-in uses the saved channel and publishes refreshed c
   } finally {
     global.window = previousWindow;
   }
+});
+
+test('CodeBuddy batch checks both personal editions and does not count inactive, unknown or ineligible results as successes', async t => {
+  const { supportsManualCodeBuddyCheckin } = require('./channels-render.js');
+  const fixtures = [
+    { id: 540, auth_type: 'codebuddy_oauth', oauth_usage: { windows: [], codebuddy_credits: { remain: 12 } } },
+    { id: 541, auth_type: 'codebuddy_oauth', codebuddy_international: true },
+    { id: 542, auth_type: 'codebuddy_oauth', codebuddy_international: true },
+    { id: 543, auth_type: 'codebuddy_oauth', codebuddy_international: true },
+    { id: 544, auth_type: 'codebuddy_oauth' },
+    { id: 545, auth_type: 'codebuddy_oauth', codebuddy_enterprise: true },
+    { id: 546, auth_type: 'qoder_oauth' },
+    { id: 547, auth_type: 'codebuddy_oauth' }
+  ];
+  const notices = [];
+  const globals = {
+    channels: fixtures,
+    document: { getElementById: () => ({ disabled: false }) },
+    isTokenChannelsReadOnly: () => false,
+    getSelectedChannelIDs: () => fixtures.map(channel => channel.id),
+    setBatchChannelOperationBusy() {},
+    supportsManualCodeBuddyCheckin,
+    window: { t: (_key, data) => data, showWarning: data => notices.push(['warning', data]), showSuccess: data => notices.push(['success', data]) }
+  };
+  const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(global, key)]));
+  Object.assign(global, globals);
+  t.after(() => {
+    for (const [key, descriptor] of Object.entries(previous)) {
+      if (descriptor) Object.defineProperty(global, key, descriptor);
+      else delete global[key];
+    }
+  });
+  const calls = [];
+  const result = await batchCheckInSelectedCodeBuddy(async (url) => {
+    const id = Number(url.split('/')[3]);
+    calls.push(id);
+    const status = ({ 540: 'inactive', 541: 'success', 542: 'already_checked', 543: 'unknown', 544: 'ineligible' })[id];
+    if (!status) throw Object.assign(new Error('internal detail'), { response: { error: 'Try again later' } });
+    return { status, message: id === 540 ? 'Campaign has ended' : undefined };
+  });
+  assert.deepEqual(calls, [540, 541, 542, 543, 544, 547]);
+  assert.deepEqual(result, { succeeded: 1, alreadyChecked: 1, notCompleted: 4, skipped: 2 });
+  assert.deepEqual(notices, [['warning', result]]);
+  assert.equal(getOAuthUsageState(540).data, fixtures[0].oauth_usage, 'a failed claim does not clear existing credits');
+  assert.equal(getOAuthUsageState(540).checkin_data.message, 'Campaign has ended');
+  assert.equal(getOAuthUsageState(547).checkin_error, 'Try again later');
 });
 
 test('CodeBuddy CLI file authorization preserves the session and uses the dedicated endpoint', async () => {
@@ -3268,12 +3310,12 @@ test('Qoder unavailable check-in preserves quota and never becomes a claimed sta
       const result = await checkInQoder(9182, async (url, options) => {
         assert.equal(url, '/admin/channels/9182/qoder-checkin');
         assert.equal(options.method, 'POST');
-        return { status };
+        return { status, message: status === 'unavailable' ? 'No active campaign' : undefined };
       });
       assert.equal(result.status, status);
       const state = getOAuthUsageState(9182);
       assert.equal(state.checkin_result, status);
-      assert.equal(state.checkin_message, `channels.qoder.${status}`);
+      if (status === 'unavailable') assert.equal(state.checkin_data.message, 'No active campaign');
       assert.deepEqual(state.data, usage);
     }
     await assert.rejects(checkInQoder(9182, async () => ({ status: 'success' })), /checkinFailed/);

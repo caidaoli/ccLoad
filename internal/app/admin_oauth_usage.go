@@ -211,7 +211,8 @@ type oauthUsageWindow struct {
  * @details 保留原生积分与未知值，不将积分解释为 token。
  */
 type oauthUsageSummary struct {
-	zaiIdentity [32]byte ///< 实际 ZAI 采样身份，仅供回写校验，不持久化。
+	zaiIdentity       [32]byte ///< 实际 ZAI 采样身份，仅供回写校验，不持久化。
+	codeBuddyIdentity string   ///< 采样时的 CodeBuddy 账号标识，仅用于 CAS 身份核对。
 	// 请求元数据来自实际使用的凭证，不持久化，也不暴露给客户端。
 	codexAccountID   string
 	codexRequestedAt time.Time
@@ -1766,6 +1767,9 @@ func (s *Server) persistOAuthUsage(
 				return nil, errors.New("ZCode credential changed while persisting usage")
 			}
 		}
+		if cfg.UsesCodeBuddyOAuth() && summary.codeBuddyIdentity != "" && summary.codeBuddyIdentity != state.accountID {
+			return nil, errors.New("CodeBuddy account changed while persisting usage")
+		}
 		if cfg.UsesLoomySession() {
 			original, parseErr := loomyauth.ParseCredential([]byte(cfg.OAuthCredential))
 			if parseErr != nil || original.UserID != state.accountID {
@@ -2186,6 +2190,27 @@ func (s *Server) oauthUsageSummary(ctx context.Context, cfg *model.Config) (*oau
 	}
 }
 
+/**
+ * @brief 按实际计费凭据的站点、企业和用户区分不同账号；无 UID 时绑定当前访问令牌摘要。
+ * @param credential 已规范化的计费凭据。
+ * @return 不含令牌原文的内部身份键。
+ */
+func codeBuddyBillingIdentity(credential *codebuddyauth.Credential) string {
+	user := credential.UID
+	if user == "" {
+		user = "\x00" + model.HashToken(credential.AccessToken)
+	}
+	return codebuddyauth.ChatHost(credential) + "\x00" + credential.EnterpriseID + "\x00" + user
+}
+
+/**
+ * @brief 读取当前 CodeBuddy 余额，并将回写绑定到实际采样账号。
+ * @param ctx 余额查询上下文。
+ * @param service 使用渠道代理的服务。
+ * @param credential 当前个人或企业凭证。
+ * @return 余额及仅供并发写入校验的身份；失败时为 nil。
+ * @return 服务不可用或上游查询失败时返回错误。
+ */
 func requestCodeBuddyUsage(
 	ctx context.Context,
 	service *codebuddyauth.Service,
@@ -2199,9 +2224,10 @@ func requestCodeBuddyUsage(
 		return nil, fmt.Errorf("usage: CodeBuddy resource request failed: %w", err)
 	}
 	return &oauthUsageSummary{
-		Provider:         codebuddyauth.ChannelType,
-		Windows:          []oauthUsageWindow{},
-		CodeBuddyCredits: usage,
+		Provider:          codebuddyauth.ChannelType,
+		codeBuddyIdentity: codeBuddyBillingIdentity(credential),
+		Windows:           []oauthUsageWindow{},
+		CodeBuddyCredits:  usage,
 	}, nil
 }
 

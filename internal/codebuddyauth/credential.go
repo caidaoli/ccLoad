@@ -26,11 +26,10 @@ const (
 	LoginTTL    = 5 * time.Minute
 )
 
-// ErrDailyCheckinUnsupported indicates that the selected public edition does
-// not expose the domestic daily check-in operation.
-var ErrDailyCheckinUnsupported = errors.New("CodeBuddy international edition does not support daily check-in")
-
-// Credential is the canonical storage format. Import also accepts workbuddy.json.
+/**
+ * @brief Canonical storage format for the CodeBuddy OAuth credential and private account state.
+ * @details Also populated from WorkBuddy exports; local check-in state is not supplied by OAuth.
+ */
 type Credential struct {
 	Type         string `json:"type"`
 	AccessToken  string `json:"access_token"`
@@ -45,7 +44,9 @@ type Credential struct {
 	BaseURL string `json:"base_url,omitempty"`
 	// OAuthUsage stores the last billing snapshot. It is intentionally kept in
 	// the private credential envelope and exposed only through safe metadata.
-	OAuthUsage string `json:"oauth_usage,omitempty"`
+	OAuthUsage      string `json:"oauth_usage,omitempty"`
+	CheckinDay      string `json:"checkin_day,omitempty"`       ///< 北京时间已确认签到的日期。
+	PendingClaimDay string `json:"pending_claim_day,omitempty"` ///< Provider billing day (YYYY-MM-DD, UTC+8) of an unconfirmed international claim.
 }
 
 // CompletionsURLForBaseURL returns the OpenAI-compatible endpoint for an edition.
@@ -125,12 +126,6 @@ func internationalProductSite(endpoint string) bool {
 // ChatBaseURL is the https origin for ChatHost.
 func ChatBaseURL(c *Credential) string {
 	return "https://" + ChatHost(c)
-}
-
-// SupportsDailyCheckin reports whether the credential's edition supports the
-// CodeBuddy daily check-in operation.
-func (c *Credential) SupportsDailyCheckin() bool {
-	return !c.IsInternational()
 }
 
 // ParseCredential accepts canonical credentials and workbuddy.json exports.

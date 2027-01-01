@@ -846,7 +846,7 @@ async function editChannel(id, { copy = false } = {}) {
   if (availableTimeEnd) availableTimeEnd.value = channel.available_time_end || '';
 
   resetChannelFormDirty();
-  showChannelEditorDrawer();
+  showChannelEditorDrawer(copy ? null : channel);
   scheduleChannelEditorTableSizingSync();
 }
 
@@ -855,14 +855,22 @@ let channelEditorSession = 0;
 // 加载阶段独立计数，读取失败不会使当前显示的表单会话失效。
 let channelEditorLoadVersion = 0;
 
-// 抽屉打开时高级分区进入草稿态，导航回到第一个分区。
-function showChannelEditorDrawer() {
+/**
+ * @brief 打开渠道编辑器，初始化高级设置草稿和定时签到提示。
+ * @param channel 正在编辑的渠道快照，新建或复制时为 null。
+ */
+function showChannelEditorDrawer(channel = null) {
   channelEditorSession++;
   setChannelSavePending(false);
+  const qoderHint = document.getElementById('channelQoderScheduledCheckinHint');
+  if (qoderHint) qoderHint.hidden = channel?.auth_type !== 'qoder_oauth';
+  const codeBuddyHint = document.getElementById('channelCodeBuddyScheduledCheckinHint');
+  if (codeBuddyHint) codeBuddyHint.hidden = !(channel?.auth_type === 'codebuddy_oauth' && !channel.codebuddy_enterprise && channel.id);
   invokeChannelEditorAction('beginAdvancedSettingsDraft');
   document.getElementById('channelModal').classList.add('show');
   const main = document.getElementById('channelEditorMain');
   if (!main) return;
+  delete main.dataset.navScrollTop;
   main.scrollTop = 0;
   bindChannelEditorScrollSpy(main);
   setActiveChannelEditorNav('basic');
@@ -890,6 +898,8 @@ function revealChannelEditorSection(sectionName) {
   const section = main?.querySelector(`[data-editor-section="${sectionName}"]`);
   if (!section || section.hidden) return;
   section.scrollIntoView({ block: 'start' });
+  // 底部的短分区无法滚到顶端；在用户继续滚动前保留点击的导航项。
+  main.dataset.navScrollTop = String(main.scrollTop);
   setActiveChannelEditorNav(sectionName);
 }
 
@@ -902,6 +912,8 @@ function bindChannelEditorScrollSpy(main) {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
+      if (main.dataset.navScrollTop === String(main.scrollTop)) return;
+      delete main.dataset.navScrollTop;
       const sections = channelEditorSections(main);
       if (sections.length === 0) return;
       const atBottom = main.scrollTop + main.clientHeight >= main.scrollHeight - 2;
@@ -1666,6 +1678,12 @@ function updateBatchChannelSelectionUI() {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = selectedCount === 0 || batchBusy || btn.getAttribute?.('aria-busy') === 'true';
   });
+
+  const checkin = document.getElementById('batchCheckInCodeBuddyBtn');
+  if (checkin) {
+    checkin.hidden = !channels.some(channel => supportsManualCodeBuddyCheckin(channel) && selectedChannelIds.has(normalizeSelectedChannelID(channel.id)));
+    checkin.disabled = checkin.hidden || batchBusy;
+  }
 
   const protocolMode = document.getElementById('batchProtocolTransformMode');
   if (protocolMode) protocolMode.disabled = selectedCount === 0 || batchBusy;

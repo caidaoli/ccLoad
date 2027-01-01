@@ -11,6 +11,7 @@ import (
 
 	"ccLoad/internal/codebuddyauth"
 	"ccLoad/internal/model"
+	"ccLoad/internal/qoderauth"
 )
 
 const (
@@ -20,9 +21,9 @@ const (
 )
 
 /**
- * @brief 在服务生命周期内定期调度管理账户及 CodeBuddy 签到。
+ * @brief 按管理账户计划调度每日签到。
  * @param initial 启动补偿用的只读渠道快照，后续扫描重新读取存储。
- * @note 启动时补偿扫描，此后每分钟扫描，服务取消时退出并释放等待组；CodeBuddy 仅在固定时段切换时触发。
+ * @note 仅管理账户启动立即补偿；Qoder、CodeBuddy 等 OAuth 签到随每日定时检测执行，不在这里触发。
  */
 func (s *Server) managementCheckinLoop(initial []*model.Config) {
 	defer s.wg.Done()
@@ -31,13 +32,6 @@ func (s *Server) managementCheckinLoop(initial []*model.Config) {
 	if err := s.runManagementCheckins(ctx, initial, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("[WARN] 管理账户每日签到补偿扫描失败: %v", err)
 	}
-	// Domestic CodeBuddy OAuth accounts use the provider's fixed 09:00/21:00
-	// local check-in windows. Initialize the current slot without replaying it
-	// on every server restart; the next slot transition performs the check-in.
-	codeBuddySlot := codeBuddyCheckinSlot(time.Now())
-	// Qoder check-in is always on; its catch-up runs on the first tick rather
-	// than during boot, so startup never races channel setup.
-	qoderLastScan := time.Now().Add(-15 * time.Minute)
 
 	ticker := time.NewTicker(channelManagementScheduleInterval)
 	defer ticker.Stop()
@@ -48,39 +42,139 @@ func (s *Server) managementCheckinLoop(initial []*model.Config) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			if now.Sub(qoderLastScan) >= 15*time.Minute {
-				s.runDueQoderCheckins(ctx)
-				qoderLastScan = now
-			}
 			if err := s.runDueManagementCheckins(ctx, now); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("[WARN] 管理账户每日签到扫描失败: %v", err)
-			}
-			if slot := codeBuddyCheckinSlot(now); slot != "" && slot != codeBuddySlot {
-				s.runDueCodeBuddyCheckins(ctx)
-				codeBuddySlot = slot
 			}
 		}
 	}
 }
 
 /**
- * @brief 扫描可签到的国内 CodeBuddy 渠道并通过公共工作队列执行。
- * @param ctx 本次操作的取消与截止时间上下文。
- * @note 由固定时段调度器调用；会产生上游签到和审计记录，扫描失败仅记录日志。
+ * @brief 在每日定时检测到期时为支持签到的 OAuth 渠道自动签到。
+ * @param ctx 定时检测上下文，取消时停止后续上游请求。
+ * @param cfg 本轮到期的渠道配置快照。
+ * @param now 当前时间，按北京时间判断窗口与签到日。
+ * @note 重读最新凭据，跳过扫描后已手动签到或已关闭定时检测的渠道。
  */
-func (s *Server) runDueCodeBuddyCheckins(ctx context.Context) {
-	configs, err := s.store.ListConfigs(ctx)
-	if err != nil {
-		log.Printf("[WARN] CodeBuddy 签到扫描失败: %v", err)
+func (s *Server) runScheduledProviderCheckin(ctx context.Context, cfg *model.Config, now time.Time) {
+	if !cfg.UsesQoderOAuth() && !cfg.UsesCodeBuddyOAuth() {
 		return
 	}
-	targets := make([]*model.Config, 0, len(configs))
-	for _, cfg := range configs {
-		if cfg != nil && cfg.Enabled && cfg.UsesCodeBuddyOAuth() && !isInternationalCodeBuddyConfig(cfg) {
-			targets = append(targets, cfg)
+	current, err := s.store.GetConfig(ctx, cfg.ID)
+	if err != nil || !current.Enabled || !current.ScheduledCheckEnabled {
+		return
+	}
+	switch {
+	case current.UsesQoderOAuth():
+		s.runScheduledQoderCheckin(ctx, current, now)
+	case current.UsesCodeBuddyOAuth():
+		s.runScheduledCodeBuddyCheckin(ctx, current, now)
+	}
+}
+
+/**
+ * @brief 在北京时间 10:00 窗口开启后尝试一次 Qoder 签到。
+ * @param ctx 任务上下文。
+ * @param cfg Qoder 渠道配置快照。
+ * @param now 当前时间。
+ */
+func (s *Server) runScheduledQoderCheckin(ctx context.Context, cfg *model.Config, now time.Time) {
+	if now.In(providerCheckinLocation).Hour() < 10 {
+		return
+	}
+	cred, err := qoderauth.ParseCredential([]byte(cfg.OAuthCredential))
+	if err != nil || qoderCheckinUnsupported(cred) {
+		return
+	}
+	window := qoderauth.CheckinWindow(now).Unix()
+	if cred.LastCheckinAt >= window || cred.UnavailableWindow == window {
+		return
+	}
+	if _, err := s.checkInQoder(ctx, cfg); err != nil && ctx.Err() == nil {
+		log.Printf("[WARN] Qoder 签到失败 channel=%d: %s", cfg.ID, qoderCheckinFailure(err))
+	}
+}
+
+/**
+ * @brief 查询 CodeBuddy 当前签到资格，仅在明确可领取时提交签到；未开启或结果不明时留待下次定时检测再查。
+ * @param ctx 任务上下文，取消时中止查询与领取。
+ * @param cfg 渠道配置快照；仅个人版参与。
+ * @param now 当前时间，按北京时间日期判断当日是否已确认签到。
+ * @note 只有确认已签到或领取成功才写入 CheckinDay，不重复提交已完成的领取，也不把活动未开启当作已签到。
+ */
+func (s *Server) runScheduledCodeBuddyCheckin(ctx context.Context, cfg *model.Config, now time.Time) {
+	identity := codeBuddyCheckinCredential(cfg)
+	day := now.In(providerCheckinLocation).Format(time.DateOnly)
+	if identity == nil || identity.CheckinDay >= day {
+		return
+	}
+	status, cred, err := s.queryScheduledCodeBuddyStatus(ctx, cfg, day)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[WARN] CodeBuddy 签到状态查询失败 channel=%d: %s", cfg.ID, codeBuddyFailure(err))
+		}
+		return
+	}
+	switch status.Status {
+	case "already_checked":
+		if err := s.markCodeBuddyCheckinDay(ctx, cfg.ID, cred, day); err != nil && ctx.Err() == nil {
+			log.Printf("[WARN] CodeBuddy 签到日期保存失败 channel=%d: %v", cfg.ID, err)
+		}
+	case "available":
+		_, checkinErr := s.checkInCodeBuddy(ctx, cfg, day)
+		if checkinErr != nil && ctx.Err() == nil {
+			log.Printf("[WARN] CodeBuddy 签到失败 channel=%d: %s", cfg.ID, codeBuddyFailure(checkinErr))
 		}
 	}
-	s.runChannelCheckinJobs(ctx, targets, s.runCodeBuddyCheckin)
+}
+
+/**
+ * @brief 带超时查询一次 CodeBuddy 签到资格，凭据被上游拒绝时强制刷新后重查一次。
+ * @param ctx 父上下文。
+ * @param cfg 渠道配置快照。
+ * @param day 北京时间签到日，用于国际版待确认状态核对。
+ * @return 只读签到状态。
+ * @return 本次查询使用的凭据，获取失败时为 nil。
+ * @return 凭据不可用或上游查询失败时返回错误。
+ */
+func (s *Server) queryScheduledCodeBuddyStatus(ctx context.Context, cfg *model.Config, day string) (codebuddyauth.CheckinResult, *codebuddyauth.Credential, error) {
+	ctx, cancel := context.WithTimeout(ctx, codeBuddyCheckinTimeout)
+	defer cancel()
+	service := *s.codeBuddyService
+	service.Client = s.getClientForChannel(cfg)
+	cred, err := s.codeBuddyCredentials.credential(ctx, cfg, false, "")
+	if err != nil {
+		return codebuddyauth.CheckinResult{}, nil, err
+	}
+	status, err := codeBuddyCheckinStatus(ctx, &service, cred, day)
+	var api *codebuddyauth.APIError
+	if err != nil && errors.As(err, &api) && (api.Status == http.StatusUnauthorized || api.Code == 12153) {
+		if refreshed, refreshErr := s.codeBuddyCredentials.credential(ctx, cfg, true, cred.AccessToken); refreshErr == nil {
+			cred = refreshed
+			status, err = codeBuddyCheckinStatus(ctx, &service, cred, day)
+		}
+	}
+	return status, cred, err
+}
+
+/**
+ * @brief 将已确认完成的当日签到状态原子写入渠道最新凭据。
+ * @param ctx 写入上下文。
+ * @param id 渠道 ID。
+ * @param identity 查询或领取时使用的账号。
+ * @param day 已确认的北京时间日期。
+ * @return 账号已更换或签到记录保存失败时返回错误。
+ * @note 基于最新凭据做 CAS，避免签到过程中令牌轮换导致误拒；账号已更换时放弃写入。
+ */
+func (s *Server) markCodeBuddyCheckinDay(ctx context.Context, id int64, identity *codebuddyauth.Credential, day string) error {
+	_, err := s.updateCodeBuddySchedule(ctx, id, identity, func(latest *codebuddyauth.Credential) bool {
+		if latest.CheckinDay >= day {
+			return false
+		}
+		latest.CheckinDay = day
+		return true
+	})
+	return err
 }
 
 /**
@@ -121,76 +215,91 @@ func (s *Server) runChannelCheckinJobs(ctx context.Context, targets []*model.Con
 	wg.Wait()
 }
 
+/**
+ * @brief 签到回执与独立查询的余额，后者失败不覆盖已确认的领取结果。
+ */
 type codeBuddyCheckinResult struct {
-	Status string             `json:"status"`
-	Usage  *oauthUsageSummary `json:"usage"`
+	codebuddyauth.CheckinResult
+	Usage *oauthUsageSummary `json:"usage,omitempty"` ///< 成功刷新的余额快照。
 }
 
-func (s *Server) checkInCodeBuddy(ctx context.Context, cfg *model.Config) (*codeBuddyCheckinResult, error) {
+/**
+ * @brief 限制签到错误的公开内容，禁止回显上游消息和认证材料。
+ * @param err 认证、计费或存储错误。
+ * @return 可写入管理接口和审计日志的原因。
+ */
+func codeBuddyFailure(err error) string {
+	var api *codebuddyauth.APIError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "CodeBuddy 请求超时"
+	case errors.Is(err, codebuddyauth.ErrCannotRefresh):
+		return "CodeBuddy 需要重新授权"
+	case errors.As(err, &api):
+		return fmt.Sprintf("CodeBuddy 请求被拒绝（HTTP %d，业务码 %d）", api.Status, api.Code)
+	case errors.Is(err, errOAuthUsagePersistFailed):
+		return "保存 CodeBuddy 签到状态失败，请刷新后重试"
+	default:
+		return "CodeBuddy 请求失败，请检查账号授权和上游连接"
+	}
+}
+
+/**
+ * @brief 手动与自动签到共用领取、余额刷新和审计路径。
+ * @param ctx 控制上游请求和审计写入的上下文。
+ * @param cfg 渠道快照。
+ * @param day 发起签到时的北京时间日期。
+ * @return 签到结果；凭据不可用时为 nil。
+ * @return 认证失败、上游拒绝或记账失败时返回错误。
+ * @note 只有明确的认证拒绝才刷新重试；结果不确定时只回查，不重复提交。
+ */
+func (s *Server) checkInCodeBuddy(ctx context.Context, cfg *model.Config, day string) (result *codeBuddyCheckinResult, err error) {
 	if cfg == nil || !cfg.UsesCodeBuddyOAuth() {
 		return nil, errOAuthUsageUnsupported
 	}
+	defer func() {
+		if auditErr := s.addCodeBuddyCheckinAuditLog(ctx, cfg, result, err); auditErr != nil && ctx.Err() == nil {
+			log.Printf("[WARN] CodeBuddy 签到审计日志写入失败（channel=%d）: %v", cfg.ID, auditErr)
+		}
+	}()
 	operationCtx, cancel := context.WithTimeout(ctx, codeBuddyCheckinTimeout)
 	defer cancel()
 	cred, err := s.codeBuddyCredentials.credential(operationCtx, cfg, false, "")
 	if err != nil {
 		return nil, err
 	}
-	if !cred.SupportsDailyCheckin() {
-		return nil, errOAuthUsageUnsupported
-	}
 	service := *s.codeBuddyService
 	service.Client = s.getClientForChannel(cfg)
-	checkinErr := service.DailyCheckin(operationCtx, cred)
-	status := "success"
-	if codebuddyauth.IsAlreadyCheckedIn(checkinErr) {
-		status = "already_checked"
-	}
-	summary, err := requestCodeBuddyUsage(operationCtx, &service, cred)
-	if err != nil {
-		if checkinErr != nil && status != "already_checked" {
-			return nil, errors.Join(fmt.Errorf("CodeBuddy check-in failed: %w", checkinErr), err)
+	claim, checkinErr := s.claimCodeBuddy(operationCtx, cfg, &service, cred)
+	var api *codebuddyauth.APIError
+	if claim.Status != "unknown" && errors.As(checkinErr, &api) && (api.Status == http.StatusUnauthorized || api.Code == 12153) {
+		cred, err = s.codeBuddyCredentials.credential(operationCtx, cfg, true, cred.AccessToken)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
+		claim, checkinErr = s.claimCodeBuddy(operationCtx, cfg, &service, cred)
 	}
-	requestedAt := time.Now().UTC()
-	sampledAt := requestedAt
-	summary, err = s.persistOAuthUsage(operationCtx, cfg, summary, requestedAt, sampledAt)
-	if err != nil {
-		return nil, errOAuthUsagePersistFailed
+	result = &codeBuddyCheckinResult{CheckinResult: claim}
+	if cred.CheckinDay < day && (claim.Status == "success" || claim.Status == "already_checked") {
+		if saveErr := s.markCodeBuddyCheckinDay(operationCtx, cfg.ID, cred, day); saveErr != nil {
+			result.Message = "签到结果已确认，但未能保存当日签到状态"
+		}
 	}
-	result := &codeBuddyCheckinResult{Status: status, Usage: summary}
-	if checkinErr != nil && status != "already_checked" {
-		return result, fmt.Errorf("CodeBuddy check-in failed: %w", checkinErr)
+	requestedAt := time.Now()
+	summary, usageErr := requestCodeBuddyUsage(operationCtx, &service, cred)
+	if usageErr == nil {
+		result.Usage, usageErr = s.persistOAuthUsage(operationCtx, cfg, summary, requestedAt, time.Now())
 	}
-	return result, nil
-}
-
-func isInternationalCodeBuddyConfig(cfg *model.Config) bool {
-	if cfg == nil || !cfg.UsesCodeBuddyOAuth() {
-		return false
+	if usageErr != nil {
+		if result.Message != "" {
+			result.Message += "；"
+		}
+		result.Message += "余额刷新失败：" + codeBuddyFailure(usageErr)
 	}
-	credential, err := codebuddyauth.ParseCredential([]byte(cfg.OAuthCredential))
-	return err == nil && credential.IsInternational()
-}
-
-func (s *Server) runCodeBuddyCheckin(ctx context.Context, cfg *model.Config) {
-	if cfg == nil || ctx.Err() != nil {
-		return
+	if result.Status == "unknown" {
+		return result, nil
 	}
-	result, err := s.checkInCodeBuddy(ctx, cfg)
-	if err != nil && ctx.Err() == nil {
-		log.Printf("[WARN] CodeBuddy 签到失败 channel=%d: %v", cfg.ID, err)
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if auditErr := s.addCodeBuddyCheckinAuditLog(ctx, cfg, result, err); auditErr != nil {
-		log.Printf("[WARN] CodeBuddy 签到审计日志写入失败（channel=%d）: %v", cfg.ID, auditErr)
-	}
-	if result != nil && result.Usage != nil && result.Usage.CodeBuddyCredits != nil {
-		log.Printf("[INFO] CodeBuddy 余额 channel=%d remain=%g", cfg.ID, result.Usage.CodeBuddyCredits.Remain)
-	}
+	return result, checkinErr
 }
 
 /**
@@ -208,40 +317,34 @@ func (s *Server) addCodeBuddyCheckinAuditLog(
 	result *codeBuddyCheckinResult,
 	operationErr error,
 ) error {
-	status := ""
+	payload := channelCheckinAuditMessage{Profile: codebuddyauth.ChannelType}
 	statusCode := http.StatusOK
-	var balance *channelCheckinAuditBalance
 	if result != nil {
-		status = result.Status
+		payload.Status, payload.Message = result.Status, result.Message
+		payload.Reward, payload.Streak = result.Reward, result.Streak
+		if result.Reward != nil {
+			payload.Unit = "credits"
+		}
 		if result.Usage != nil && result.Usage.CodeBuddyCredits != nil {
-			balance = &channelCheckinAuditBalance{
+			payload.Balance = &channelCheckinAuditBalance{
 				Remaining: result.Usage.CodeBuddyCredits.Remain,
 				Unit:      "credits",
 			}
 		}
 	}
-	if operationErr != nil || status == "" {
-		status = "failed"
-		statusCode = http.StatusBadGateway
+	if operationErr != nil {
+		payload.Status = "failed"
+		payload.Message = codeBuddyFailure(operationErr)
+		statusCode = oauthUsageHTTPStatus(operationErr)
 	}
 
-	return s.writeChannelCheckinAuditLog(ctx, cfg, time.Now(), statusCode, channelCheckinAuditMessage{
-		Profile: codebuddyauth.ChannelType,
-		Status:  status,
-		Balance: balance,
-	})
+	return s.writeChannelCheckinAuditLog(ctx, cfg, time.Now(), statusCode, payload)
 }
 
-func codeBuddyCheckinSlot(now time.Time) string {
-	if now.Hour() < 9 {
-		return ""
-	}
-	slot := "09"
-	if now.Hour() >= 21 {
-		slot = "21"
-	}
-	return now.Format("2006-01-02") + "-" + slot
-}
+/**
+ * @brief Qoder 与 CodeBuddy 每日签到使用的北京时间。
+ */
+var providerCheckinLocation = time.FixedZone("UTC+8", 8*60*60)
 
 /**
  * @brief 按管理账户的每日计划领取执行权并执行到期签到。

@@ -1326,7 +1326,7 @@ async function checkInQoder(channelID, fetcher = fetchDataWithAuth) {
     if (oauthUsageOperationByChannelID.get(id) !== operationID) return result;
     oauthUsageOperationByChannelID.delete(id);
     const data = result.usage && Array.isArray(result.usage.windows) ? result.usage : previous?.data;
-    oauthUsageStateByChannelID.set(id, { status: data ? 'ready' : 'idle', data, checkin_status: 'ready', checkin_result: result.status, checkin_message: window.t(`channels.qoder.${result.status}`) });
+    oauthUsageStateByChannelID.set(id, { status: data ? 'ready' : 'idle', data, checkin_status: 'ready', checkin_result: result.status, checkin_data: result });
     rerenderOAuthUsage();
     return result;
   } catch (error) {
@@ -2885,17 +2885,44 @@ async function refreshOAuthUsage(channelID, fetcher = fetchDataWithAuth, options
   }
 }
 
-/**
- * @brief 通过公共签到流程领取国内 CodeBuddy 每日积分。
- * @param channelID 有效的渠道 ID。
- * @param fetcher 返回已解包业务结果的认证请求函数。
- * @param options 签到后列表刷新选项。
- * @return Promise：返回成功签到结果，必须包含有效额度快照。
- * @throw Error 渠道、接口、签到状态、额度结果无效或后续重载失败时。
- * @note 更新签到状态与额度，并按选项重载列表。
- */
 async function checkInCodeBuddy(channelID, fetcher = fetchDataWithAuth, options = {}) {
-  return checkInOAuthChannel(channelID, { provider: 'codebuddy', label: 'CodeBuddy' }, fetcher, options);
+  const { isCodeBuddyCheckinStatus } = typeof module !== 'undefined' && module.exports
+    ? require('./provider-checkin.js') : window.ProviderCheckin;
+  return checkInOAuthChannel(channelID, { provider: 'codebuddy', label: 'CodeBuddy', acceptsStatus: isCodeBuddyCheckinStatus }, fetcher,
+    { reload: false, ...options });
+}
+
+// Use the same endpoint and per-row result state for individual and bulk requests.
+async function batchCheckInSelectedCodeBuddy(fetcher = fetchDataWithAuth) {
+  if (isTokenChannelsReadOnly()) return;
+  const button = document.getElementById('batchCheckInCodeBuddyBtn');
+  if (button.disabled) return;
+  const selected = new Set(getSelectedChannelIDs());
+  const targets = channels.filter(channel => supportsManualCodeBuddyCheckin(channel) && selected.has(Number(channel.id)));
+  const result = { succeeded: 0, alreadyChecked: 0, notCompleted: 0, skipped: selected.size - targets.length };
+  setBatchChannelOperationBusy(true);
+  try {
+    for (const channel of targets) {
+      if (isOAuthUsageMutationPending(Number(channel.id))) {
+        result.skipped++;
+        continue;
+      }
+      try {
+        const { status } = await checkInCodeBuddy(channel.id, fetcher);
+        if (status === 'success') result.succeeded++;
+        else if (status === 'already_checked') result.alreadyChecked++;
+        else result.notCompleted++;
+      } catch {
+        result.notCompleted++;
+      }
+    }
+    const message = window.t('channels.codebuddy.batchCheckinResult', result);
+    if (result.notCompleted || result.skipped) window.showWarning(message);
+    else window.showSuccess(message);
+    return result;
+  } finally {
+    setBatchChannelOperationBusy(false);
+  }
 }
 
 /**
@@ -2903,7 +2930,7 @@ async function checkInCodeBuddy(channelID, fetcher = fetchDataWithAuth, options 
  * @param channelID 有效的渠道 ID。
  * @param provider 解构配置中的接口提供商标识。
  * @param label 解构配置中的展示名称，用于响应校验错误。
- * @param usageOptional 解构配置中的额度可缺省标志；默认 false。
+ * @param acceptsStatus 校验接口业务状态；未配置时要求成功或已签到。
  * @param notice 解构配置中的成功提示生成函数，可缺省。
  * @param fetcher 返回已解包签到业务结果的认证请求函数。
  * @param options 签到后的刷新选项对象。
@@ -2912,7 +2939,7 @@ async function checkInCodeBuddy(channelID, fetcher = fetchDataWithAuth, options 
  * @throw Error 渠道 ID、请求、签到状态或必需额度无效，以及后续列表刷新失败时。
  * @note 标记签到进行中以供余额刷新避让，并按操作代次保护缓存；允许 Loomy 余额刷新失败时保留每日签到成功。
  */
-async function checkInOAuthChannel(channelID, { provider, label, usageOptional = false, notice }, fetcher, options = {}) {
+async function checkInOAuthChannel(channelID, { provider, label, acceptsStatus, notice }, fetcher, options = {}) {
   const i18n = `channels.${provider}`;
   const numericID = Number(channelID);
   if (!Number.isInteger(numericID) || numericID <= 0) {
@@ -2936,9 +2963,9 @@ async function checkInOAuthChannel(channelID, { provider, label, usageOptional =
   rerenderOAuthUsage();
   try {
     const result = await fetcher(`/admin/channels/${numericID}/${provider}-checkin`, { method: 'POST' });
-    if (!result || !['success', 'already_checked'].includes(result.status) ||
-        (!usageOptional && (!result.usage || !Array.isArray(result.usage.windows)))) {
-      throw new Error((usageOptional && result?.warnings?.join('; ')) || window.t(`${i18n}.checkinInvalid`));
+    const status = result?.status;
+    if (!(acceptsStatus ? acceptsStatus(status) : status === 'success' || status === 'already_checked')) {
+      throw new Error(result?.warnings?.join('; ') || window.t(`${i18n}.checkinInvalid`));
     }
     if (oauthUsageOperationByChannelID.get(numericID) !== operationID) return result;
     oauthUsageOperationByChannelID.delete(numericID);
@@ -2952,12 +2979,13 @@ async function checkInOAuthChannel(channelID, { provider, label, usageOptional =
       }
     }
     // 附属余额查询失败不能抹掉已完成的签到或已有余额。
-    const usage = result.usage || previous?.data;
+    const usage = Array.isArray(result.usage?.windows) ? result.usage : previous?.data;
     oauthUsageStateByChannelID.set(numericID, {
       status: usage ? 'ready' : 'idle',
       data: usage,
       checkin_status: 'ready',
       checkin_result: result.status,
+      ...(provider === 'codebuddy' ? { checkin_data: result } : {}),
       // 余额缺省或随后的列表读取失败时，仍保留这次确认的签到日期。
       ...(result.day ? { checkin_day: result.day } : {}),
       ...(notice ? { checkin_notice: notice(result) } : {})
@@ -2969,26 +2997,16 @@ async function checkInOAuthChannel(channelID, { provider, label, usageOptional =
     }
     return result;
   } catch (error) {
-    const rawMessage = error?.message || window.t(`${i18n}.checkinFailed`);
-    // The API error is intentionally detailed for logs, but the channel row
-    // should show only CodeBuddy's actionable upstream message.
-    const message = provider === 'codebuddy'
-      ? String(rawMessage).match(/\):\s*(.+)$/)?.[1]?.trim() || rawMessage
-      : rawMessage;
+    const message = (provider === 'codebuddy' ? error?.response?.error : error?.message) || window.t(`${i18n}.checkinFailed`);
     if (oauthUsageOperationByChannelID.get(numericID) === operationID) {
       oauthUsageOperationByChannelID.delete(numericID);
-      const state = previous?.data ? {
+      oauthUsageStateByChannelID.set(numericID, {
         ...previous,
-        status: 'ready',
+        status: previous?.data ? 'ready' : previous?.status === 'error' ? 'error' : 'idle',
         checkin_status: 'error',
-        checkin_error: message
-      } : {
-        status: 'error',
-        error: message,
-        checkin_status: 'error',
-        checkin_error: message
-      };
-      oauthUsageStateByChannelID.set(numericID, { ...state, ...(notice ? { checkin_notice: '' } : {}) });
+        checkin_error: message,
+        ...(notice ? { checkin_notice: '' } : {})
+      });
       rerenderOAuthUsage();
     }
     throw error;
@@ -3960,6 +3978,7 @@ if (typeof module !== 'undefined' && module.exports) {
     pollOAuthStatus,
     refreshOAuthCredential,
     checkInCodeBuddy,
+    batchCheckInSelectedCodeBuddy,
     refreshOAuthUsage,
     refreshOAuthUsageBatch,
     resetActiveChannelUsageAutoRefreshState,

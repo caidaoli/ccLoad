@@ -1330,6 +1330,33 @@ test('editing a channel loads the complete editor state with one request', async
   }
 });
 
+test('the channel editor shows the scheduled check-in hint for personal CodeBuddy, WorkBuddy and Qoder', async () => {
+  const channel = { id: 73, name: 'personal', auth_type: 'codebuddy_oauth', urls: [{ url: 'https://upstream.test' }], models: [] };
+  const fixture = installEditChannelGlobals(channel);
+  try {
+    const { editChannel } = loadChannelsModals();
+    const codeBuddyHint = fixture.getElement('channelCodeBuddyScheduledCheckinHint');
+    const qoderHint = fixture.getElement('channelQoderScheduledCheckinHint');
+    const cases = [
+      ['codebuddy_oauth', false, false, false, 'codebuddy'],
+      ['codebuddy_oauth', false, true, false, 'codebuddy'],
+      ['codebuddy_oauth', true, false, false, null],
+      ['qoder_oauth', false, false, false, 'qoder'],
+      ['qoder_oauth', false, false, true, null],
+      ['api_key', false, false, false, null]
+    ];
+    for (const [auth, enterprise, international, copy, hint] of cases) {
+      Object.assign(channel, { auth_type: auth, codebuddy_enterprise: enterprise, codebuddy_international: international });
+      await editChannel(channel.id, { copy });
+      assert.equal(codeBuddyHint.hidden, hint !== 'codebuddy');
+      assert.equal(qoderHint.hidden, hint !== 'qoder');
+    }
+    assert.ok(fixture.requests.every(url => url === '/admin/channels/73/editor'));
+  } finally {
+    fixture.restore();
+  }
+});
+
 test('editing a Codex channel loads its AT row and full credential into read-only mode', async () => {
   const channel = {
     id: 75,

@@ -18,8 +18,9 @@ const ChannelType = "qoder"
 // ErrCannotRefresh marks a credential without a refresh token or PAT.
 var ErrCannotRefresh = errors.New("qoder credential cannot be refreshed")
 
-// Credential is the private, canonical Qoder credential envelope. ExpiresAt is
-// Unix seconds; region is mandatory because the editions issue distinct tokens.
+/**
+ * @brief Qoder 私有凭证；过期时间使用 Unix 秒，国内和国际凭证不能互换。
+ */
 type Credential struct {
 	Type                string `json:"type"`
 	Region              string `json:"region"`
@@ -34,6 +35,7 @@ type Credential struct {
 	OAuthUsage          string `json:"oauth_usage,omitempty"`
 	LastCheckinAt       int64  `json:"last_checkin_at,omitempty"`
 	LastCheckinCampaign string `json:"last_checkin_campaign,omitempty"`
+	UnavailableWindow   int64  `json:"unavailable_window,omitempty"` ///< 已确认没有活动的窗口起点（Unix 秒），与已领取分开。
 }
 
 // ParseCredential imports the canonical credential JSON.

@@ -83,10 +83,17 @@ type channelCheckinAuditBalance struct {
 	Unit      string  `json:"unit"`
 }
 
+/**
+ * @brief 只记录已确认的奖励和连签数据，余额独立于签到结果。
+ */
 type channelCheckinAuditMessage struct {
-	Profile string                      `json:"profile"`
-	Status  string                      `json:"status"`
-	Balance *channelCheckinAuditBalance `json:"balance,omitempty"`
+	Profile string                      `json:"profile"`           ///< 渠道签到类别。
+	Status  string                      `json:"status"`            ///< 提供商操作结果。
+	Balance *channelCheckinAuditBalance `json:"balance,omitempty"` ///< 成功查询的余额快照。
+	Reward  *float64                    `json:"reward,omitempty"`  ///< 本次实际到账奖励。
+	Unit    string                      `json:"unit,omitempty"`    ///< 上游奖励单位。
+	Streak  *int                        `json:"streak,omitempty"`  ///< 签到连续天数。
+	Message string                      `json:"message,omitempty"` ///< 不包含凭证和原文的结果说明。
 }
 
 /**

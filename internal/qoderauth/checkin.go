@@ -61,7 +61,7 @@ type authCampaign struct {
 /**
  * @brief 返回包含指定时刻的 Qoder 每日签到窗口起点。
  * @param now 待归入签到窗口的时刻。
- * @return UTC+8 最近一次 10:00，每日活动与调度使用相同的起点。
+ * @return UTC+8 最近一次 10:00 的活动窗口起点，不代表自动领取时刻。
  */
 func CheckinWindow(now time.Time) time.Time {
 	local := now.In(time.FixedZone("Qoder", 8*3600))
@@ -285,7 +285,7 @@ func (s *Service) Checkin(ctx context.Context, credential *Credential) (*Checkin
 		if claimed != nil {
 			return &CheckinResult{Status: "already_claimed", CampaignID: claimed.CampaignID, SelectedAt: now}, nil
 		}
-		return &CheckinResult{Status: "unavailable", Message: "No claimable Qoder daily credits campaign"}, nil
+		return &CheckinResult{Status: "unavailable"}, nil
 	}
 	if strings.TrimSpace(target.CampaignID) == "" {
 		return nil, errors.New("qoder claimable campaign is missing campaignId")

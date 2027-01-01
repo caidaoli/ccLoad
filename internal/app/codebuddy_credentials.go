@@ -91,6 +91,7 @@ func (m *codeBuddyCredentialManager) credential(ctx context.Context, cfg *model.
 				return nil, refreshErr
 			}
 			refreshed.OAuthUsage, refreshed.Nickname = latestCredential.OAuthUsage, latestCredential.Nickname
+			copyCodeBuddySchedule(refreshed, latestCredential)
 			payload, encodeErr := refreshed.JSON()
 			if encodeErr != nil {
 				return nil, encodeErr
