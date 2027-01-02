@@ -253,8 +253,7 @@ EXPOSE 7860
             <span class="www-code-lang">bash</span>
             <button class="www-code-copy" data-i18n="www.common.copy">Copy</button>
           </div>
-          <div class="www-code-content"><pre><code>brew tap caidaoli/ccload https://github.com/caidaoli/ccLoad.git
-brew install caidaoli/ccload/ccload
+          <div class="www-code-content"><pre><code>brew install caidaoli/tap/ccload
 
 mkdir -p "$(brew --prefix)/var/ccload"
 cd "$(brew --prefix)/var/ccload"
@@ -262,7 +261,7 @@ cd "$(brew --prefix)/var/ccload"
 chmod 600 .env
 ${EDITOR:-vi} .env
 
-brew services start caidaoli/ccload/ccload</code></pre></div>
+brew services start caidaoli/tap/ccload</code></pre></div>
         </div>
         <p data-i18n-html="www.install.brew.runtime">Open <code>http://localhost:8080/web/</code>. Configuration and data remain under <code>$(brew --prefix)/var/ccload</code>, with the default database at <code>data/ccload.db</code>. Service logs are under <code>$(brew --prefix)/var/log/ccload</code>. For foreground use, run <code>ccload</code> from the configuration directory instead of starting the service.</p>
         <h3 data-i18n-html="www.install.brew.upgrade">Upgrade or stop the service</h3>
@@ -272,10 +271,10 @@ brew services start caidaoli/ccload/ccload</code></pre></div>
             <button class="www-code-copy" data-i18n="www.common.copy">Copy</button>
           </div>
           <div class="www-code-content"><pre><code>brew update
-brew upgrade caidaoli/ccload/ccload
-brew services restart caidaoli/ccload/ccload
+brew upgrade caidaoli/tap/ccload
+brew services restart caidaoli/tap/ccload
 
-brew services stop caidaoli/ccload/ccload</code></pre></div>
+brew services stop caidaoli/tap/ccload</code></pre></div>
         </div>
         <p data-i18n-html="www.install.brew.note">Homebrew follows stable releases only and preserves your configuration and data across upgrades. In-app updates are disabled; use <code>brew upgrade</code> to update.</p>
       </div>

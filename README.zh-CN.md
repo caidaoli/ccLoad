@@ -73,8 +73,7 @@ docker compose up -d
 **Homebrew（macOS / Linux）**：
 
 ```bash
-brew tap caidaoli/ccload https://github.com/caidaoli/ccLoad.git
-brew install caidaoli/ccload/ccload
+brew install caidaoli/tap/ccload
 
 # 在配置目录创建 .env，写入一行：CCLOAD_PASS=你的管理密码
 mkdir -p "$(brew --prefix)/var/ccload"
@@ -82,7 +81,7 @@ cd "$(brew --prefix)/var/ccload"
 (umask 077; touch .env)
 ${EDITOR:-vi} .env
 
-brew services start caidaoli/ccload/ccload
+brew services start caidaoli/tap/ccload
 ```
 
 **直接下载程序**：从 [Releases](https://github.com/caidaoli/ccLoad/releases/latest) 下载对应平台的文件（`ccload-linux-amd64`、`ccload-linux-arm64`、`ccload-darwin-arm64`、`ccload-darwin-amd64`、`ccload-windows-amd64.exe`），以 Linux 为例：

@@ -73,8 +73,7 @@ docker compose up -d
 **Homebrew (macOS / Linux)**:
 
 ```bash
-brew tap caidaoli/ccload https://github.com/caidaoli/ccLoad.git
-brew install caidaoli/ccload/ccload
+brew install caidaoli/tap/ccload
 
 # Create .env in the config directory with one line: CCLOAD_PASS=your_admin_password
 mkdir -p "$(brew --prefix)/var/ccload"
@@ -82,7 +81,7 @@ cd "$(brew --prefix)/var/ccload"
 (umask 077; touch .env)
 ${EDITOR:-vi} .env
 
-brew services start caidaoli/ccload/ccload
+brew services start caidaoli/tap/ccload
 ```
 
 **Download the binary**: get the file for your platform from [Releases](https://github.com/caidaoli/ccLoad/releases/latest) (`ccload-linux-amd64`, `ccload-linux-arm64`, `ccload-darwin-arm64`, `ccload-darwin-amd64`, `ccload-windows-amd64.exe`). On Linux:

@@ -4,7 +4,6 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - 'Formula/**'
       - '.github/scripts/*homebrew*'
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/release.yml'
@@ -12,7 +11,6 @@ on:
     branches:
       - master
     paths:
-      - 'Formula/**'
       - '.github/scripts/*homebrew*'
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/release.yml'
@@ -26,5 +24,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v7
+        with:
+          repository: caidaoli/homebrew-tap
+          ref: main
+          path: homebrew-tap
+          persist-credentials: false
       - name: Install and test formula
-        run: bash .github/scripts/verify-homebrew.sh
+        run: bash .github/scripts/verify-homebrew.sh homebrew-tap

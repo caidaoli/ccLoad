@@ -2,7 +2,6 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("update_homebrew", Path(__file__).with_name("update-homebrew.py"))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -10,8 +9,9 @@ spec.loader.exec_module(module)
 
 class UpdateHomebrewTest(unittest.TestCase):
     def setUp(self):
-        self.formula = (ROOT / "Formula/ccload.rb").read_text()
         self.assets = [f"ccload-{os}-{arch}" for os in ("darwin", "linux") for arch in ("arm64", "amd64")]
+        self.formula = '  version "5.0.0"\n' + "".join(
+            f'      url "https://example.com/v#{{version}}/{name}"\n      sha256 "{"f" * 64}"\n' for name in self.assets)
         self.checksums = "\n".join(f"{n:064x}  {name}" for n, name in enumerate(self.assets, 1))
 
     def test_updates_all_platform_checksums_and_version(self):

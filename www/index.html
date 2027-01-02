@@ -266,8 +266,7 @@ export CCLOAD_PASS=your_admin_password
               <button class="www-code-copy" data-i18n="www.common.copy">Copy</button>
             </div>
             <div class="www-code-content">
-              <pre><code>brew tap caidaoli/ccload https://github.com/caidaoli/ccLoad.git
-brew install caidaoli/ccload/ccload
+              <pre><code>brew install caidaoli/tap/ccload
 
 mkdir -p "$(brew --prefix)/var/ccload"
 cd "$(brew --prefix)/var/ccload"
@@ -275,7 +274,7 @@ cd "$(brew --prefix)/var/ccload"
 chmod 600 .env
 ${EDITOR:-vi} .env
 
-brew services start caidaoli/ccload/ccload</code></pre>
+brew services start caidaoli/tap/ccload</code></pre>
             </div>
           </div>
           <a href="install.html#homebrew" class="www-btn www-btn-secondary" data-i18n="www.home.quickstart.brew.more">View Homebrew steps</a>

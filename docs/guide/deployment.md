@@ -81,11 +81,10 @@ When a Cursor channel exists, ccLoad automatically downloads its pinned SDK Brid
 
 ## Homebrew
 
-The project repository doubles as a [Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap). It installs verified release binaries for macOS and Linux on ARM64 or AMD64; no Go compiler is required. The formula tracks stable releases only.
+The [caidaoli/homebrew-tap](https://github.com/caidaoli/homebrew-tap) repository is tapped automatically on install. Its formula installs verified release binaries for macOS and Linux on ARM64 or AMD64; no Go compiler is required. The formula tracks stable releases only.
 
 ```bash
-brew tap caidaoli/ccload https://github.com/caidaoli/ccLoad.git
-brew install caidaoli/ccload/ccload
+brew install caidaoli/tap/ccload
 
 # Create/edit this file and set CCLOAD_PASS to a strong password.
 # Example content: CCLOAD_PASS=your_strong_password
@@ -95,7 +94,7 @@ cd "$(brew --prefix)/var/ccload"
 chmod 600 .env
 ${EDITOR:-vi} .env
 
-brew services start caidaoli/ccload/ccload
+brew services start caidaoli/tap/ccload
 ```
 
 Open `http://localhost:8080/web/`. Optional environment settings such as `PORT` belong in the same `.env`. To run in the foreground, run `ccload` from that directory instead of starting the service.
@@ -104,15 +103,25 @@ Configuration and data survive upgrades: `.env` is under `$(brew --prefix)/var/c
 
 ```bash
 brew update
-brew upgrade caidaoli/ccload/ccload
-brew services restart caidaoli/ccload/ccload
+brew upgrade caidaoli/tap/ccload
+brew services restart caidaoli/tap/ccload
 # Stop the service:
-brew services stop caidaoli/ccload/ccload
+brew services stop caidaoli/tap/ccload
+```
+
+If you installed from the old `caidaoli/ccload` tap, switch once; configuration and data are kept:
+
+```bash
+brew update
+brew tap caidaoli/tap
+brew reinstall caidaoli/tap/ccload
+brew untap caidaoli/ccload
+brew services restart caidaoli/tap/ccload
 ```
 
 The installed launcher sets `CCLOAD_CONTAINER=1`, the existing switch that disables in-app binary updates. The UI therefore describes updates as container-managed; use Homebrew to upgrade this installation.
 
-For maintainers: stable releases update `Formula/ccload.rb` from the published `checksums.txt` and commit it to `master` using `GITHUB_TOKEN`. Beta releases leave the formula unchanged. Branch rules must permit this bot push; rejected or non-fast-forward pushes fail the Homebrew job without rewriting history. To recover, update the branch, run `python3 .github/scripts/update-homebrew.py vX.Y.Z /path/to/checksums.txt Formula/ccload.rb`, review and commit the result. Older versions are rejected to prevent a release rerun from downgrading the tap.
+For maintainers: stable releases update `Formula/ccload.rb` in `caidaoli/homebrew-tap` from the published `checksums.txt`, then install, test and push it to `main` with the `HOMEBREW_TAP_DEPLOY_KEY` secret (a write-enabled deploy key of that repository). Beta releases leave the formula unchanged. A missing key, rejected push or non-fast-forward push fails the Homebrew job without rewriting history. To recover, rerun the job, or run `python3 .github/scripts/update-homebrew.py vX.Y.Z /path/to/checksums.txt /path/to/homebrew-tap/Formula/ccload.rb`, then review, commit and push in the tap repository. Older versions are rejected to prevent a release rerun from downgrading the tap. Keep `tap_migrations.json` in this repository: it points users of the old tap to the new one.
 
 ## Method 4: Hugging Face Spaces Deployment
 

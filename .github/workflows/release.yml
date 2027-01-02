@@ -209,12 +209,20 @@ jobs:
       group: homebrew-stable
       cancel-in-progress: false
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout default branch
         uses: actions/checkout@v7
         with:
           ref: master
+          persist-credentials: false
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v7
+        with:
+          repository: caidaoli/homebrew-tap
+          ref: main
+          path: homebrew-tap
           persist-credentials: false
 
       - name: Prepare formula from published checksums
@@ -227,7 +235,8 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern checksums.txt --dir "$RUNNER_TEMP/homebrew"
           python3 .github/scripts/update-homebrew.py "$RELEASE_TAG" \
-            "$RUNNER_TEMP/homebrew/checksums.txt" Formula/ccload.rb
+            "$RUNNER_TEMP/homebrew/checksums.txt" homebrew-tap/Formula/ccload.rb
+          cd homebrew-tap
           ruby -c Formula/ccload.rb
           git diff --check
           if git diff --quiet -- Formula/ccload.rb; then
@@ -236,20 +245,25 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Formula/ccload.rb
-          git commit -m "chore(homebrew): update ccload to $RELEASE_TAG"
+          git commit -m "chore(ccload): update to $RELEASE_TAG"
           echo 'changed=true' >> "$GITHUB_OUTPUT"
 
       - name: Install and test candidate formula
         if: steps.formula.outputs.changed == 'true'
-        run: bash .github/scripts/verify-homebrew.sh
+        run: bash .github/scripts/verify-homebrew.sh homebrew-tap
 
       - name: Publish tested formula
         if: steps.formula.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
-          gh auth setup-git
-          git push origin HEAD:master
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$TAP_DEPLOY_KEY" > "$RUNNER_TEMP/tap-key"
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap-key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git -C homebrew-tap push git@github.com:caidaoli/homebrew-tap.git HEAD:main
 
   docker:
     name: Publish ${{ needs.metadata.outputs.channel }} container image
