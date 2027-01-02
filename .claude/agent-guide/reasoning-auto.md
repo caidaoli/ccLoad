@@ -8,6 +8,7 @@
 - 客户端是否指定非 `auto` 思考后缀在历史继承和自动注入之前记录；仅该后缀豁免判断，请求体中的显式等级可由判断结果覆盖。
 - 同一轮只执行一次判断，Key/URL/协议/渠道重试与 WS 完整回放、原生增量发送共用结果。
 - **候选等级**：取业务模型（请求原始模型）在 `models.json` 全部目录（含 Lookup 不读的 kimi/xai/meta/gemini-cli）中档位最全的 `Thinking.Levels` 里有 criteria 的档位（`low`…`max`）。不足两档则不判断，记 `skipped/unknown_model_capability`；判断结果不在候选内视为 `invalid_response`。
+- **粗档模型**：等级含 `high`、`max` 而不含 `medium`、`xhigh` 的模型（DeepSeek、GLM-5.x、Kimi K3、Mistral 5 的 `low/high/max`，GLM-5.2 的 `high/max`）仍按完整五档判断，再换算为 `medium→high`、`xhigh→max`，其余取最近档。同名档位强度不同：这些厂商的 `high` 面向日常任务，`max` 面向复杂任务；判断提示词与阈值也只按五档校准过。重定向到粗档目标时用同一换算，会话状态保留换算前的等级。依据：GLM Coding Plan 与 Kimi Code 官方映射均为 `medium→high`、`xhigh→max`；DeepSeek 官方把传入的 `xhigh` 兼容为 `high`，但更新日志建议复杂场景用 `max`，此处按任务难度取 `max`。思考后缀不走此换算；含 `medium` 的四档模型（Claude 4.6）仍取最近档。
 
 以下请求不调用判断模型：
 
@@ -23,7 +24,7 @@ Codex Ultra 有意参与判档，不按 Persistent 跳过：它的价值在于�
 
 ## 等级注入
 
-- 等级按实际模型目录档位钳制后，像思考后缀一样写入客户端协议请求体，由协议转换带到任意上游：Chat `reasoning_effort`、Responses `reasoning.effort`、Anthropic `output_config.effort`、Gemini `thinkingLevel`。Claude 客户端直达 Claude 上游时改用消息级指令，见下条。
+- 等级按实际模型目录档位换算或钳制后，像思考后缀一样写入客户端协议请求体，由协议转换带到任意上游：Chat `reasoning_effort`、Responses `reasoning.effort`、Anthropic `output_config.effort`、Gemini `thinkingLevel`。Claude 客户端直达 Claude 上游时改用消息级指令，见下条。
 - Anthropic 的 `thinking.type=enabled` 改为 adaptive；无 `thinking` 字段时与后缀一致写为 adaptive（转换器只在 adaptive 下读取 `output_config.effort`）。
 - 发送钳制优先上游协议对应目录，无档位再用上述全目录兜底。目录已收录但没有档位的模型（只有预算的 gemini-2.5、Claude 4.5 及更早）跳过注入，重定向到此类目标时同样跳过并记 `unknown_model_capability`；只有目录完全查不到的重定向名才沿用逻辑模型的等级。目标模型能力不明确时跳过注入。
 - 发送边界按实际 wire 等级（小写归一后）与判断结果逐字比较判定是否生效；`max` 与 `xhigh` 是不同档位，不视为同级。

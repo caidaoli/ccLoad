@@ -403,23 +403,26 @@ func TestReasoningAutoSettingAppliesWithoutRestart(t *testing.T) {
 }
 
 /**
- * @brief 验证动态判断使用完整模型目录等级并按上游协议发送有效思考档位
+ * @brief 验证动态判断使用模型目录等级，low/high/max 模型按五档判断后换算发送
  * @param t 测试生命周期
  */
 func TestReasoningAutoDecisionOffersCatalogLevels(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		model, choice string
-		levels        []string
+		model, choice, sent string
+		levels              []string
 	}{
-		{"gpt-5.6-sol", "max", []string{"low", "medium", "high", "xhigh", "max"}},
-		{"gpt-6-chat-thinking", "max", []string{"low", "medium", "high", "xhigh", "max"}},
-		{"kimi-k3", "max", []string{"low", "high", "max"}},
-		{"grok-4.7", "xhigh", []string{"low", "medium", "high", "xhigh"}},
+		{"gpt-5.6-sol", "max", "max", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"gpt-6-chat-thinking", "max", "max", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"kimi-k3", "low", "low", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"kimi-k3", "medium", "high", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"kimi-k3", "high", "high", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"kimi-k3", "xhigh", "max", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"grok-4.7", "xhigh", "xhigh", []string{"low", "medium", "high", "xhigh"}},
 		// Vendor prefix and case do not hide the catalog entry.
-		{"Moonshotai/Kimi-K3", "max", []string{"low", "high", "max"}},
+		{"Moonshotai/Kimi-K3", "max", "max", []string{"low", "medium", "high", "xhigh", "max"}},
 	} {
-		t.Run(tc.model, func(t *testing.T) {
+		t.Run(tc.model+"/"+tc.choice, func(t *testing.T) {
 			t.Parallel()
 			judge := newReasoningAutoJudge(t, tc.choice)
 			business := newReasoningAutoBusiness(t)
@@ -429,10 +432,10 @@ func TestReasoningAutoDecisionOffersCatalogLevels(t *testing.T) {
 			body := reasoningAutoChatBody("Prove the scheduler never deadlocks under any interleaving.")
 			body["model"] = tc.model
 			reasoningAutoRequest(t, env, "/v1/chat/completions", body, nil)
-			assertReasoningAutoEfforts(t, business.snapshot(), tc.choice)
+			assertReasoningAutoEfforts(t, business.snapshot(), tc.sent)
 			decisions := judge.snapshot()
 			if len(decisions) != 1 || !slices.Equal(decisions[0].Levels, tc.levels) {
-				t.Fatalf("decision levels=%v, want the %s catalog in ascending order", decisions, tc.model)
+				t.Fatalf("decision levels=%v, want %v for %s", decisions, tc.levels, tc.model)
 			}
 		})
 	}
@@ -2722,6 +2725,8 @@ func TestReasoningAutoFailoverReusesSuggestionAndCommitsSupportedTarget(t *testi
 		// A catalogued budget-only target rejects effort levels, so nothing is injected.
 		{name: "budget only", model: "gemini-2.5-pro", effort: ""},
 		{name: "supported", model: "gpt-5.5", effort: "xhigh"},
+		// low/high/max targets serve hard work with max; the session keeps xhigh.
+		{name: "coarse", model: "kimi-k3", effort: "max"},
 	} {
 		t.Run(target.name, func(t *testing.T) {
 			t.Parallel()

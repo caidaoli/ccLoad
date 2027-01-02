@@ -170,8 +170,8 @@ func automaticReasoningEffort(r *proxyRequestContext, upstream protocol.Protocol
 		levels = turn.levels
 	}
 	// 会话复用的等级可能来自另一组路由，先对齐本轮候选再解析实际目标。
-	effort := thinking.ClampEffortToLevels(turn.effort, turn.levels)
-	effort = thinking.ClampEffortToLevels(effort, levels)
+	effort := fitJudgedEffort(turn.effort, turn.levels)
+	effort = fitJudgedEffort(effort, levels)
 	if !thinking.HasLevel(levels, effort) || effort == "none" || effort == "auto" {
 		r.reasoningApplyReason = "unsupported_model_effort"
 		return ""
@@ -289,7 +289,37 @@ func reasoningCatalogLevels(model string) ([]string, bool) {
 }
 
 /**
- * @brief 取得业务模型可交给判断模型选择的等级。
+ * @brief 判断等级表是否为 high 之上直接到 max 的粗档模型，如 low/high/max
+ * @param levels 模型允许的思考等级
+ * @return 含 high、max 且不含 medium、xhigh 时为 true
+ * @details 这类模型的 high 面向日常任务，复杂任务应使用 max，与五档模型的同名档位强度不同。
+ * GLM 与 Kimi 的编程套餐均公开将 medium 归入 high、xhigh 归入 max。
+ */
+func coarseReasoningLevels(levels []string) bool {
+	return thinking.HasLevel(levels, "high") && thinking.HasLevel(levels, "max") &&
+		!thinking.HasLevel(levels, "medium") && !thinking.HasLevel(levels, "xhigh")
+}
+
+/**
+ * @brief 将自动判断的等级换算为目标模型支持的等级
+ * @param effort 判断得到的等级
+ * @param levels 目标模型允许的等级
+ * @return 粗档模型按任务难度换算，其余取最近档；levels 为空时原样返回
+ */
+func fitJudgedEffort(effort string, levels []string) string {
+	if coarseReasoningLevels(levels) {
+		switch effort {
+		case "medium":
+			return "high"
+		case "xhigh":
+			return "max"
+		}
+	}
+	return thinking.ClampEffortToLevels(effort, levels)
+}
+
+/**
+ * @brief 取得业务模型可由自动判断使用的等级。
  * @param logical 逻辑业务模型名。
  * @param channels 当前允许尝试的渠道；管理场景为该模型全部启用渠道。
  * @param client 当前客户端协议；管理场景为空，核对可用客户端协议。

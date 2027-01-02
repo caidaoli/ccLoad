@@ -84,6 +84,11 @@ func reasoningDepthLevels(levels []string) []string {
 var reasoningDefaultLevels = []string{"low", "medium", "high", "xhigh"}
 
 /**
+ * @brief 判断标准覆盖的全部等级，按强度升序；粗档模型按此判断后再换算
+ */
+var reasoningAllLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
+/**
  * @brief 一次原生决策调用的结果，分别保留有效状态与实际收到的 HTTP 状态。
  */
 type reasoningCallResult struct {

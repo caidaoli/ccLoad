@@ -101,7 +101,7 @@ func validateReasoningPromptConfig(cfg model.ReasoningAutoConfig, rawPrompt json
 	if err := decoder.Decode(prompt); err != nil {
 		return fmt.Errorf("custom_prompt: %w", err)
 	}
-	if err := validateReasoningPromptQuestion(prompt.Instructions, prompt.Criteria, []string{"low", "medium", "high", "xhigh", "max"}); err != nil {
+	if err := validateReasoningPromptQuestion(prompt.Instructions, prompt.Criteria, reasoningAllLevels); err != nil {
 		return fmt.Errorf("custom_prompt: %w", err)
 	}
 	if prompt.Depth != nil {

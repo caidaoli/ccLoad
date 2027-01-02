@@ -518,7 +518,13 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 		t.metadata.Status = "reused"
 		return
 	}
-	result, err := s.executeReasoningDecision(ctx, projection, levels)
+	// Judge prompts and thresholds are calibrated on the full scale, so coarse
+	// models are judged on it and the answer is converted afterwards.
+	judged := levels
+	if coarseReasoningLevels(levels) {
+		judged = reasoningAllLevels
+	}
+	result, err := s.executeReasoningDecision(ctx, projection, judged)
 	// Decision cost belongs to the System One log row, not the business turn.
 	t.metadata.DurationMS = result.duration.Milliseconds()
 	if err != nil {
@@ -526,6 +532,7 @@ func (s *Server) prepareReasoningTurn(ctx context.Context, r *proxyRequestContex
 		t.fallback(result.reason)
 		return
 	}
+	result.effort = fitJudgedEffort(result.effort, levels)
 	t.metadata.Confidence = result.confidence
 	if result.lowConfidence() {
 		t.metadata.SuggestedEffort = result.effort
